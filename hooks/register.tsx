@@ -64,6 +64,8 @@ const S: {
   term?: Place; termAt: number; busy: boolean; pendingName?: string; creating?: string; isOneShot?: boolean
   askingSince?: number; doneAt?: number; renameAt?: number; isMailTurn?: boolean; wokenAt?: number; lastTurnAt?: number; wakeScanAt?: number
   isBackground?: boolean
+  // L'identité relue au démarrage (ou après un rechargement du mod).
+  isStarted?: boolean
 } = { sid: '', home: '', base: '', cwd: '', profile: '', transcript: '', rolesDir: '', fiche: null, termAt: 0, busy: false }
 
 function key(name: string) {
@@ -711,7 +713,10 @@ let tasksText = ''
 // et la dernière demande que la session a en main.
 let waiting = { toRead: 0, toYou: 0, current: '' }
 
+// Juste après un rechargement du mod, son état n'est pas encore relu : la liste
+// d'une session sans rôle serait prise pour la sienne, d'où l'erreur.
 function taskOwner(role: string | undefined = S.role): string {
+  if (!S.base || !S.sid || !S.isStarted) throw new Error('Le mod session redémarre : réessaie dans quelques secondes.')
   return role ? `role-${key(role)}` : `sid-${S.sid}`
 }
 
@@ -764,6 +769,7 @@ function tasksBody(list: TaskList): string {
 }
 
 async function refreshTasks($: any) {
+  if (!S.isStarted) return
   const list = await readTasks($).catch(() => ({ next: 1, tasks: [] as Task[] }))
   const current = list.tasks.filter(one => one.isRequest && (one.status === 'pending' || one.status === 'in_progress')).at(-1)
   const count = { toRead: list.tasks.filter(one => one.status === 'to_read').length, toYou: list.tasks.filter(one => one.status === 'to_you').length,
@@ -1896,6 +1902,7 @@ export const register: Register = on => {
     WAKE.maxOpen = threshold('SESSION_WAKE_MAX_OPEN', await $.env.get('SESSION_WAKE_MAX_OPEN'), 35)
     WAKE.minFreeGb = threshold('SESSION_WAKE_MIN_FREE_GB', await $.env.get('SESSION_WAKE_MIN_FREE_GB'), 4)
     await loadIdentity($)
+    S.isStarted = true
     S.group = S.dirGroup ?? S.group
     await $.command.register({ name: 'me', description: 'Cette session : nom, rôle, groupe (voir, modifier)' })
     await $.command.register({ name: 'sessions', description: 'Toutes les sessions : chercher, aller à l\'une, rouvrir', argumentHint: '[recherche]' })
