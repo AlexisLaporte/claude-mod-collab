@@ -963,7 +963,8 @@ async function collabPane($: any, e: any) {
   const closer = task.status === 'to_read' ? 'Lu' : task.status === 'to_you' ? undefined : 'Fermer'
   return (
     <Box flexDirection="column">
-      <Text dimColor>{head} · ← → · chiffre : choisir · Échap : fermer et envoyer</Text>
+      <Box><Text dimColor>{head} · ← → · chiffre : choisir  </Text>
+        <Button key="collab:send" hotkey="0" label="0. Envoyer et fermer" onPress={() => void $.ui.close({ id: COLLAB })} /></Box>
       {task.isRequest
         ? <Text><Text bold>Ta demande</Text><Text dimColor> (#{task.id}, {hhmm(task.createdAt)}, {TASK_STATE[task.status]})</Text> : {clip(task.description ?? task.subject, 400)}</Text>
         : <Text><Text bold>{task.subject}</Text><Text dimColor> (#{task.id}, {TASK_STATE[task.status]})</Text></Text>}
@@ -1161,6 +1162,11 @@ function inboxDir(sid: string) {
   return `${S.base}/inbox/${sid}`
 }
 
+// La boîte d'un rôle qu'aucune session n'a encore tenu : la première qui le prend la relève.
+function roleInboxDir(role: string) {
+  return `${S.base}/inbox/role-${encodeURIComponent(key(role))}`
+}
+
 async function findTarget($: any, to: string): Promise<Entry> {
   const asked = to.trim().replace(/^@/, '')
   const wanted = key(asked)
@@ -1205,7 +1211,12 @@ async function sendMail($: any, to: string, text: string, wake: Wake | undefined
   if (!text.trim()) throw new Error('Message vide.')
   const archivedAsked = await archivedNamed($, to.trim().replace(/^@/, ''))
   if (archivedAsked) throw new Error(`Le rôle « ${archivedAsked.name} » est archivé : message refusé, il ne sera pas lu. Le désarchiver : outil ${ROLE_TOOL}, paramètre « unarchive ».`)
-  const target = await findTarget($, to)
+  const target = await findTarget($, to).catch(async (err: Error) => {
+    const role = await findRole($, to.trim().replace(/^@/, ''))
+    if (!role) throw err
+    return role
+  })
+  if (!('sid' in target)) return mailToRole($, target, text, wake)
   const archivedTarget = await archivedOf($, target)
   if (archivedTarget) throw new Error(`« ${who(target)} » tient le rôle archivé « ${archivedTarget.name} » : message refusé, il ne sera pas lu.`)
   const now = await $.clock.now()
@@ -1222,6 +1233,18 @@ async function sendMail($: any, to: string, text: string, wake: Wake | undefined
   if (!isWaking) return `« ${who(target)} » est fermée : le message l'attend et sera lu à sa réouverture.`
   if (wake === 'background') return wakeInBackground($, target)
   return `« ${who(target)} » était fermée. ${await reopen($, [target])} Elle lira le message en démarrant.`
+}
+
+// Un rôle qui a une fiche mais aucune session : la lettre attend dans sa boîte.
+async function mailToRole($: any, role: Role, text: string, wake: Wake | undefined) {
+  const now = await $.clock.now()
+  const dir = roleInboxDir(role.name)
+  const made = await $.process.run(['mkdir', '-p', dir])
+  if (made.exitCode !== 0) throw new Error(`Boîte du rôle « ${role.name} » inaccessible : ${made.stderr.trim()}`)
+  const letter: Letter = { from: S.name ?? S.fiche?.name ?? S.sid.slice(0, 8), fromSid: S.sid, at: now, text }
+  await writeAtomic($, `${dir}/${now}-${S.sid.slice(0, 8)}.json`, JSON.stringify(letter))
+  return `Aucune session ne tient encore le rôle « ${role.name} » : le message attend dans sa boîte, et la première session qui prendra ce rôle le lira.` +
+    (wake ? ' Pas de réveil possible : personne n\'est à rouvrir ; c\'est la personne qui ouvre une session pour ce rôle.' : '')
 }
 
 // deferredWake : le réveil demandé, refusé à l'envoi, à rejouer (wakeDeferred).
@@ -1286,15 +1309,18 @@ async function wakeDeferred($: any, now: number) {
 
 async function deliverMail($: any) {
   if (S.busy || S.isOneShot || !S.base) return
-  const dir = inboxDir(S.sid)
-  if (!(await $.fs.exists(dir))) return
-  const files: string[] = (await $.fs.list(dir)).filter((one: any) => one.kind === 'file' && one.name.endsWith('.json')).map((one: any) => one.name).sort()
-  if (!files.length) return
+  // Sa boîte, et celle de son rôle s'il a reçu du courrier avant d'avoir une session.
+  const paths: string[] = []
+  for (const dir of [inboxDir(S.sid), ...(S.role ? [roleInboxDir(S.role)] : [])]) {
+    if (!(await $.fs.exists(dir))) continue
+    for (const one of await $.fs.list(dir)) if (one.kind === 'file' && one.name.endsWith('.json')) paths.push(`${dir}/${one.name}`)
+  }
+  if (!paths.length) return
   const now = await $.clock.now()
   const letters: Letter[] = []
-  for (const name of files) {
-    const letter = await readJson($, `${dir}/${name}`)
-    await $.process.run(['rm', '-f', `${dir}/${name}`])
+  for (const path of paths.sort((a, b) => a.split('/').pop()!.localeCompare(b.split('/').pop()!))) {
+    const letter = await readJson($, path)
+    await $.process.run(['rm', '-f', path])
     if (letter?.text) letters.push(letter)
   }
   if (!letters.length) return
