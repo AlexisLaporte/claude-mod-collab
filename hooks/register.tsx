@@ -686,6 +686,9 @@ function currentRoleText() {
 // après un résumé de contexte.
 
 const TASK_TOOL = 'ask'
+// Les tâches propres de la session (la liste native de Claude Code reste coupée).
+const TODO_TOOL = 'task'
+const MINE_SHOWN = 5
 // Un message plus court (« ok », « go ») n'est pas une demande.
 const REQUEST_MIN = 20
 const CLOSED_KEEP = 10
@@ -715,7 +718,9 @@ let turnRequest: number | undefined
 let tasksText = ''
 // Ce qui attend la personne, pour la ligne au-dessus de l'invite.
 // et la dernière demande que la session a en main.
-let waiting = { toRead: 0, toYou: 0, current: '' }
+let waiting = { toRead: 0, toYou: 0 }
+// Les tâches ouvertes de la session, en cours d'abord : la liste au-dessus de l'invite.
+let mine: Task[] = []
 // Le bandeau : les tâches qui attendent la personne, et celle qu'il montre.
 let band: Task[] = []
 let bandAt = 0
@@ -765,19 +770,34 @@ function taskLine(task: Task) {
 
 // Le texte envoyé à la session : ses tâches ouvertes ; '' s'il n'y en a pas.
 function tasksBody(list: TaskList): string {
+  const open = mineOf(list)
   const theirs = list.tasks.filter(one => PERSON_HAS_IT.includes(one.status))
-  if (!theirs.length) return ''
-  return `# Ce qui attend la personne\n(outil ${TASK_TOOL} : affiché dans un bandeau au-dessus de son invite ; sa réponse t'arrive comme un message. ` +
-    `Ne le refais pas ; quand elle y a répondu ou que ce n'est plus utile, ferme-le (close). Une réponse ne vaut jamais accord pour un autre geste que celui demandé.)\n\n` +
-    theirs.map(one => `- ${taskLine(one)}`).join('\n')
+  const parts: string[] = []
+  if (open.length) {
+    parts.push(`# Tes tâches\n(outil ${TODO_TOOL}, affichées au-dessus de l'invite de la personne. Chaque message qu'elle tape y entre comme demande ; ` +
+      `encore à faire à la fin du tour qui y répond, elle se ferme seule : un travail qui dure, passe-le en cours (in_progress), découpe-le en tâches si besoin, et ferme chacune quand elle est faite.)\n\n` +
+      open.map(one => `- ${taskLine(one)}`).join('\n'))
+  }
+  if (theirs.length) {
+    parts.push(`# Ce qui attend la personne\n(outil ${TASK_TOOL} : affiché dans un bandeau au-dessus de son invite ; sa réponse t'arrive comme un message. ` +
+      `Ne le refais pas ; quand elle y a répondu ou que ce n'est plus utile, ferme-le (close). Une réponse ne vaut jamais accord pour un autre geste que celui demandé.)\n\n` +
+      theirs.map(one => `- ${taskLine(one)}`).join('\n'))
+  }
+  return parts.join('\n\n')
+}
+
+function mineOf(list: TaskList): Task[] {
+  const order: TaskStatus[] = ['in_progress', 'pending']
+  return list.tasks.filter(one => order.includes(one.status)).sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.id - b.id)
 }
 
 async function refreshTasks($: any) {
   if (!S.isStarted) return
   const list = await readTasks($).catch(() => ({ next: 1, tasks: [] as Task[] }))
-  const current = list.tasks.find(one => one.id === turnRequest && one.status === 'pending')
-  const count = { toRead: list.tasks.filter(one => one.status === 'to_read').length, toYou: list.tasks.filter(one => one.status === 'to_you').length,
-    current: current ? clip(current.subject, 70) : '' }
+  const count = { toRead: list.tasks.filter(one => one.status === 'to_read').length, toYou: list.tasks.filter(one => one.status === 'to_you').length }
+  const nextMine = mineOf(list)
+  const isMineChanged = JSON.stringify(nextMine) !== JSON.stringify(mine)
+  mine = nextMine
   const order: TaskStatus[] = ['to_you', 'to_read']
   const nextBand = list.tasks.filter(one => PERSON_HAS_IT.includes(one.status)).sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.id - b.id)
   const isBandChanged = JSON.stringify(nextBand) !== JSON.stringify(band)
@@ -786,7 +806,7 @@ async function refreshTasks($: any) {
     band = nextBand
     bandAt = Math.max(0, band.findIndex(one => one.id === shown))
   }
-  if (isBandChanged || count.toRead !== waiting.toRead || count.toYou !== waiting.toYou || count.current !== waiting.current) {
+  if (isBandChanged || isMineChanged || count.toRead !== waiting.toRead || count.toYou !== waiting.toYou) {
     waiting = count
     $.ui.invalidate('ui.render')
   }
@@ -847,6 +867,54 @@ async function taskTool($: any, e: any): Promise<string> {
     return `#${task.id} retiré du bandeau.`
   }
   throw new Error(`Action inconnue « ${action} » : ask, tell, close, list.`)
+}
+
+// Les tâches propres de la session : à faire, en cours, faite, abandonnée.
+async function todoTool($: any, e: any): Promise<string> {
+  const action = String(e.action ?? 'list')
+  const now = await $.clock.now()
+  const list = await readTasks($)
+  const find = (): Task => {
+    const task = list.tasks.find(one => one.id === Number(e.id))
+    if (!task) throw new Error(`Pas de tâche #${e.id}.`)
+    if (PERSON_HAS_IT.includes(task.status)) throw new Error(`#${task.id} attend la personne : outil ${TASK_TOOL}.`)
+    return task
+  }
+  if (action === 'create') {
+    if (!e.subject) throw new Error('Il faut subject : la tâche en une ligne, à l\'impératif.')
+    const status = e.status === undefined ? 'pending' : String(e.status)
+    if (status !== 'pending' && status !== 'in_progress') throw new Error('create : status pending ou in_progress.')
+    const task: Task = { id: list.next++, subject: String(e.subject), description: e.description ? String(e.description) : undefined,
+      status: status as TaskStatus, by: 'toi', createdAt: now, updatedAt: now }
+    list.tasks.push(task)
+    await writeTasks($, list)
+    await refreshTasks($)
+    return `Tâche #${task.id} créée.`
+  }
+  if (action === 'update') {
+    const task = find()
+    if (e.status !== undefined) {
+      const status = String(e.status)
+      if (!['pending', 'in_progress', 'completed', 'dropped'].includes(status)) throw new Error('status : pending, in_progress, completed ou dropped.')
+      task.status = status as TaskStatus
+    }
+    if (e.subject) task.subject = String(e.subject)
+    if (e.description) task.description = String(e.description)
+    if (e.result) task.result = String(e.result)
+    task.updatedAt = now
+    await writeTasks($, list)
+    await refreshTasks($)
+    return `Tâche #${task.id} : ${TASK_STATE[task.status]}.`
+  }
+  if (action === 'list') {
+    const open = mineOf(list)
+    return open.length ? open.map(taskLine).join('\n') : 'Aucune tâche ouverte.'
+  }
+  if (action === 'get') {
+    const task = find()
+    return `${taskLine(task)}${task.description ? `\n\n${task.description}` : ''}`
+  }
+  throw new Error(`Action inconnue « ${action} » : create, update, list, get.`)
 }
 
 // Un message de la personne entre dans la liste comme demande s'il demande quelque chose.
@@ -1895,11 +1963,30 @@ export const register: Register = on => {
       },
     })
     await $.tool.register({
+      name: TODO_TOOL,
+      isDeferred: false,
+      description: 'Tes tâches, affichées au-dessus de l\'invite de la personne et remises sous tes yeux à chaque tour. '
+        + 'Chaque message qu\'elle tape y entre comme demande, et se ferme seul à la fin du tour qui y répond s\'il est encore à faire. '
+        + 'Un travail qui dure : passe la demande en cours (in_progress), découpe-le en tâches (create), passe chacune en cours puis faite (completed) ; dropped si tu y renonces. '
+        + 'Ce que tu attends de la personne : l\'outil ' + TASK_TOOL + ', pas celui-ci. create, update, list, get.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['create', 'update', 'list', 'get'], description: 'Défaut : list' },
+          id: { type: 'number', description: 'update, get : le numéro' },
+          subject: { type: 'string', description: 'create : la tâche en une ligne, à l\'impératif, lisible par la personne sans le fil' },
+          description: { type: 'string', description: 'create : le détail, si besoin' },
+          status: { type: 'string', enum: ['pending', 'in_progress', 'completed', 'dropped'], description: 'create (défaut pending), update' },
+          result: { type: 'string', description: 'update : ce qui a été fait, ou pourquoi tu y renonces' },
+        },
+      },
+    })
+    await $.tool.register({
       name: TASK_TOOL,
       isDeferred: false,
       description: 'Ce que tu veux de la personne sans t\'arrêter : une question qui peut attendre (ask, avec les 2 ou 3 réponses que tu proposes, la recommandée d\'abord), '
         + 'ou ce qu\'elle doit lire et n\'a sans doute pas vu (tell). Affiché dans un bandeau au-dessus de son invite jusqu\'à ce qu\'elle y réponde ; sa réponse t\'arrive comme un message. '
-        + 'Urgent, ou tu ne peux plus avancer sans elle : AskUserQuestion. Tes propres tâches : la liste de Claude Code (TaskCreate), pas cet outil. '
+        + 'Urgent, ou tu ne peux plus avancer sans elle : AskUserQuestion. Tes propres tâches : l\'outil ' + TODO_TOOL + '. '
         + 'Pour une autre session : l\'outil ' + WRITE_TOOL + '. close : retirer ce qui n\'a plus lieu d\'être ; list : ce qui l\'attend.',
       inputSchema: {
         type: 'object',
@@ -1966,6 +2053,14 @@ export const register: Register = on => {
     }
   })
 
+  on('tool.run', { tool: 'mcp__session__task' as any }, async ($, e: any) => {
+    try {
+      checkParams(e, TODO_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result'])
+      return { result: await todoTool($, e) }
+    } catch (err: any) {
+      return { deny: err?.message ?? String(err) }
+    }
+  })
   on('tool.run', { tool: 'mcp__session__ask' as any }, async ($, e: any) => {
     try {
       checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'text', 'options'])
@@ -2056,13 +2151,16 @@ export const register: Register = on => {
     if (e.props.hasSurvey) return next(e)
     const isRoleless = !S.fiche && !!S.rolesDir
     const task = band[bandAt]
-    if (!isRoleless && !task && !waiting.current) return next(e)
+    if (!isRoleless && !task && !mine.length) return next(e)
     const { Box, Text, Button, Input } = $.ui.resolve(e)
     const choices = task ? (task.status === 'to_you' ? (task.options ?? []) : ['Lu']) : []
     const act = (answer: string | undefined) => () => void bandAct($, task!.id, answer).catch(err => $.ui.toast(err.message))
     return (
       <Box flexDirection="column">
-        {waiting.current && <Text dimColor wrap="truncate-end">▸ {waiting.current}</Text>}
+        {mine.slice(0, MINE_SHOWN).map(one => (
+          <Text key={`mine:${one.id}`} dimColor wrap="truncate-end">{one.status === 'in_progress' ? '◐' : '○'} {clip(one.subject, 150)}</Text>
+        ))}
+        {mine.length > MINE_SHOWN && <Text dimColor>  +{mine.length - MINE_SHOWN} à faire</Text>}
         {task && (
           <Box flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1}>
             <Text dimColor wrap="truncate-end">{band.length > 1 ? `${bandAt + 1}/${band.length} t'attendent · ` : 'T\'attend · '}chiffre (invite vide) ou Maj+chiffre : choisir · ctrl+↑ : y entrer (← → Entrée, Échap pour revenir)</Text>
