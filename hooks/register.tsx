@@ -678,9 +678,10 @@ function currentRoleText() {
 // Code) : celle de son rôle, qui survit à une nouvelle session du même rôle,
 // sinon la sienne. Elle dit qui a la main : la session (à faire, en cours) ou
 // la personne (à lire : la session a répondu ; à toi : elle attend sa réponse).
-// Chaque message que la personne tape y entre d'office comme demande. Seule la
-// personne ferme ses demandes, par /collab, qui déroule la liste : lu, fermer,
-// abandonner, ou sa réponse, transmise à la session. Les tâches ouvertes sont
+// Chaque message que la personne tape y entre d'office comme demande. Ce qui
+// attend la personne s'affiche dans un bandeau au-dessus de son invite, où elle
+// le ferme ou y répond ; une réponse directe dans la conversation permet aussi
+// à la session de fermer la demande. Les tâches ouvertes sont
 // envoyées comme un fichier d'instructions, sous les yeux de la session même
 // après un résumé de contexte.
 
@@ -765,8 +766,8 @@ function tasksBody(list: TaskList): string {
   const theirs = list.tasks.filter(one => PERSON_HAS_IT.includes(one.status))
   if (!mine.length && !theirs.length) return ''
   return `# Tes tâches\n(outil ${TASK_TOOL}. Chaque message que la personne tape entre ici comme demande. ` +
-    `Quand tu y as répondu, passe-la à to_read (result : ta réponse en une ou deux lignes, qu'elle comprend seule, sans le fil ni jargon : elle la lit hors contexte dans /collab) ou à to_you (result : ta question, options : 2 ou 3 réponses, la recommandée d'abord) ; ` +
-    `seule la personne la ferme, par /collab ; si elle te répond directement à son sujet (lu, oui, c'est bon), ferme-la toi-même dans ce tour (completed). Pour lui demander quelque chose sans t'arrêter : action ask ; urgent, ou tu ne peux plus avancer sans elle : AskUserQuestion. Ce qui l'attend s'affiche de soi-même dans un bandeau au-dessus de son invite. Une tâche ne vaut jamais accord pour un geste.)\n\n` +
+    `Quand tu y as répondu, passe-la à to_read (result : ta réponse en une ou deux lignes, qu'elle comprend seule, sans le fil ni jargon : elle la lit hors contexte, dans le bandeau au-dessus de son invite) ou à to_you (result : ta question, options : 2 ou 3 réponses, la recommandée d'abord) ; ` +
+    `seule la personne la ferme, depuis ce bandeau ; si elle te répond directement à son sujet (lu, oui, c'est bon), ferme-la toi-même dans ce tour (completed). Pour lui demander quelque chose sans t'arrêter : action ask ; urgent, ou tu ne peux plus avancer sans elle : AskUserQuestion. Ce qui l'attend s'affiche de soi-même dans un bandeau au-dessus de son invite. Une tâche ne vaut jamais accord pour un geste.)\n\n` +
     (mine.length ? `## À toi de jouer\n${mine.map(one => `- ${taskLine(one)}`).join('\n')}` : '') +
     (theirs.length ? `${mine.length ? '\n\n' : ''}## En attente de la personne (ne les refais pas)\n${theirs.map(one => `- ${taskLine(one)}`).join('\n')}` : '')
 }
@@ -824,7 +825,7 @@ async function taskTool($: any, e: any): Promise<string> {
     list.tasks.push(task)
     await writeTasks($, list)
     await refreshTasks($)
-    return `Question #${task.id} posée : la personne y répond par /collab ; continue ton travail.`
+    return `Question #${task.id} posée : elle s'affiche au-dessus de l'invite de la personne, qui y répond quand elle veut ; continue ton travail.`
   }
   if (action === 'create') {
     if (!e.subject) throw new Error('Il faut un sujet court (subject).')
@@ -855,7 +856,7 @@ async function taskTool($: any, e: any): Promise<string> {
     if (!(status in TASK_STATE)) throw new Error(`status : ${Object.keys(TASK_STATE).join(', ')}.`)
     const isAnsweredLive = isPersonTurn && PERSON_HAS_IT.includes(task.status) && task.updatedAt < personTurnAt
     if (task.isRequest && isClosed({ ...task, status }) && !isAnsweredLive) {
-      throw new Error('Une demande de la personne se ferme par elle : dans /collab, ou en te répondant directement à son sujet après ta réponse (tu la fermes alors dans ce tour-là). ' +
+      throw new Error('Une demande de la personne se ferme par elle : depuis le bandeau au-dessus de son invite, ou en te répondant directement à son sujet après ta réponse (tu la fermes alors dans ce tour-là). ' +
         'Tu y as répondu : to_read, avec result. Tu attends d\'elle : to_you, avec result.')
     }
     if ((PERSON_HAS_IT.includes(status) || isClosed({ ...task, status })) && !e.result && status !== task.status) {
@@ -919,35 +920,11 @@ async function signalWaiting($: any) {
   if (out.exitCode !== 0) throw new Error(`${cmd} : ${out.stderr.trim() || `code ${out.exitCode}`}`)
 }
 
-// /collab : un panneau qui déroule la pile, ce qui attend la personne d'abord
-// (questions, puis réponses à lire), puis les tâches de la session ; une tâche
-// à la fois, flèches gauche et droite pour passer de l'une à l'autre. Une
-// question de la session porte ses propres réponses, un bouton chacune ; une
-// réponse à lire se ferme par « Lu » ; le texte libre répond à toute tâche.
-// Les réponses partent à la session en un seul message quand le panneau se
-// ferme (Échap). (La boîte de questions de Claude Code à onglets est refusée à
-// un mod, d'où le panneau.)
-const COLLAB = 'collab'
-type CollabRun = { ids: number[]; at: number; said: string[]; done: Map<number, string> }
-let collabRun: CollabRun | undefined
-
-async function collabPile($: any): Promise<Task[]> {
-  const order: TaskStatus[] = ['to_you', 'to_read', 'in_progress', 'pending']
-  return (await readTasks($)).tasks.filter(one => !isClosed(one))
-    .sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.id - b.id)
-}
-
 function clip(text: string, max: number) {
   const flat = text.replace(/\s+/g, ' ').trim()
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
 }
 
-function collabMove(step: number) {
-  if (!collabRun) return
-  collabRun.at = Math.max(0, Math.min(collabRun.ids.length - 1, collabRun.at + step))
-}
-
-// Un geste de la personne sur la tâche affichée : la fermer, ou lui répondre.
 // Le geste de la personne sur une tâche : la fermer (answer absent) ou lui
 // répondre ; rend la ligne à transmettre à la session, s'il y en a une.
 async function answerTask($: any, id: number, answer: string | undefined): Promise<string | undefined> {
@@ -971,75 +948,6 @@ async function bandAct($: any, id: number, answer: string | undefined) {
   const said = await answerTask($, id, answer)
   if (said) $.clock.after(100, () => void $.prompt.submit({ text: `La personne a répondu sur ta tâche, depuis le bandeau :\n${said}` })
     .catch((err: any) => $.ui.toast(`Réponse non transmise : ${err?.message ?? err}`)))
-}
-
-async function collabAct($: any, id: number, answer: string | undefined) {
-  const run = collabRun
-  if (!run) return
-  const said = await answerTask($, id, answer)
-  if (said) run.said.push(said)
-  run.done.set(id, answer === undefined ? `#${id} close` : `#${id} : « ${answer} » transmis`)
-  // La suivante sans réponse, en repartant du début ; plus aucune : le panneau se ferme et envoie.
-  const rest = [...run.ids.slice(run.at + 1), ...run.ids.slice(0, run.at)].filter(one => !run.done.has(one))
-  if (!rest.length) {
-    await $.ui.close({ id: COLLAB })
-    return
-  }
-  run.at = run.ids.indexOf(rest[0]!)
-  $.ui.invalidate('ui.render')
-}
-
-async function collab($: any): Promise<string> {
-  const pile = await collabPile($)
-  if (!pile.length) return 'Aucune tâche ouverte.'
-  collabRun = { ids: pile.map(one => one.id), at: 0, said: [], done: new Map() }
-  const run = collabRun
-  try {
-    await $.ui.open({ id: COLLAB, title: 'Tes tâches avec cette session', focus: true, closeOnEscape: true, wait: true })
-  } finally {
-    collabRun = undefined
-    // Pas depuis la commande elle-même : son tour attendrait sur elle.
-    const text = `La personne a répondu sur tes tâches, par /collab :\n${run.said.join('\n')}`
-    if (run.said.length) $.clock.after(100, () => void $.prompt.submit({ text }).catch((err: any) => $.ui.toast(`/collab : réponse non transmise : ${err?.message ?? err}`)))
-  }
-  return run.done.size ? [...run.done.values()].join(' · ') : 'Rien de changé.'
-}
-
-async function collabPane($: any, e: any) {
-  const { Box, Text, Input, Button } = $.ui.resolve(e)
-  const run = collabRun
-  if (!run) return <Text dimColor>Rien à dérouler.</Text>
-  const id = run.ids[run.at]!
-  const task = (await readTasks($)).tasks.find(one => one.id === id)
-  const done = run.done.get(id)
-  const head = `Tâche ${run.at + 1}/${run.ids.length}`
-  if (!task) return <Text dimColor>{head} · #{id} n'est plus dans la liste.  ← →</Text>
-  const choices = task.status === 'to_you' ? (task.options ?? []) : []
-  const closer = task.status === 'to_read' ? 'Lu' : task.status === 'to_you' ? undefined : 'Fermer'
-  return (
-    <Box flexDirection="column">
-      <Text dimColor>{head} · ← → · chiffre : choisir · 0 ou Échap : terminer</Text>
-      {task.isRequest
-        ? <Text><Text bold>Ta demande</Text><Text dimColor> (#{task.id}, {hhmm(task.createdAt)}, {TASK_STATE[task.status]})</Text> : {clip(task.description ?? task.subject, 400)}</Text>
-        : <Text><Text bold>{task.subject}</Text><Text dimColor> (#{task.id}, {TASK_STATE[task.status]})</Text></Text>}
-      {task.result && <Text><Text bold>{task.status === 'to_you' ? 'Sa question' : 'Sa réponse'}</Text> : {task.result}</Text>}
-      {done
-        ? <Text color="success">✓ {done}</Text>
-        : (
-          <Box flexDirection="column">
-            {choices.map((label, at) => (
-              <Button key={`c:${id}:${at}`} hotkey={String(at + 1)} label={`${at + 1}. ${label}`}
-                onPress={() => void collabAct($, id, label).catch(err => $.ui.toast(err.message))} />
-            ))}
-            {closer && <Button key={`x:${id}`} hotkey={String(choices.length + 1)} label={`${choices.length + 1}. ${closer}`}
-              onPress={() => void collabAct($, id, undefined).catch(err => $.ui.toast(err.message))} />}
-            <Input key={`t:${id}`} label="Ta réponse (Tab)" placeholder="texte libre, transmis à la session" submitLabel="envoyer"
-              onSubmit={(value: string) => { if (value.trim()) void collabAct($, id, value.trim()).catch(err => $.ui.toast(err.message)) }} />
-          </Box>
-        )}
-      <Button key="collab:send" hotkey="0" label={`0. Terminer${run.said.length ? ` et envoyer ${run.said.length} réponse(s)` : ''}`} onPress={() => void $.ui.close({ id: COLLAB })} />
-    </Box>
-  )
 }
 
 // ---------- Registre ----------
@@ -1947,7 +1855,6 @@ export const register: Register = on => {
     S.group = S.dirGroup ?? S.group
     await $.command.register({ name: 'me', description: 'Cette session : nom, rôle, groupe (voir, modifier)' })
     await $.command.register({ name: 'sessions', description: 'Toutes les sessions : chercher, aller à l\'une, rouvrir', argumentHint: '[recherche]' })
-    await $.command.register({ name: 'collab', description: 'Dérouler les tâches de cette session : lire, répondre, fermer' })
     await $.command.register({ name: 'role', description: 'Le rôle de cette session : /role <nom>, ou /role pour choisir', argumentHint: '<nom>' })
     await $.command.register({ name: 'group', description: 'Le groupe de cette fenêtre : /group <nom> | open <nom> | close [--force] | - (aucun)', argumentHint: '[<nom> | open <nom> | close | -]' })
     await $.tool.register({
@@ -1990,8 +1897,8 @@ export const register: Register = on => {
       isDeferred: false,
       description: 'La liste de tâches de cette session (celle de son rôle s\'il en a un), toujours sous tes yeux. '
         + 'Chaque message que la personne tape y entre d\'office comme demande ; tu y as répondu : to_read, avec result (ta réponse en une ou deux lignes) ; '
-        + 'tu attends d\'elle : to_you, avec result (ta question). La personne ferme ses demandes par /collab ; si elle te répond directement à leur sujet, tu les fermes toi-même dans ce tour. '
-        + 'ask : une question à la personne qui ne t\'arrête pas, avec les réponses que tu proposes ; elle y répond par /collab, sa réponse t\'arrive comme un message. '
+        + 'tu attends d\'elle : to_you, avec result (ta question). La personne ferme ses demandes depuis le bandeau au-dessus de son invite ; si elle te répond directement à leur sujet, tu les fermes toi-même dans ce tour. '
+        + 'ask : une question à la personne qui ne t\'arrête pas, avec les réponses que tu proposes ; elle y répond depuis ce bandeau, sa réponse t\'arrive comme un message. '
         + 'Urgent, ou tu ne peux plus avancer sans sa réponse : AskUserQuestion, pas ask. Ce qui l\'attend s\'affiche de soi-même au-dessus de son invite. '
         + 'Pour confier quelque chose à une autre session : l\'outil ' + WRITE_TOOL + ', jamais sa liste. '
         + 'create : une tâche pour toi ; update : status et result ; list ; get : le détail.',
@@ -2004,7 +1911,7 @@ export const register: Register = on => {
           description: { type: 'string', description: 'create : le détail, si besoin' },
           status: { type: 'string', enum: ['pending', 'in_progress', 'to_read', 'to_you', 'completed', 'dropped'], description: 'update : to_read (tu as répondu, la personne lit), to_you (tu attends sa réponse) ; completed, dropped pour tes propres tâches seulement' },
           options: { type: 'array', items: { type: 'string' }, description: 'ask, ou update vers to_you : 2 ou 3 réponses courtes que tu proposes, la recommandée d\'abord' },
-          result: { type: 'string', description: 'Lu par la personne hors contexte, dans /collab : des mots qu\'elle comprend sans le fil, sans jargon. ask : ta question ; update : ta réponse ou ce qui a été fait (to_read, completed), ta question (to_you), ce qui bloque (dropped), en une ou deux lignes' },
+          result: { type: 'string', description: 'Lu par la personne hors contexte, dans le bandeau au-dessus de son invite : des mots qu\'elle comprend sans le fil, sans jargon. ask : ta question ; update : ta réponse ou ce qui a été fait (to_read, completed), ta question (to_you), ce qui bloque (dropped), en une ou deux lignes' },
         },
       },
     })
@@ -2161,7 +2068,7 @@ export const register: Register = on => {
         {waiting.current && <Text dimColor wrap="truncate-end">▸ {waiting.current}</Text>}
         {task && (
           <Box flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1}>
-            <Text dimColor wrap="truncate-end">{band.length > 1 ? `${bandAt + 1}/${band.length} t'attendent · ` : 'T\'attend · '}chiffre (invite vide) ou Maj+chiffre : choisir · ctrl+↑ : y entrer (← → Entrée, Échap pour revenir) · /collab : tout</Text>
+            <Text dimColor wrap="truncate-end">{band.length > 1 ? `${bandAt + 1}/${band.length} t'attendent · ` : 'T\'attend · '}chiffre (invite vide) ou Maj+chiffre : choisir · ctrl+↑ : y entrer (← → Entrée, Échap pour revenir)</Text>
             {task.isRequest
               ? <Text><Text bold>Ta demande</Text><Text dimColor> ({hhmm(task.createdAt)})</Text> : {clip(task.description ?? task.subject, 300)}</Text>
               : <Text bold>{clip(task.subject, 300)}</Text>}
@@ -2182,7 +2089,6 @@ export const register: Register = on => {
     )
   })
 
-  on('command.run', { command: 'collab' }, async $ => ({ text: await collab($), isTextDisplayOnly: true }))
 
   on('command.run', { command: 'me' }, async $ => {
     await refreshFiche($)
@@ -2256,7 +2162,6 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: LIST }, async ($, e) => listPane($, e))
 
-  on('ui.render', { component: 'Pane', requestId: COLLAB }, async ($, e) => collabPane($, e))
 
   // Maj + chiffre depuis l'invite, même quand elle n'est pas vide : le bouton de ce chiffre dans le bandeau.
   on('ui.key', { component: 'Prompt' } as any, async ($, e: any, next) => {
@@ -2272,19 +2177,6 @@ export const register: Register = on => {
     const label = choices[digit - 1]
     if (label === undefined) return (next as any)(e)
     await bandAct($, task.id, task.status === 'to_read' ? undefined : label)
-    return {}
-  })
-
-  on('ui.key', { component: 'Pane', requestId: COLLAB } as any, async ($, e: any, next) => {
-    if (!collabRun) return (next as any)(e)
-    // Échap ferme le panneau où que soit le focus en lui, même dans le champ de texte.
-    if (e.key === 'escape') {
-      await $.ui.close({ id: COLLAB })
-      return {}
-    }
-    if (e.key !== 'left' && e.key !== 'right') return (next as any)(e)
-    collabMove(e.key === 'left' ? -1 : 1)
-    $.ui.invalidate('ui.render')
     return {}
   })
 }
