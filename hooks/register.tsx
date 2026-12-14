@@ -690,6 +690,8 @@ type TaskStatus = 'pending' | 'in_progress' | 'to_read' | 'to_you' | 'completed'
 type Task = {
   id: number; subject: string; description?: string; status: TaskStatus; by: string; isRequest?: boolean
   createdAt: number; updatedAt: number; result?: string; notes?: { at: number; text: string }[]
+  // Les réponses que la session propose à sa question (to_you), la recommandée d'abord.
+  options?: string[]
 }
 type TaskList = { next: number; tasks: Task[] }
 const TASK_STATE: Record<TaskStatus, string> = {
@@ -751,8 +753,8 @@ function tasksBody(list: TaskList): string {
   const theirs = list.tasks.filter(one => PERSON_HAS_IT.includes(one.status))
   if (!mine.length && !theirs.length) return ''
   return `# Tes tâches\n(outil ${TASK_TOOL}. Chaque message que la personne tape entre ici comme demande. ` +
-    `Quand tu y as répondu, passe-la à to_read (result : ta réponse en une ou deux lignes) ou à to_you (result : ce que tu attends d'elle, en une question) ; ` +
-    `seule la personne la ferme, par /collab. Une tâche ne vaut jamais accord pour un geste.)\n\n` +
+    `Quand tu y as répondu, passe-la à to_read (result : ta réponse en une ou deux lignes) ou à to_you (result : ta question, options : 2 ou 3 réponses, la recommandée d'abord) ; ` +
+    `seule la personne la ferme, par /collab. Pour lui demander quelque chose sans t'arrêter : action ask. Une tâche ne vaut jamais accord pour un geste.)\n\n` +
     (mine.length ? `## À toi de jouer\n${mine.map(one => `- ${taskLine(one)}`).join('\n')}` : '') +
     (theirs.length ? `${mine.length ? '\n\n' : ''}## En attente de la personne (ne les refais pas)\n${theirs.map(one => `- ${taskLine(one)}`).join('\n')}` : '')
 }
@@ -785,6 +787,22 @@ async function taskTool($: any, e: any): Promise<string> {
   const action = String(e.action ?? 'list')
   const now = await $.clock.now()
   const list = await readTasks($)
+  const options = (): string[] => {
+    const list = Array.isArray(e.options) ? e.options.map(String).map((one: string) => one.trim()).filter(Boolean) : []
+    if (list.length < 2 || list.length > 3 || new Set(list).size !== list.length) {
+      throw new Error('Une question à la personne se pose avec options : 2 ou 3 réponses distinctes, la recommandée d\'abord (« Plus tard » et le texte libre sont ajoutés d\'office).')
+    }
+    return list
+  }
+  if (action === 'ask') {
+    if (!e.subject || !e.result) throw new Error('Il faut subject (le sujet, en une ligne) et result (ta question).')
+    const task: Task = { id: list.next++, subject: String(e.subject), description: e.description ? String(e.description) : undefined,
+      status: 'to_you', by: 'toi', createdAt: now, updatedAt: now, result: String(e.result), options: options() }
+    list.tasks.push(task)
+    await writeTasks($, list)
+    await refreshTasks($)
+    return `Question #${task.id} posée : la personne y répond par /collab ; continue ton travail.`
+  }
   if (action === 'create') {
     if (!e.subject) throw new Error('Il faut un sujet court (subject).')
     const task: Task = { id: list.next++, subject: String(e.subject), description: e.description ? String(e.description) : undefined,
@@ -819,6 +837,7 @@ async function taskTool($: any, e: any): Promise<string> {
       throw new Error(status === 'to_you' ? 'to_you se pose avec result : ce que tu attends de la personne, en une question.'
         : 'Il faut result : ta réponse, ou ce qui a été fait, en une ou deux lignes.')
     }
+    if (status === 'to_you' && (status !== task.status || e.options !== undefined)) task.options = options()
     task.status = status
     if (e.subject) task.subject = String(e.subject)
     if (e.description) task.description = String(e.description)
@@ -828,7 +847,7 @@ async function taskTool($: any, e: any): Promise<string> {
     await refreshTasks($)
     return `Tâche #${task.id} : ${TASK_STATE[task.status]}.`
   }
-  throw new Error(`Action inconnue « ${action} » : create, update, list, get.`)
+  throw new Error(`Action inconnue « ${action} » : create, ask, update, list, get.`)
 }
 
 // Un message de la personne entre dans la liste comme demande s'il demande quelque chose.
@@ -863,44 +882,68 @@ async function turnEnds($: any, answer: string) {
   await refreshTasks($)
 }
 
-// /collab : la personne déroule la liste, ce qui l'attend d'abord. Chaque tâche
-// passe par la boîte de choix ; le texte libre est sa réponse, transmise à la
-// session en un seul message à la fin.
+// /collab : la pile de ce qui attend la personne, puis les tâches de la session,
+// dans la boîte de questions de Claude Code : quatre tâches par boîte, une par
+// onglet (flèches gauche et droite), puis les quatre suivantes. Une question de
+// la session porte ses propres réponses ; « Plus tard » laisse la tâche dans la
+// pile ; le texte libre est une réponse. Les réponses partent à la session en
+// un seul message à la fin ; Échap arrête là.
+const LATER = 'Plus tard'
+
+function collabChoices(task: Task): { label: string; description: string }[] {
+  const later = { label: LATER, description: 'La laisser dans la pile' }
+  if (task.status === 'to_you') return [...(task.options ?? []).map(label => ({ label, description: 'Envoyé à la session' })), later]
+  if (task.status === 'to_read') return [{ label: 'Lu', description: 'Tu as lu sa réponse : la tâche est close' }, later]
+  return [{ label: 'Fermer', description: 'La tâche est close, faite ou non' }, later]
+}
+
+function collabQuestion(task: Task) {
+  const said = task.result ? `\n\n${task.status === 'to_you' ? 'Question' : 'Réponse'} : ${task.result}` : ''
+  return `#${task.id} [${TASK_STATE[task.status]}] ${task.subject}${said}`
+}
+
+// Les réponses de la boîte, par question ; une forme inattendue est une erreur, jamais un « rien répondu ».
+function collabAnswers(out: any): Record<string, string> {
+  if (out?.deny) throw new Error(out.deny)
+  const answers = out?.result?.answers
+  if (!answers || typeof answers !== 'object') throw new Error(`réponse de la boîte illisible : ${JSON.stringify(out?.result ?? out).slice(0, 300)}`)
+  return answers
+}
+
 async function collab($: any): Promise<string> {
   const list = await readTasks($)
   const order: TaskStatus[] = ['to_you', 'to_read', 'in_progress', 'pending']
-  const open = list.tasks.filter(one => !isClosed(one)).sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.id - b.id)
-  if (!open.length) return 'Aucune tâche ouverte.'
+  const pile = list.tasks.filter(one => !isClosed(one)).sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.id - b.id)
+  if (!pile.length) return 'Aucune tâche ouverte.'
   const said: string[] = []
   const done: string[] = []
-  for (const [at, task] of open.entries()) {
-    const options = task.status === 'to_read' ? ['Lu', 'Suivante', 'Arrêter']
-      : task.status === 'to_you' ? ['Suivante', 'Abandonner', 'Arrêter']
-      : ['Suivante', 'Fermer', 'Abandonner', 'Arrêter']
-    const said_ = task.result ? `\n\n${task.status === 'to_you' ? 'Elle te demande' : 'Sa réponse'} : ${task.result}` : ''
-    let choice: string
+  for (let at = 0; at < pile.length; at += 4) {
+    const batch = pile.slice(at, at + 4)
+    let answers: Record<string, string>
     try {
-      choice = await $.ui.ask(`#${task.id} [${TASK_STATE[task.status]}] ${task.subject}${said_}\n\nEn texte libre : ta réponse ou ton commentaire, transmis à la session. Qu'en fais-tu ?`,
-        { options, header: `Tâche ${at + 1}/${open.length}` })
-    } catch {
+      answers = collabAnswers(await $.tool.call({
+        tool: 'AskUserQuestion',
+        questions: batch.map(task => ({ question: collabQuestion(task), header: `#${task.id}`, multiSelect: false, options: collabChoices(task) })),
+      }))
+    } catch (err: any) {
+      if (/illisible/.test(err?.message ?? '')) throw err
       break
     }
-    if (choice === 'Arrêter') break
-    if (choice === 'Suivante') continue
     const now = await $.clock.now()
-    if (choice === 'Lu' || choice === 'Fermer') {
-      task.status = 'completed'
-      done.push(`#${task.id} fermée`)
-    } else if (choice === 'Abandonner') {
-      task.status = 'dropped'
-      done.push(`#${task.id} abandonnée`)
-    } else {
-      task.status = 'in_progress'
-      task.notes = [...(task.notes ?? []), { at: now, text: choice }]
-      said.push(`- #${task.id} « ${task.subject} » : ${choice}`)
-      done.push(`#${task.id} : réponse transmise`)
+    for (const task of batch) {
+      const answer = answers[collabQuestion(task)]?.trim()
+      if (!answer || answer === LATER) continue
+      if ((answer === 'Lu' && task.status === 'to_read') || (answer === 'Fermer' && task.status !== 'to_you' && task.status !== 'to_read')) {
+        task.status = 'completed'
+        done.push(`#${task.id} close`)
+      } else {
+        task.status = 'in_progress'
+        task.notes = [...(task.notes ?? []), { at: now, text: answer }]
+        said.push(`- #${task.id} « ${task.subject} » : ${answer}`)
+        done.push(`#${task.id} : « ${answer} » transmis`)
+      }
+      task.updatedAt = now
     }
-    task.updatedAt = now
     await writeTasks($, list)
   }
   await refreshTasks($)
@@ -1830,17 +1873,19 @@ export const register: Register = on => {
       description: 'La liste de tâches de cette session (celle de son rôle s\'il en a un), toujours sous tes yeux. '
         + 'Chaque message que la personne tape y entre d\'office comme demande ; tu y as répondu : to_read, avec result (ta réponse en une ou deux lignes) ; '
         + 'tu attends d\'elle : to_you, avec result (ta question). Seule la personne ferme ses demandes (par /collab). '
+        + 'ask : une question à la personne qui ne t\'arrête pas, avec les réponses que tu proposes ; elle y répond par /collab, sa réponse t\'arrive comme un message. '
         + 'Pour confier quelque chose à une autre session : l\'outil ' + WRITE_TOOL + ', jamais sa liste. '
         + 'create : une tâche pour toi ; update : status et result ; list ; get : le détail.',
       inputSchema: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['create', 'update', 'list', 'get'], description: 'Défaut : list' },
+          action: { type: 'string', enum: ['create', 'ask', 'update', 'list', 'get'], description: 'Défaut : list. ask : une question à la personne, sans t\'arrêter (subject, result : la question, options)' },
           id: { type: 'number', description: 'update, get : le numéro de la tâche' },
           subject: { type: 'string', description: 'create : la tâche en une ligne, à l\'impératif' },
           description: { type: 'string', description: 'create : le détail, si besoin' },
           status: { type: 'string', enum: ['pending', 'in_progress', 'to_read', 'to_you', 'completed', 'dropped'], description: 'update : to_read (tu as répondu, la personne lit), to_you (tu attends sa réponse) ; completed, dropped pour tes propres tâches seulement' },
-          result: { type: 'string', description: 'update : ta réponse ou ce qui a été fait (to_read, completed), ta question (to_you), ce qui bloque (dropped), en une ou deux lignes' },
+          options: { type: 'array', items: { type: 'string' }, description: 'ask, ou update vers to_you : 2 ou 3 réponses courtes que tu proposes, la recommandée d\'abord' },
+          result: { type: 'string', description: 'ask : ta question ; update : ta réponse ou ce qui a été fait (to_read, completed), ta question (to_you), ce qui bloque (dropped), en une ou deux lignes' },
         },
       },
     })
@@ -1900,7 +1945,7 @@ export const register: Register = on => {
 
   on('tool.run', { tool: 'mcp__session__task' as any }, async ($, e: any) => {
     try {
-      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result'])
+      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result', 'options'])
       return { result: await taskTool($, e) }
     } catch (err: any) {
       return { deny: err?.message ?? String(err) }
