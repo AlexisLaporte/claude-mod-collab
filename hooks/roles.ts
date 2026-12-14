@@ -83,6 +83,27 @@ async function setRole($: any, role: string) {
   $.ui.invalidate('prompt.context')
 }
 
+// Le nom d'une session qui a un rôle est ce rôle. Renommée (/rename) vers le nom
+// d'un autre rôle que personne ne tient, elle prend ce rôle ; vers tout autre nom
+// (dont le titre automatique d'une branche), elle reprend le nom de son rôle.
+export async function keepNameOnRole($: any) {
+  if (!S.fiche || S.pendingName || key(S.name ?? '') === key(S.fiche.name)) return
+  const other = S.name ? await findRole($, S.name) : undefined
+  if (other && other.path !== S.fiche.path) {
+    const twin = await twinOf($, other.name)
+    if (!twin) {
+      await setRole($, other.name)
+      $.ui.toast(`Rôle « ${other.name} » pris : le nom d'une session est son rôle.`)
+      return
+    }
+    $.ui.toast(`« ${who(twin)} » tient déjà le rôle « ${other.name} » : la session reste « ${S.fiche.name} ».`)
+  }
+  S.pendingName = S.fiche.name
+  S.renameAt = undefined
+  S.name = S.fiche.name
+  await writeEntry($)
+}
+
 // Les fiches à imiter pour en écrire une nouvelle : deux du même groupe, sinon
 // deux du même poste (le dernier mot du nom : « cto », « coo »…).
 function examplesFor(all: Role[], name: string, group: string | undefined): Role[] {

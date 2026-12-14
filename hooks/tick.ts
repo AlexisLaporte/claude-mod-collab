@@ -2,7 +2,7 @@ import { refreshDirectory } from './directory'
 import { adoptSession, syncGroup } from './identity'
 import { deliverMail, inboxDir, wakeDeferred } from './mail'
 import { writeEntry } from './registry'
-import { refreshFiche } from './roles'
+import { keepNameOnRole, refreshFiche } from './roles'
 import { S } from './state'
 import { showStatus } from './status'
 import { refreshTasks } from './tasks'
@@ -37,6 +37,7 @@ export async function tick($: any) {
     if (!S.pendingName) S.name = (await lastTitle($, S.transcript, CHUNK)) ?? S.name
   }
   await refreshFiche($)
+  await keepNameOnRole($)
   await syncGroup($)
   await refreshDirectory($)
   await writeEntry($)
