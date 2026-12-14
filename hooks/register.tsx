@@ -963,7 +963,13 @@ async function collabAct($: any, id: number, answer: string | undefined) {
   task.updatedAt = now
   await writeTasks($, list)
   await refreshTasks($)
-  collabMove(1)
+  // La suivante sans réponse, en repartant du début ; plus aucune : le panneau se ferme et envoie.
+  const rest = [...run.ids.slice(run.at + 1), ...run.ids.slice(0, run.at)].filter(one => !run.done.has(one))
+  if (!rest.length) {
+    await $.ui.close({ id: COLLAB })
+    return
+  }
+  run.at = run.ids.indexOf(rest[0]!)
   $.ui.invalidate('ui.render')
 }
 
@@ -996,8 +1002,7 @@ async function collabPane($: any, e: any) {
   const closer = task.status === 'to_read' ? 'Lu' : task.status === 'to_you' ? undefined : 'Fermer'
   return (
     <Box flexDirection="column">
-      <Box><Text dimColor>{head} · ← → · chiffre : choisir  </Text>
-        <Button key="collab:send" hotkey="0" label="0. Envoyer et fermer" onPress={() => void $.ui.close({ id: COLLAB })} /></Box>
+      <Text dimColor>{head} · ← → · chiffre : choisir · 0 ou Échap : terminer</Text>
       {task.isRequest
         ? <Text><Text bold>Ta demande</Text><Text dimColor> (#{task.id}, {hhmm(task.createdAt)}, {TASK_STATE[task.status]})</Text> : {clip(task.description ?? task.subject, 400)}</Text>
         : <Text><Text bold>{task.subject}</Text><Text dimColor> (#{task.id}, {TASK_STATE[task.status]})</Text></Text>}
@@ -1016,6 +1021,7 @@ async function collabPane($: any, e: any) {
               onSubmit={(value: string) => { if (value.trim()) void collabAct($, id, value.trim()).catch(err => $.ui.toast(err.message)) }} />
           </Box>
         )}
+      <Button key="collab:send" hotkey="0" label={`0. Terminer${run.said.length ? ` et envoyer ${run.said.length} réponse(s)` : ''}`} onPress={() => void $.ui.close({ id: COLLAB })} />
     </Box>
   )
 }
