@@ -116,7 +116,11 @@ export async function moveTasksToRole($: any) {
   if (!S.role || !(await $.fs.exists(tasksPath(from)))) return
   const mine = await readTasks($, from)
   const list = await readTasks($)
-  for (const one of mine.tasks) list.tasks.push({ ...one, id: list.next++ })
+  for (const one of mine.tasks) {
+    // La demande du tour en cours change de numéro : la fin du tour doit la retrouver.
+    if (one.id === T.turnRequest) T.turnRequest = list.next
+    list.tasks.push({ ...one, id: list.next++ })
+  }
   await writeTasks($, list)
   await $.process.run(['rm', '-f', tasksPath(from)])
 }
@@ -252,14 +256,16 @@ export async function turnEnds($: any, answer: string) {
     await refreshTasks($)
     return
   }
-  // La fin du tour de la personne : la demande laissée à faire a eu sa réponse, à l'écran.
-  const task = list.tasks.find(one => one.id === T.turnRequest)
+  // La fin du tour de la personne : les demandes laissées à faire ont eu leur réponse, à l'écran
+  // (celle du tour, et celles tapées pendant qu'il tournait).
   const closed = list.tasks.filter(one => one.isRequest && one.status === 'completed' && one.updatedAt >= T.personTurnAt)
-  if (task && task.status === 'pending' && answer.trim()) {
-    task.status = 'completed'
-    task.result = clip(answer, 300)
-    task.updatedAt = now
-    closed.push(task)
+  if (answer.trim()) {
+    for (const task of list.tasks.filter(one => one.isRequest && one.status === 'pending')) {
+      task.status = 'completed'
+      task.result = clip(answer, 300)
+      task.updatedAt = now
+      closed.push(task)
+    }
   }
   list.unseen = closed.length ? [...new Set(closed.map(one => one.id))] : undefined
   await writeTasks($, list)
