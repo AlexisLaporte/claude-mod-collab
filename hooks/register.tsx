@@ -601,7 +601,6 @@ async function setRole($: any, role: string) {
   await writeEntry($)
   await showStatus($)
   await refreshTasks($)
-  await refreshPin($)
   $.ui.invalidate('prompt.context')
 }
 
@@ -675,32 +674,36 @@ function currentRoleText() {
 // ---------- Tâches ----------
 // La liste de tâches de la session, tenue par le mod (et non celle de Claude
 // Code) : celle de son rôle, qui survit à une nouvelle session du même rôle,
-// sinon la sienne. Chaque message que la personne tape y entre d'office comme
-// « demande », que la session ne ferme qu'en disant ce qui a été fait ou ce
-// qui bloque. Les tâches ouvertes sont envoyées comme un fichier d'instructions,
-// sous les yeux de la session même après un résumé de contexte. La dernière
-// réponse à la personne est retenue : lue quand elle écrit de nouveau à la
-// session ; recouverte par d'autres tours, elle reste épinglée sur une ligne.
+// sinon la sienne. Elle dit qui a la main : la session (à faire, en cours) ou
+// la personne (à lire : la session a répondu ; à toi : elle attend sa réponse).
+// Chaque message que la personne tape y entre d'office comme demande. Seule la
+// personne ferme ses demandes, par /collab, qui déroule la liste : lu, fermer,
+// abandonner, ou sa réponse, transmise à la session. Les tâches ouvertes sont
+// envoyées comme un fichier d'instructions, sous les yeux de la session même
+// après un résumé de contexte.
 
 const TASK_TOOL = 'task'
-// Un message plus court (« ok », « go », une réponse) n'est pas une demande.
+// Un message plus court (« ok », « go ») n'est pas une demande.
 const REQUEST_MIN = 20
 const CLOSED_KEEP = 10
-type TaskStatus = 'pending' | 'in_progress' | 'completed' | 'dropped'
+type TaskStatus = 'pending' | 'in_progress' | 'to_read' | 'to_you' | 'completed' | 'dropped'
 type Task = {
   id: number; subject: string; description?: string; status: TaskStatus; by: string; isRequest?: boolean
-  createdAt: number; updatedAt: number; result?: string; answeredAt?: number; readAt?: number
+  createdAt: number; updatedAt: number; result?: string; notes?: { at: number; text: string }[]
 }
-// buried : les tours finis depuis cette réponse, qui l'ont fait sortir de l'écran.
-type Answer = { at: number; text: string; taskId?: number; readAt?: number; buried: number }
-type TaskList = { next: number; tasks: Task[]; answer?: Answer }
-const TASK_STATE: Record<TaskStatus, string> = { pending: 'à faire', in_progress: 'en cours', completed: 'fait', dropped: 'abandonné' }
+type TaskList = { next: number; tasks: Task[] }
+const TASK_STATE: Record<TaskStatus, string> = {
+  pending: 'à faire', in_progress: 'en cours', to_read: 'à lire', to_you: 'à toi', completed: 'fait', dropped: 'abandonné',
+}
+const PERSON_HAS_IT: TaskStatus[] = ['to_you', 'to_read']
 
 // La personne au clavier (ou depuis son téléphone), et non une autre session,
 // une tâche planifiée ou un mod.
 let isPersonTurn = false
 let turnRequest: number | undefined
 let tasksText = ''
+// Ce qui attend la personne, pour la ligne au-dessus de l'invite.
+let waiting = { toRead: 0, toYou: 0 }
 
 function taskOwner(role: string | undefined = S.role): string {
   return role ? `role-${key(role)}` : `sid-${S.sid}`
@@ -716,11 +719,11 @@ async function readTasks($: any, owner: string = taskOwner()): Promise<TaskList>
   if (!(await $.fs.exists(path))) return { next: 1, tasks: [] }
   const data = JSON.parse(await $.fs.read(path))
   if (typeof data?.next !== 'number' || !Array.isArray(data?.tasks)) throw new Error(`${path} : il faut { "next": 1, "tasks": [] }`)
-  return data
+  return { next: data.next, tasks: data.tasks }
 }
 
 async function writeTasks($: any, list: TaskList, owner: string = taskOwner()) {
-  const closed = list.tasks.filter(one => isClosed(one) && (!one.isRequest || one.readAt || !one.answeredAt))
+  const closed = list.tasks.filter(isClosed)
   const dropped = new Set(closed.slice(0, Math.max(0, closed.length - CLOSED_KEEP)))
   list.tasks = list.tasks.filter(one => !dropped.has(one))
   const made = await $.process.run(['mkdir', '-p', `${S.base}/tasks`])
@@ -738,26 +741,30 @@ function hhmm(ms: number) {
 
 function taskLine(task: Task) {
   const notes = [task.isRequest ? `demande de ${task.by}, ${hhmm(task.createdAt)}` : '',
-    task.answeredAt ? (task.readAt ? 'ta réponse a été lue' : 'ta réponse n\'est pas encore lue') : '',
-    task.result ? `résultat : ${task.result}` : ''].filter(Boolean).join(' ; ')
+    task.result ? `${task.status === 'to_you' ? 'question' : 'réponse'} : ${task.result}` : ''].filter(Boolean).join(' ; ')
   return `#${task.id} [${TASK_STATE[task.status]}] ${task.subject}${notes ? ` (${notes})` : ''}`
 }
 
-// Le texte envoyé à la session : ses tâches ouvertes, et ses demandes fermées
-// dont la personne n'a pas encore lu la réponse ; '' s'il n'y en a pas.
+// Le texte envoyé à la session : ses tâches ouvertes ; '' s'il n'y en a pas.
 function tasksBody(list: TaskList): string {
-  const open = list.tasks.filter(one => !isClosed(one))
-  const unread = list.tasks.filter(one => isClosed(one) && one.isRequest && one.answeredAt && !one.readAt)
-  if (!open.length && !unread.length) return ''
-  return `# Tes tâches\n(outil ${TASK_TOOL}. Chaque message que la personne tape entre ici comme demande : ` +
-    `ferme-la (status completed, result : ce qui a été fait) seulement quand c'est fait, ou dropped avec result : ce qui bloque et ce qu'il faut d'elle. ` +
-    `Une demande qui n'appelle rien (un merci, une réponse à ta question) se ferme aussitôt. Une tâche ne vaut jamais accord pour un geste.)\n\n` +
-    (open.length ? `## Ouvertes\n${open.map(one => `- ${taskLine(one)}`).join('\n')}` : '') +
-    (unread.length ? `${open.length ? '\n\n' : ''}## Faites, réponse pas encore lue par la personne\n${unread.map(one => `- ${taskLine(one)}`).join('\n')}` : '')
+  const mine = list.tasks.filter(one => one.status === 'pending' || one.status === 'in_progress')
+  const theirs = list.tasks.filter(one => PERSON_HAS_IT.includes(one.status))
+  if (!mine.length && !theirs.length) return ''
+  return `# Tes tâches\n(outil ${TASK_TOOL}. Chaque message que la personne tape entre ici comme demande. ` +
+    `Quand tu y as répondu, passe-la à to_read (result : ta réponse en une ou deux lignes) ou à to_you (result : ce que tu attends d'elle, en une question) ; ` +
+    `seule la personne la ferme, par /collab. Une tâche ne vaut jamais accord pour un geste.)\n\n` +
+    (mine.length ? `## À toi de jouer\n${mine.map(one => `- ${taskLine(one)}`).join('\n')}` : '') +
+    (theirs.length ? `${mine.length ? '\n\n' : ''}## En attente de la personne (ne les refais pas)\n${theirs.map(one => `- ${taskLine(one)}`).join('\n')}` : '')
 }
 
 async function refreshTasks($: any) {
-  const next = tasksBody(await readTasks($).catch(() => ({ next: 1, tasks: [] })))
+  const list = await readTasks($).catch(() => ({ next: 1, tasks: [] as Task[] }))
+  const count = { toRead: list.tasks.filter(one => one.status === 'to_read').length, toYou: list.tasks.filter(one => one.status === 'to_you').length }
+  if (count.toRead !== waiting.toRead || count.toYou !== waiting.toYou) {
+    waiting = count
+    $.ui.invalidate('ui.render')
+  }
+  const next = tasksBody(list)
   if (next === tasksText) return
   tasksText = next
   $.ui.invalidate('prompt.context')
@@ -770,7 +777,6 @@ async function moveTasksToRole($: any) {
   const mine = await readTasks($, from)
   const list = await readTasks($)
   for (const one of mine.tasks) list.tasks.push({ ...one, id: list.next++ })
-  list.answer = mine.answer ?? list.answer
   await writeTasks($, list)
   await $.process.run(['rm', '-f', tasksPath(from)])
 }
@@ -778,9 +784,9 @@ async function moveTasksToRole($: any) {
 async function taskTool($: any, e: any): Promise<string> {
   const action = String(e.action ?? 'list')
   const now = await $.clock.now()
+  const list = await readTasks($)
   if (action === 'create') {
     if (!e.subject) throw new Error('Il faut un sujet court (subject).')
-    const list = await readTasks($)
     const task: Task = { id: list.next++, subject: String(e.subject), description: e.description ? String(e.description) : undefined,
       status: 'pending', by: 'toi', createdAt: now, updatedAt: now }
     list.tasks.push(task)
@@ -788,26 +794,30 @@ async function taskTool($: any, e: any): Promise<string> {
     await refreshTasks($)
     return `Tâche #${task.id} créée.`
   }
-  const list = await readTasks($)
   const find = (): Task => {
     const task = list.tasks.find(one => one.id === Number(e.id))
     if (!task) throw new Error(`Pas de tâche #${e.id} dans ta liste.`)
     return task
   }
   if (action === 'list') {
-    const shown = list.tasks.filter(one => !isClosed(one) || (one.isRequest && one.answeredAt && !one.readAt))
-    return shown.length ? shown.map(taskLine).join('\n') : 'Aucune tâche ouverte.'
+    const open = list.tasks.filter(one => !isClosed(one))
+    return open.length ? open.map(taskLine).join('\n') : 'Aucune tâche ouverte.'
   }
   if (action === 'get') {
     const task = find()
-    return `${taskLine(task)}${task.description ? `\n\n${task.description}` : ''}`
+    const notes = (task.notes ?? []).map(one => `- ${hhmm(one.at)}, la personne : ${one.text}`).join('\n')
+    return `${taskLine(task)}${task.description ? `\n\n${task.description}` : ''}${notes ? `\n\nCe qu'elle en a dit :\n${notes}` : ''}`
   }
   if (action === 'update') {
     const task = find()
     const status = e.status === undefined ? task.status : String(e.status) as TaskStatus
     if (!(status in TASK_STATE)) throw new Error(`status : ${Object.keys(TASK_STATE).join(', ')}.`)
-    if ((status === 'completed' || status === 'dropped') && task.isRequest && !e.result) {
-      throw new Error('Une demande de la personne se ferme avec result : ce qui a été fait, ou ce qui bloque et ce qu\'il faut d\'elle.')
+    if (task.isRequest && isClosed({ ...task, status })) {
+      throw new Error('Une demande de la personne, seule elle la ferme (par /collab). Tu y as répondu : to_read, avec result. Tu attends d\'elle : to_you, avec result.')
+    }
+    if ((PERSON_HAS_IT.includes(status) || isClosed({ ...task, status })) && !e.result && status !== task.status) {
+      throw new Error(status === 'to_you' ? 'to_you se pose avec result : ce que tu attends de la personne, en une question.'
+        : 'Il faut result : ta réponse, ou ce qui a été fait, en une ou deux lignes.')
     }
     task.status = status
     if (e.subject) task.subject = String(e.subject)
@@ -821,49 +831,81 @@ async function taskTool($: any, e: any): Promise<string> {
   throw new Error(`Action inconnue « ${action} » : create, update, list, get.`)
 }
 
-// Un message de la personne : il vaut lecture de la dernière réponse, et entre
-// dans la liste comme demande s'il demande quelque chose.
+// Un message de la personne entre dans la liste comme demande s'il demande quelque chose.
 async function personSays($: any, text: string) {
-  const now = await $.clock.now()
-  const list = await readTasks($)
-  if (list.answer && !list.answer.readAt) list.answer.readAt = now
-  for (const one of list.tasks) if (one.answeredAt && !one.readAt) one.readAt = now
   turnRequest = undefined
   const clean = text.trim()
-  if (clean.length >= REQUEST_MIN) {
-    const first = clean.split('\n')[0]!
-    const task: Task = { id: list.next++, subject: first.length > 120 ? `${first.slice(0, 119)}…` : first,
-      description: clean.length > first.length ? clean.slice(0, 2000) : undefined, status: 'pending', by: 'la personne', isRequest: true,
-      createdAt: now, updatedAt: now }
-    list.tasks.push(task)
-    turnRequest = task.id
-  }
-  await writeTasks($, list)
-  await refreshTasks($)
-}
-
-// La fin d'un tour : une réponse à la personne est retenue ; un autre tour la recouvre.
-async function turnEnds($: any, answer: string) {
-  const list = await readTasks($)
+  if (clean.length < REQUEST_MIN) return
   const now = await $.clock.now()
-  if (isPersonTurn && answer.trim()) {
-    list.answer = { at: now, text: answer, taskId: turnRequest, buried: 0 }
-    for (const one of list.tasks) if (one.isRequest && !one.readAt && (one.id === turnRequest || !one.answeredAt)) one.answeredAt = now
-  } else if (list.answer && !list.answer.readAt) list.answer.buried += 1
-  else return
+  const list = await readTasks($)
+  const first = clean.split('\n')[0]!
+  const task: Task = { id: list.next++, subject: first.length > 120 ? `${first.slice(0, 119)}…` : first,
+    description: clean.length > first.length ? clean.slice(0, 2000) : undefined, status: 'pending', by: 'la personne', isRequest: true,
+    createdAt: now, updatedAt: now }
+  list.tasks.push(task)
+  turnRequest = task.id
   await writeTasks($, list)
   await refreshTasks($)
 }
 
-// La ligne épinglée : seulement une réponse pas encore lue que d'autres tours ont recouverte.
-let pinned: Answer | undefined
+// La fin d'un tour de la personne : la demande que la session a laissée « à
+// faire » a eu sa réponse ; elle passe à lire, avec le début de cette réponse.
+async function turnEnds($: any, answer: string) {
+  if (!isPersonTurn || turnRequest === undefined || !answer.trim()) return
+  const list = await readTasks($)
+  const task = list.tasks.find(one => one.id === turnRequest)
+  if (!task || task.status !== 'pending') return
+  const flat = answer.replace(/\s+/g, ' ').trim()
+  task.status = 'to_read'
+  task.result = flat.length > 300 ? `${flat.slice(0, 299)}…` : flat
+  task.updatedAt = await $.clock.now()
+  await writeTasks($, list)
+  await refreshTasks($)
+}
 
-async function refreshPin($: any) {
-  const answer = (await readTasks($).catch(() => undefined))?.answer
-  const next = answer && !answer.readAt && answer.buried > 0 ? answer : undefined
-  if (JSON.stringify(next) === JSON.stringify(pinned)) return
-  pinned = next
-  $.ui.invalidate('ui.render')
+// /collab : la personne déroule la liste, ce qui l'attend d'abord. Chaque tâche
+// passe par la boîte de choix ; le texte libre est sa réponse, transmise à la
+// session en un seul message à la fin.
+async function collab($: any): Promise<string> {
+  const list = await readTasks($)
+  const order: TaskStatus[] = ['to_you', 'to_read', 'in_progress', 'pending']
+  const open = list.tasks.filter(one => !isClosed(one)).sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.id - b.id)
+  if (!open.length) return 'Aucune tâche ouverte.'
+  const said: string[] = []
+  const done: string[] = []
+  for (const [at, task] of open.entries()) {
+    const options = task.status === 'to_read' ? ['Lu', 'Suivante', 'Arrêter']
+      : task.status === 'to_you' ? ['Suivante', 'Abandonner', 'Arrêter']
+      : ['Suivante', 'Fermer', 'Abandonner', 'Arrêter']
+    const said_ = task.result ? `\n\n${task.status === 'to_you' ? 'Elle te demande' : 'Sa réponse'} : ${task.result}` : ''
+    let choice: string
+    try {
+      choice = await $.ui.ask(`#${task.id} [${TASK_STATE[task.status]}] ${task.subject}${said_}\n\nEn texte libre : ta réponse ou ton commentaire, transmis à la session. Qu'en fais-tu ?`,
+        { options, header: `Tâche ${at + 1}/${open.length}` })
+    } catch {
+      break
+    }
+    if (choice === 'Arrêter') break
+    if (choice === 'Suivante') continue
+    const now = await $.clock.now()
+    if (choice === 'Lu' || choice === 'Fermer') {
+      task.status = 'completed'
+      done.push(`#${task.id} fermée`)
+    } else if (choice === 'Abandonner') {
+      task.status = 'dropped'
+      done.push(`#${task.id} abandonnée`)
+    } else {
+      task.status = 'in_progress'
+      task.notes = [...(task.notes ?? []), { at: now, text: choice }]
+      said.push(`- #${task.id} « ${task.subject} » : ${choice}`)
+      done.push(`#${task.id} : réponse transmise`)
+    }
+    task.updatedAt = now
+    await writeTasks($, list)
+  }
+  await refreshTasks($)
+  if (said.length) await $.prompt.submit({ text: `La personne a répondu sur tes tâches, par /collab :\n${said.join('\n')}` })
+  return done.length ? done.join(' · ') : 'Rien de changé.'
 }
 
 // ---------- Registre ----------
@@ -1754,8 +1796,7 @@ export const register: Register = on => {
     S.group = S.dirGroup ?? S.group
     await $.command.register({ name: 'me', description: 'Cette session : nom, rôle, groupe (voir, modifier)' })
     await $.command.register({ name: 'sessions', description: 'Toutes les sessions : chercher, aller à l\'une, rouvrir', argumentHint: '[recherche]' })
-    await $.command.register({ name: 'todo', description: 'Les tâches de cette session : ouvertes, et tes demandes' })
-    await $.command.register({ name: 'answer', description: 'La dernière réponse de cette session, en entier (la marque lue)' })
+    await $.command.register({ name: 'collab', description: 'Dérouler les tâches de cette session : lire, répondre, fermer' })
     await $.command.register({ name: 'next', description: 'Aller à la prochaine session qui t\'attend (questions d\'abord, puis la plus ancienne)' })
     await $.command.register({ name: 'role', description: 'Le rôle de cette session : /role <nom>, ou /role pour choisir', argumentHint: '<nom>' })
     await $.command.register({ name: 'group', description: 'Le groupe de cette fenêtre : /group <nom> | open <nom> | close [--force] | - (aucun)', argumentHint: '[<nom> | open <nom> | close | -]' })
@@ -1798,7 +1839,8 @@ export const register: Register = on => {
       name: TASK_TOOL,
       isDeferred: false,
       description: 'La liste de tâches de cette session (celle de son rôle s\'il en a un), toujours sous tes yeux. '
-        + 'Chaque message que la personne tape y entre d\'office comme demande : la fermer seulement quand c\'est fait (completed) ou bloqué (dropped), avec result. '
+        + 'Chaque message que la personne tape y entre d\'office comme demande ; tu y as répondu : to_read, avec result (ta réponse en une ou deux lignes) ; '
+        + 'tu attends d\'elle : to_you, avec result (ta question). Seule la personne ferme ses demandes (par /collab). '
         + 'Pour confier quelque chose à une autre session : l\'outil ' + WRITE_TOOL + ', jamais sa liste. '
         + 'create : une tâche pour toi ; update : status pending, in_progress, completed ou dropped, result ; list ; get : le détail.',
       inputSchema: {
@@ -1808,8 +1850,8 @@ export const register: Register = on => {
           id: { type: 'number', description: 'update, get : le numéro de la tâche' },
           subject: { type: 'string', description: 'create : la tâche en une ligne, à l\'impératif' },
           description: { type: 'string', description: 'create : le détail, si besoin' },
-          status: { type: 'string', enum: ['pending', 'in_progress', 'completed', 'dropped'], description: 'update' },
-          result: { type: 'string', description: 'update : ce qui a été fait, ou ce qui bloque et ce qu\'il faut de la personne ; obligatoire pour fermer une demande' },
+          status: { type: 'string', enum: ['pending', 'in_progress', 'to_read', 'to_you', 'completed', 'dropped'], description: 'update : to_read (tu as répondu, la personne lit), to_you (tu attends sa réponse) ; completed, dropped pour tes propres tâches seulement' },
+          result: { type: 'string', description: 'update : ta réponse ou ce qui a été fait (to_read, completed), ta question (to_you), ce qui bloque (dropped), en une ou deux lignes' },
         },
       },
     })
@@ -1827,7 +1869,6 @@ export const register: Register = on => {
     const kind = (e as any).origin?.kind
     isPersonTurn = (kind === 'composer' || kind === 'bridge') && !S.isMailTurn && !(e as any).isMeta && !(e as any).command
     if (isPersonTurn && !S.isOneShot) await personSays($, String((e as any).text ?? '')).catch(err => $.ui.toast(`session, tâches : ${err?.message ?? err}`))
-    await refreshPin($).catch(() => undefined)
     await refreshFiche($).catch(() => undefined)
     return next(e)
   })
@@ -1925,7 +1966,6 @@ export const register: Register = on => {
       await writeEntry($).catch(() => undefined)
       if (!S.isOneShot && e.reason !== 'aborted') await turnEnds($, String(out.text ?? '')).catch(() => undefined)
       isPersonTurn = false
-      await refreshPin($).catch(() => undefined)
     }
     return out
   })
@@ -1955,39 +1995,18 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
     const isRoleless = !S.fiche && !!S.rolesDir
-    if (!isRoleless && !pinned) return next(e)
+    const waits = [waiting.toRead ? `${waiting.toRead} à lire` : '', waiting.toYou ? `${waiting.toYou} à toi` : ''].filter(Boolean)
+    if (!isRoleless && !waits.length) return next(e)
     const { Box, Text } = $.ui.resolve(e)
-    const glimpse = pinned ? pinned.text.replace(/\s+/g, ' ').trim() : ''
     return (
       <Box flexDirection="column">
-        {pinned && <Text dimColor>📌 Ta réponse non lue ({hhmm(pinned.at)}) : « {glimpse.length > 80 ? `${glimpse.slice(0, 79)}…` : glimpse} » · /answer</Text>}
+        {waits.length > 0 && <Text dimColor>{waits.join(' · ')} · /collab</Text>}
         {isRoleless && <Text color="warning">Pas de rôle : /role pour en choisir un, /me pour tout voir</Text>}
       </Box>
     )
   })
 
-  on('command.run', { command: 'todo' }, async $ => {
-    const list = await readTasks($)
-    const open = list.tasks.filter(one => !isClosed(one))
-    const recent = list.tasks.filter(one => isClosed(one)).slice(-5)
-    const text = [open.length ? `Ouvertes :\n${open.map(one => `- ${taskLine(one)}`).join('\n')}` : 'Aucune tâche ouverte.',
-      recent.length ? `Dernières fermées :\n${recent.map(one => `- ${taskLine(one)}`).join('\n')}` : ''].filter(Boolean).join('\n\n')
-    return { text, isTextDisplayOnly: true }
-  })
-
-  on('command.run', { command: 'answer' }, async $ => {
-    const list = await readTasks($)
-    if (!list.answer) return { text: 'Pas encore de réponse retenue dans cette session.', isTextDisplayOnly: true }
-    const now = await $.clock.now()
-    if (!list.answer.readAt) {
-      list.answer.readAt = now
-      for (const one of list.tasks) if (one.answeredAt && !one.readAt) one.readAt = now
-      await writeTasks($, list)
-      await refreshTasks($)
-      await refreshPin($)
-    }
-    return { text: `Réponse du ${hhmm(list.answer.at)} :\n\n${list.answer.text}`, isTextDisplayOnly: true }
-  })
+  on('command.run', { command: 'collab' }, async $ => ({ text: await collab($), isTextDisplayOnly: true }))
 
   on('command.run', { command: 'me' }, async $ => {
     await refreshFiche($)
