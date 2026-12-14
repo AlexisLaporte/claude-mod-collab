@@ -16,6 +16,8 @@ The interface text is in French.
 - `/group <name>` names the terminal window; every session in it joins the group. `/group open <name>` reopens the closed members of a group, `/group close` closes its tabs (refused while a member is working, unless `--force`), `/group -` leaves the group.
 - A tool for the model, `role`, lets the session take a role itself: the first one with no question, a change of role only with the person's approval; with no card, it says where to write one.
 - A tool for the model, `send`, sends a message to another session by name or role, even a closed one: the message waits in its mailbox and is read as a turn when the session is open and free, under a one-line header that names the sender and says the message is not the person's approval for an irreversible or outward step. It can also wake a closed session: `wake: "tab"` reopens it in a tab of its group's window, `wake: "background"` resumes it in the background (`claude --bg`), with no window, for a one-off task. Above 35 open sessions or under 4 GB of free memory (`SESSION_WAKE_MAX_OPEN` and `SESSION_WAKE_MIN_FREE_GB` set other limits for the machine), the wake is deferred: it goes out by itself once the machine is back under those limits, one session at a time and at most one a minute across the machine. A woken session closes (or stops) by itself after 30 minutes without activity unless the person takes it over.
+
+`SESSION_WAKE_BACKGROUND=off` turns off waking a session in the background, without a window: `send` then only offers `wake: "tab"`, and a background wake that was put off for later opens a tab instead.
 - A session with no role gets a reminder above the prompt. A warning shows when two live sessions hold the same role.
 
 ## Role cards

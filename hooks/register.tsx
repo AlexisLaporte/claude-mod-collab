@@ -1056,7 +1056,8 @@ const MAIL_GUARD = 'pas la personne : son accord reste requis pour tout geste ir
 const ROLE_TOOL = 'role'
 // Le réveil d'une session fermée est refusé au-delà de ces seuils : le message l'attend.
 // Réglables par le poste : SESSION_WAKE_MAX_OPEN, SESSION_WAKE_MIN_FREE_GB.
-const WAKE = { maxOpen: 35, minFreeGb: 4 }
+// SESSION_WAKE_BACKGROUND=off : plus de réveil en arrière-plan, sans fenêtre ; une session ne se rouvre qu'en onglet.
+const WAKE = { maxOpen: 35, minFreeGb: 4, isBackgroundOn: true }
 
 // Un seuil du poste : la variable si elle est posée, un nombre positif, sinon une erreur ; la valeur par défaut sinon.
 function threshold(name: string, raw: string | undefined, fallback: number): number {
@@ -1147,6 +1148,7 @@ type Wake = 'tab' | 'background'
 
 function wakeOf(asked: unknown): Wake | undefined {
   if (asked === undefined) return undefined
+  if (asked === 'background' && !WAKE.isBackgroundOn) throw new Error('wake "background" est coupé sur ce poste (SESSION_WAKE_BACKGROUND=off) : "tab" pour la rouvrir dans un onglet, ou rien pour qu\'elle lise à sa réouverture.')
   if (asked === 'tab' || asked === 'background') return asked
   throw new Error(`wake : "tab" (onglet) ou "background" (arrière-plan), pas ${JSON.stringify(asked)}.`)
 }
@@ -1258,7 +1260,7 @@ async function wakeDeferred($: any, now: number) {
       const letter: Letter | undefined = await readJson($, path)
       if (letter) await writeAtomic($, path, JSON.stringify({ ...letter, isWake: true, deferredWake: undefined }))
     }
-    if (wake === 'background') await wakeInBackground($, entry)
+    if (wake === 'background' && WAKE.isBackgroundOn) await wakeInBackground($, entry)
     else await reopen($, [entry])
   } finally {
     await $.process.run(['rmdir', lock])
@@ -1845,6 +1847,9 @@ export const register: Register = on => {
     S.isBackground = (await $.env.get('CLAUDE_CODE_SESSION_KIND')) === 'bg'
     WAKE.maxOpen = threshold('SESSION_WAKE_MAX_OPEN', await $.env.get('SESSION_WAKE_MAX_OPEN'), 35)
     WAKE.minFreeGb = threshold('SESSION_WAKE_MIN_FREE_GB', await $.env.get('SESSION_WAKE_MIN_FREE_GB'), 4)
+    const background = (await $.env.get('SESSION_WAKE_BACKGROUND')) ?? 'on'
+    if (background !== 'on' && background !== 'off') throw new Error(`SESSION_WAKE_BACKGROUND=${background} : on ou off`)
+    WAKE.isBackgroundOn = background === 'on'
     await loadIdentity($)
     S.isStarted = true
     S.group = S.dirGroup ?? S.group
@@ -1856,7 +1861,7 @@ export const register: Register = on => {
       name: WRITE_TOOL,
       isDeferred: false,
       description: 'Écrit à une autre session Claude Code de ce poste, désignée par son nom ou son rôle (ceux de /sessions), même fermée : '
-        + 'le message attend dans sa boîte et elle le lit comme un tour dès qu\'elle est ouverte et libre. wake rouvre une session fermée pour qu\'elle le lise tout de suite : "tab" dans un onglet de la fenêtre de son groupe, "background" en arrière-plan sans fenêtre (une tâche ponctuelle : compte rendu, brouillon) ; au-delà de ' + WAKE.maxOpen + ' sessions ouvertes ou sous ' + WAKE.minFreeGb + ' Go de mémoire libre, le réveil est remis à plus tard et part seul dès que le poste repasse sous ces seuils. Réveillée, elle se referme seule après 30 min sans activité si personne ne la reprend : ne réveille que pour un travail qui ne peut pas attendre. '
+        + 'le message attend dans sa boîte et elle le lit comme un tour dès qu\'elle est ouverte et libre. wake rouvre une session fermée pour qu\'elle le lise tout de suite : "tab" dans un onglet de la fenêtre de son groupe' + (WAKE.isBackgroundOn ? ', "background" en arrière-plan sans fenêtre (une tâche ponctuelle : compte rendu, brouillon)' : '') + ' ; au-delà de ' + WAKE.maxOpen + ' sessions ouvertes ou sous ' + WAKE.minFreeGb + ' Go de mémoire libre, le réveil est remis à plus tard et part seul dès que le poste repasse sous ces seuils. Réveillée, elle se referme seule après 30 min sans activité si personne ne la reprend : ne réveille que pour un travail qui ne peut pas attendre. '
         + 'Écris le message nu, sans en-tête « X → Y » ni signature : le mod dit qui l\'envoie. La destinataire répond avec cet outil. '
         + 'À préférer à SendMessage dès que la destinataire peut être fermée.',
       inputSchema: {
@@ -1864,7 +1869,9 @@ export const register: Register = on => {
         properties: {
           to: { type: 'string', description: 'Nom ou rôle de la session destinataire (ex. « backend »)' },
           message: { type: 'string', description: 'Le message, lisible sans le contexte de cette session' },
-          wake: { type: 'string', enum: ['tab', 'background'], description: 'Rouvrir la destinataire si elle est fermée : "tab" dans un onglet, "background" en arrière-plan (absent : non, elle lira à sa réouverture)' },
+          wake: WAKE.isBackgroundOn
+            ? { type: 'string', enum: ['tab', 'background'], description: 'Rouvrir la destinataire si elle est fermée : "tab" dans un onglet, "background" en arrière-plan (absent : non, elle lira à sa réouverture)' }
+            : { type: 'string', enum: ['tab'], description: 'Rouvrir la destinataire si elle est fermée, dans un onglet (absent : non, elle lira à sa réouverture)' },
         },
         required: ['to', 'message'],
       },
