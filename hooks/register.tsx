@@ -29,8 +29,9 @@ import { clip, hhmm, key, launchArgs } from './util'
 //   sans rôle groupé, celui du dossier (« .claude/session.json », { "group": "<nom>" },
 //   cherché en remontant), sinon celui de sa fenêtre, nommée ; un onglet ouvert dedans le rejoint.
 // Le terminal n'est connu que par un adaptateur, un exécutable externe
-// (SESSION_TERMINAL, sinon terminals/kitty livré avec le mod) : il dit où tourne
-// la session et sait aller à un onglet, l'ouvrir ou le fermer. Sans lui, le mod
+// (SESSION_TERMINAL, sinon terminals/default, le terminal du poste, qui passe à
+// terminals/kitty dans kitty) : il dit où tourne la session et sait ouvrir un onglet
+// ou le fermer. Sans lui, le mod
 // marche sans fenêtres : pas de groupe automatique, la commande de reprise à la place.
 // Registre commun : ~/.local/state/claude-pool/sessions/<id>.json.
 // /me : voir et modifier les trois (/session est une commande de Claude Code). /sessions : chercher, aller à une

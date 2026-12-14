@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Adaptateur de terminal par défaut du mod « session » : le terminal du poste.
+
+Même contrat que terminals/kitty (where, close, open ; voir son en-tête).
+
+Dans kitty (contrôle à distance ouvert), il passe la main à terminals/kitty :
+onglets dans la fenêtre du groupe. Ailleurs, il se contente de ce que tout
+terminal sait faire :
+  where   la session est repérée par le processus claude qui la porte ;
+  close   arrête ce processus : sa fenêtre se ferme avec lui ;
+  open    ouvre une fenêtre par session avec le terminal par défaut du poste :
+          xdg-terminal-exec, sinon x-terminal-emulator, sinon $TERMINAL ;
+          sous macOS, Terminal.app.
+"""
+import json
+import os
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+
+KITTY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kitty")
+
+
+def to_kitty(command, request=None):
+    data = None if request is None else json.dumps(request)
+    out = subprocess.run([KITTY, command], input=data, capture_output=True, text=True)
+    sys.stdout.write(out.stdout)
+    if out.returncode != 0:
+        sys.exit(out.stderr.strip() or f"terminals/kitty {command} a échoué")
+
+
+def in_kitty():
+    return bool(os.environ.get("KITTY_LISTEN_ON") and os.environ.get("KITTY_WINDOW_ID"))
+
+
+def started(pid):
+    """Heure de démarrage du processus : un pid repris plus tard n'est pas la même session."""
+    try:
+        stat = open(f"/proc/{pid}/stat").read()
+        return stat[stat.rindex(")") + 2:].split(" ")[19]
+    except (OSError, ValueError, IndexError):
+        return ""
+
+
+def claude_pid():
+    """Le processus claude au-dessus de cet adaptateur."""
+    pid = os.getppid()
+    while pid > 1:
+        try:
+            if open(f"/proc/{pid}/comm").read().strip() == "claude":
+                return pid
+            stat = open(f"/proc/{pid}/stat").read()
+            pid = int(stat[stat.rindex(")") + 2:].split(" ")[1])
+        except (OSError, ValueError, IndexError):
+            return None
+    return None
+
+
+def where():
+    if in_kitty():
+        return to_kitty("where")
+    pid = claude_pid()
+    if not pid:
+        return
+    print(json.dumps({"place": {"pid": pid, "started": started(pid)}, "window": f"pid:{pid}", "order": 0}))
+
+
+def close(place):
+    if "listen" in place:
+        return to_kitty("close", place)
+    pid = place["pid"]
+    if started(pid) != place.get("started"):
+        sys.exit(f"la session (processus {pid}) n'est plus là")
+    os.kill(pid, signal.SIGTERM)
+
+
+def terminal_command(script):
+    if sys.platform == "darwin":
+        return ["osascript", "-e", f'tell application "Terminal" to do script {json.dumps(script)}']
+    shell = ["bash", "-lc", script]
+    if shutil.which("xdg-terminal-exec"):
+        return ["xdg-terminal-exec", *shell]
+    if shutil.which("x-terminal-emulator"):
+        return ["x-terminal-emulator", "-e", *shell]
+    if os.environ.get("TERMINAL"):
+        return [os.environ["TERMINAL"], "-e", *shell]
+    sys.exit("aucun terminal par défaut trouvé (xdg-terminal-exec, x-terminal-emulator, $TERMINAL)")
+
+
+def open_windows(request):
+    near = request.get("near")
+    if (near and "listen" in near) or in_kitty():
+        return to_kitty("open", request)
+    for tab in request["tabs"]:
+        command = terminal_command(f"cd {shlex.quote(tab['cwd'])} && {tab['command']}")
+        # systemd-run : la fenêtre ne meurt pas avec la session qui l'ouvre.
+        if shutil.which("systemd-run"):
+            command = ["systemd-run", "--user", "--collect", "--quiet", "--", *command]
+        subprocess.Popen(command, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def main():
+    command = sys.argv[1] if len(sys.argv) > 1 else ""
+    if command == "where":
+        where()
+    elif command == "close":
+        close(json.load(sys.stdin))
+    elif command == "open":
+        open_windows(json.load(sys.stdin))
+    else:
+        sys.exit(f"usage : {sys.argv[0]} where | close | open (JSON sur l'entrée)")
+
+
+if __name__ == "__main__":
+    main()

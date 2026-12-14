@@ -67,7 +67,7 @@ The card is sent to the model as an instruction file: present at start, on `--re
 
 ## Terminal
 
-The mod knows no terminal: it runs an adapter, a small program with three commands (`where` the session runs, `open` tabs to reopen closed sessions, `close` a woken session's tab), documented at the top of [`terminals/kitty`](terminals/kitty). The one shipped is for [kitty](https://sw.kovidgoyal.net/kitty/), which needs remote control enabled (`allow_remote_control`, `listen_on`); `SESSION_TERMINAL` names another one, and an empty `SESSION_TERMINAL` runs the mod without any: closed sessions then read their mail when the person reopens them.
+The mod knows no terminal: it runs an adapter, a small program with three commands (`where` the session runs, `open` tabs to reopen closed sessions, `close` a woken session's tab), documented at the top of [`terminals/kitty`](terminals/kitty). The default one, [`terminals/default`](terminals/default), uses the machine's default terminal (`xdg-terminal-exec`, else `x-terminal-emulator`, else `$TERMINAL`; Terminal.app on macOS): a reopened session gets a window of its own, and closing it stops its `claude` process. Inside [kitty](https://sw.kovidgoyal.net/kitty/) with remote control enabled (`allow_remote_control`, `listen_on`), it hands over to [`terminals/kitty`](terminals/kitty), which opens tabs in the group's window. `SESSION_TERMINAL` names another adapter, and an empty `SESSION_TERMINAL` runs the mod without any: closed sessions then read their mail when the person reopens them.
 
 ## After a reboot
 

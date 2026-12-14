@@ -5,7 +5,7 @@ import type { Place } from './state'
 async function terminalPath($: any): Promise<string> {
   const chosen = await $.env.get('SESSION_TERMINAL')
   if (chosen !== undefined) return chosen
-  return `${(await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT}/terminals/kitty`
+  return `${(await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT}/terminals/default`
 }
 
 // Une commande de l'adaptateur ; une erreur porte son message. SESSION_TERMINAL=''
