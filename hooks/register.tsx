@@ -317,9 +317,9 @@ export const register: Register = on => {
     await $.tool.register({
       name: 'task',
       isDeferred: false,
-      description: 'Tes tâches, affichées au-dessus de l\'invite de la personne et remises sous tes yeux à chaque tour. '
+      description: 'Tes tâches, remises sous tes yeux à chaque tour ; celles que tu crées s\'affichent au-dessus de l\'invite de la personne, ses messages non. '
         + 'Chaque message qu\'elle tape y entre comme demande, et se ferme seul à la fin du tour qui y répond s\'il est encore à faire. '
-        + 'Un travail qui dure : passe la demande en cours (in_progress), découpe-le en tâches (create), passe chacune en cours puis faite (completed) ; dropped si tu y renonces. '
+        + 'Un travail qui dure : découpe-le en tâches (create), à l\'impératif et dans tes mots, passe chacune en cours puis faite (completed) ; dropped si tu y renonces. '
         + 'Ce que tu attends de la personne : l\'outil ' + TASK_TOOL + ', pas celui-ci. create, update, list, get.',
       inputSchema: {
         type: 'object',

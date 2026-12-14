@@ -68,8 +68,8 @@ function tasksBody(list: TaskList): string {
   const theirs = list.tasks.filter(one => PERSON_HAS_IT.includes(one.status))
   const parts: string[] = []
   if (open.length) {
-    parts.push(`# Tes tâches\n(outil ${TODO_TOOL}, affichées au-dessus de l'invite de la personne. Chaque message qu'elle tape y entre comme demande ; ` +
-      `encore à faire à la fin du tour qui y répond, elle se ferme seule : un travail qui dure, passe-le en cours (in_progress), découpe-le en tâches si besoin, et ferme chacune quand elle est faite.)\n\n` +
+    parts.push(`# Tes tâches\n(outil ${TODO_TOOL}. Chaque message que la personne tape y entre comme demande, que toi seul vois ; encore à faire à la fin du tour qui y répond, elle se ferme seule. ` +
+      `Un travail qui dure : crée tes tâches (create), chacune à l'impératif et dans tes mots, pas les siens : ce sont elles qui s'affichent au-dessus de son invite ; passe chacune en cours, puis ferme-la quand elle est faite.)\n\n` +
       open.map(one => `- ${taskLine(one)}`).join('\n'))
   }
   if (theirs.length) {
@@ -89,7 +89,9 @@ export async function refreshTasks($: any) {
   if (!S.isStarted) return
   const list = await readTasks($).catch(() => ({ next: 1, tasks: [] as Task[] }))
   const count = { toRead: list.tasks.filter(one => one.status === 'to_read').length, toYou: list.tasks.filter(one => one.status === 'to_you').length }
-  const nextMine = mineOf(list)
+  // Affichées : les tâches que la session s'est données, dans ses mots ; les messages
+  // de la personne restent notés pour la session, sans s'afficher comme tâches.
+  const nextMine = mineOf(list).filter(one => !one.isRequest)
   const isMineChanged = JSON.stringify(nextMine) !== JSON.stringify(T.mine)
   T.mine = nextMine
   const order: TaskStatus[] = ['to_you', 'to_read']
