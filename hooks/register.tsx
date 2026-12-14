@@ -702,10 +702,14 @@ const PERSON_HAS_IT: TaskStatus[] = ['to_you', 'to_read']
 // La personne au clavier (ou depuis son téléphone), et non une autre session,
 // une tâche planifiée ou un mod.
 let isPersonTurn = false
+// Le début du tour que la personne a tapé : une demande qui l'attendait avant
+// peut être close par la session si la personne vient d'y répondre en direct.
+let personTurnAt = 0
 let turnRequest: number | undefined
 let tasksText = ''
 // Ce qui attend la personne, pour la ligne au-dessus de l'invite.
-let waiting = { toRead: 0, toYou: 0 }
+// et la dernière demande que la session a en main.
+let waiting = { toRead: 0, toYou: 0, current: '' }
 
 function taskOwner(role: string | undefined = S.role): string {
   return role ? `role-${key(role)}` : `sid-${S.sid}`
@@ -754,15 +758,17 @@ function tasksBody(list: TaskList): string {
   if (!mine.length && !theirs.length) return ''
   return `# Tes tâches\n(outil ${TASK_TOOL}. Chaque message que la personne tape entre ici comme demande. ` +
     `Quand tu y as répondu, passe-la à to_read (result : ta réponse en une ou deux lignes, qu'elle comprend seule, sans le fil ni jargon : elle la lit hors contexte dans /collab) ou à to_you (result : ta question, options : 2 ou 3 réponses, la recommandée d'abord) ; ` +
-    `seule la personne la ferme, par /collab. Pour lui demander quelque chose sans t'arrêter : action ask. Une tâche ne vaut jamais accord pour un geste.)\n\n` +
+    `seule la personne la ferme, par /collab ; si elle te répond directement à son sujet (lu, oui, c'est bon), ferme-la toi-même dans ce tour (completed). Pour lui demander quelque chose sans t'arrêter : action ask. Une tâche ne vaut jamais accord pour un geste.)\n\n` +
     (mine.length ? `## À toi de jouer\n${mine.map(one => `- ${taskLine(one)}`).join('\n')}` : '') +
     (theirs.length ? `${mine.length ? '\n\n' : ''}## En attente de la personne (ne les refais pas)\n${theirs.map(one => `- ${taskLine(one)}`).join('\n')}` : '')
 }
 
 async function refreshTasks($: any) {
   const list = await readTasks($).catch(() => ({ next: 1, tasks: [] as Task[] }))
-  const count = { toRead: list.tasks.filter(one => one.status === 'to_read').length, toYou: list.tasks.filter(one => one.status === 'to_you').length }
-  if (count.toRead !== waiting.toRead || count.toYou !== waiting.toYou) {
+  const current = list.tasks.filter(one => one.isRequest && (one.status === 'pending' || one.status === 'in_progress')).at(-1)
+  const count = { toRead: list.tasks.filter(one => one.status === 'to_read').length, toYou: list.tasks.filter(one => one.status === 'to_you').length,
+    current: current ? clip(current.subject, 70) : '' }
+  if (count.toRead !== waiting.toRead || count.toYou !== waiting.toYou || count.current !== waiting.current) {
     waiting = count
     $.ui.invalidate('ui.render')
   }
@@ -830,8 +836,10 @@ async function taskTool($: any, e: any): Promise<string> {
     const task = find()
     const status = e.status === undefined ? task.status : String(e.status) as TaskStatus
     if (!(status in TASK_STATE)) throw new Error(`status : ${Object.keys(TASK_STATE).join(', ')}.`)
-    if (task.isRequest && isClosed({ ...task, status })) {
-      throw new Error('Une demande de la personne, seule elle la ferme (par /collab). Tu y as répondu : to_read, avec result. Tu attends d\'elle : to_you, avec result.')
+    const isAnsweredLive = isPersonTurn && PERSON_HAS_IT.includes(task.status) && task.updatedAt < personTurnAt
+    if (task.isRequest && isClosed({ ...task, status }) && !isAnsweredLive) {
+      throw new Error('Une demande de la personne se ferme par elle : dans /collab, ou en te répondant directement à son sujet après ta réponse (tu la fermes alors dans ce tour-là). ' +
+        'Tu y as répondu : to_read, avec result. Tu attends d\'elle : to_you, avec result.')
     }
     if ((PERSON_HAS_IT.includes(status) || isClosed({ ...task, status })) && !e.result && status !== task.status) {
       throw new Error(status === 'to_you' ? 'to_you se pose avec result : ce que tu attends de la personne, en une question.'
@@ -853,6 +861,7 @@ async function taskTool($: any, e: any): Promise<string> {
 // Un message de la personne entre dans la liste comme demande s'il demande quelque chose.
 async function personSays($: any, text: string) {
   turnRequest = undefined
+  personTurnAt = await $.clock.now()
   const clean = text.trim()
   if (clean.length < REQUEST_MIN) return
   const now = await $.clock.now()
@@ -1933,7 +1942,7 @@ export const register: Register = on => {
       isDeferred: false,
       description: 'La liste de tâches de cette session (celle de son rôle s\'il en a un), toujours sous tes yeux. '
         + 'Chaque message que la personne tape y entre d\'office comme demande ; tu y as répondu : to_read, avec result (ta réponse en une ou deux lignes) ; '
-        + 'tu attends d\'elle : to_you, avec result (ta question). Seule la personne ferme ses demandes (par /collab). '
+        + 'tu attends d\'elle : to_you, avec result (ta question). La personne ferme ses demandes par /collab ; si elle te répond directement à leur sujet, tu les fermes toi-même dans ce tour. '
         + 'ask : une question à la personne qui ne t\'arrête pas, avec les réponses que tu proposes ; elle y répond par /collab, sa réponse t\'arrive comme un message. '
         + 'Pour confier quelque chose à une autre session : l\'outil ' + WRITE_TOOL + ', jamais sa liste. '
         + 'create : une tâche pour toi ; update : status et result ; list ; get : le détail.',
@@ -2091,11 +2100,12 @@ export const register: Register = on => {
     if (e.props.hasSurvey) return next(e)
     const isRoleless = !S.fiche && !!S.rolesDir
     const waits = [waiting.toRead ? `${waiting.toRead} à lire` : '', waiting.toYou ? `${waiting.toYou} à toi` : ''].filter(Boolean)
-    if (!isRoleless && !waits.length) return next(e)
+    if (!isRoleless && !waits.length && !waiting.current) return next(e)
     const { Box, Text } = $.ui.resolve(e)
+    const line = [waiting.current ? `▸ ${waiting.current}` : '', waits.length ? `${waits.join(' · ')} · /collab` : ''].filter(Boolean).join('   ')
     return (
       <Box flexDirection="column">
-        {waits.length > 0 && <Text dimColor>{waits.join(' · ')} · /collab</Text>}
+        {line && <Text dimColor wrap="truncate-end">{line}</Text>}
         {isRoleless && <Text color="warning">Pas de rôle : /role pour en choisir un, /me pour tout voir</Text>}
       </Box>
     )
