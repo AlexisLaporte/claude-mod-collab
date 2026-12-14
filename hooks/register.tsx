@@ -2160,7 +2160,7 @@ export const register: Register = on => {
     const isRoleless = !S.fiche && !!S.rolesDir
     const task = band[bandAt]
     if (!isRoleless && !task && !waiting.current) return next(e)
-    const { Box, Text, Button } = $.ui.resolve(e)
+    const { Box, Text, Button, Input } = $.ui.resolve(e)
     const choices = task ? (task.status === 'to_you' ? (task.options ?? []) : ['Lu']) : []
     const act = (answer: string | undefined) => () => void bandAct($, task!.id, answer).catch(err => $.ui.toast(err.message))
     return (
@@ -2168,7 +2168,7 @@ export const register: Register = on => {
         {waiting.current && <Text dimColor wrap="truncate-end">▸ {waiting.current}</Text>}
         {task && (
           <Box flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1}>
-            <Text dimColor wrap="truncate-end">{band.length > 1 ? `${bandAt + 1}/${band.length} t'attendent · ` : 'T\'attend · '}chiffre dans l'invite vide : choisir · ou réponds en écrivant · /collab : tout</Text>
+            <Text dimColor wrap="truncate-end">{band.length > 1 ? `${bandAt + 1}/${band.length} t'attendent · ` : 'T\'attend · '}chiffre (invite vide) ou Maj+chiffre : choisir · ctrl+↑ : y entrer (← → Entrée, Échap pour revenir) · /collab : tout</Text>
             {task.isRequest
               ? <Text><Text bold>Ta demande</Text><Text dimColor> ({hhmm(task.createdAt)})</Text> : {clip(task.description ?? task.subject, 300)}</Text>
               : <Text bold>{clip(task.subject, 300)}</Text>}
@@ -2180,6 +2180,8 @@ export const register: Register = on => {
               ))}
               {band.length > 1 && <Button key="band:next" hotkey="9" label="9. Suivante" onPress={() => { bandAt = (bandAt + 1) % band.length; $.ui.invalidate('ui.render') }} />}
             </Box>
+            <Input key={`band:other:${task.id}`} label="Autre réponse" placeholder="texte libre, envoyé à la session (Entrée)"
+              onSubmit={(value: string) => { if (value.trim()) void bandAct($, task.id, value.trim()).catch(err => $.ui.toast(err.message)) }} />
           </Box>
         )}
         {isRoleless && <Text color="warning">Pas de rôle : /role pour en choisir un, /me pour tout voir</Text>}
@@ -2262,6 +2264,23 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: LIST }, async ($, e) => listPane($, e))
 
   on('ui.render', { component: 'Pane', requestId: COLLAB }, async ($, e) => collabPane($, e))
+
+  // Maj + chiffre depuis l'invite, même quand elle n'est pas vide : le bouton de ce chiffre dans le bandeau.
+  on('ui.key', { component: 'Prompt' } as any, async ($, e: any, next) => {
+    const task = band[bandAt]
+    const digit = /^[1-9]$/.test(e.key) ? Number(e.key) : undefined
+    if (!task || !e.shift || digit === undefined) return (next as any)(e)
+    const choices = task.status === 'to_you' ? (task.options ?? []) : ['Lu']
+    if (digit === 9 && band.length > 1) {
+      bandAt = (bandAt + 1) % band.length
+      $.ui.invalidate('ui.render')
+      return {}
+    }
+    const label = choices[digit - 1]
+    if (label === undefined) return (next as any)(e)
+    await bandAct($, task.id, task.status === 'to_read' ? undefined : label)
+    return {}
+  })
 
   on('ui.key', { component: 'Pane', requestId: COLLAB } as any, async ($, e: any, next) => {
     if (!collabRun) return (next as any)(e)
