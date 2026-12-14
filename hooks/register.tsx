@@ -2217,7 +2217,13 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: COLLAB }, async ($, e) => collabPane($, e))
 
   on('ui.key', { component: 'Pane', requestId: COLLAB } as any, async ($, e: any, next) => {
-    if (!collabRun || (e.key !== 'left' && e.key !== 'right')) return (next as any)(e)
+    if (!collabRun) return (next as any)(e)
+    // Échap ferme le panneau où que soit le focus en lui, même dans le champ de texte.
+    if (e.key === 'escape') {
+      await $.ui.close({ id: COLLAB })
+      return {}
+    }
+    if (e.key !== 'left' && e.key !== 'right') return (next as any)(e)
     collabMove(e.key === 'left' ? -1 : 1)
     $.ui.invalidate('ui.render')
     return {}
