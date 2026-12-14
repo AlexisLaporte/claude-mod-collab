@@ -1391,7 +1391,16 @@ async function twinOf($: any, role: string): Promise<Entry | undefined> {
 // Au démarrage : ce que le registre sait de cet identifiant ; sinon le rôle de
 // l'ancien mod « roles » ; sinon celui de la session reprise (fork) ; sinon,
 // une fois, le nom de la session s'il a une fiche.
-async function loadIdentity($: any, isAdopted = false) {
+// La conversation dont celle-ci est une branche : Claude Code en crée une en
+// reprenant une conversation sous un autre compte (claude-helper profile switch), ou par /branch.
+async function forkParent($: any, path: string): Promise<string | undefined> {
+  if (!path || !(await $.fs.exists(path))) return undefined
+  const head: string = await $.fs.read(path, { offset: 0, length: 4 * CHUNK })
+  return head.match(/"forkedFrom":\{"sessionId":"([0-9a-f-]{36})"/)?.[1]
+}
+
+// left : l'identifiant que ce processus vient de quitter (adoptSession).
+async function loadIdentity($: any, isAdopted = false, left?: string) {
   const mine = await readEntry($, S.sid)
   // Les arguments de lancement (-n, -r) valent pour la session lancée, pas pour celle reprise ensuite par /resume.
   const args = isAdopted ? [] : await launchArgs($)
@@ -1404,6 +1413,16 @@ async function loadIdentity($: any, isAdopted = false) {
     const parent = await readEntry($, resumed)
     S.role = parent?.role
     S.group = S.group ?? parent?.group
+    if (parent && (!S.name || S.name.endsWith('(Branch)'))) S.name = parent.name
+  }
+  // Une branche garde le rôle de sa conversation d'origine quand celle-ci n'est plus
+  // tenue par personne (ou que ce processus vient de la quitter) : sinon deux sessions le tiendraient.
+  const forked = S.role ? undefined : await forkParent($, S.transcript)
+  const origin = forked ? await readEntry($, forked) : undefined
+  if (origin?.role && (origin.sid === left || !isAlive(origin, await $.clock.now()))) {
+    S.role = origin.role
+    S.group = S.group ?? origin.group
+    if (!S.name || S.name.endsWith('(Branch)')) S.name = origin.name
   }
   S.role = S.role ?? (await findRole($, S.name))?.name
 }
@@ -1496,12 +1515,16 @@ function statusRow($: any, e: any) {
 // reprise, au lieu de lui imposer ceux de la session qu'on quitte (qui
 // écraseraient son inscription au prochain battement).
 async function adoptSession($: any, sid: string) {
+  const left = S.sid
   S.sid = sid
   S.transcript = (await $.session.info()).transcriptPath ?? ''
   S.pendingName = undefined
   S.renameAt = undefined
   S.creating = undefined
-  await loadIdentity($, true)
+  await loadIdentity($, true, left)
+  // La conversation quittée n'est plus tenue par ce processus : elle ne compte plus comme ouverte.
+  const old = await readEntry($, left)
+  if (old && !old.closedAt) await writeAtomic($, entryPath(left), JSON.stringify({ ...old, closedAt: await $.clock.now() }))
   S.fiche = await readFiche($, S.role)
   S.group = fixedGroup() ?? S.group
   $.ui.invalidate('prompt.context')
