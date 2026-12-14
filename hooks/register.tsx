@@ -1842,7 +1842,7 @@ export const register: Register = on => {
         + 'Chaque message que la personne tape y entre d\'office comme demande ; tu y as répondu : to_read, avec result (ta réponse en une ou deux lignes) ; '
         + 'tu attends d\'elle : to_you, avec result (ta question). Seule la personne ferme ses demandes (par /collab). '
         + 'Pour confier quelque chose à une autre session : l\'outil ' + WRITE_TOOL + ', jamais sa liste. '
-        + 'create : une tâche pour toi ; update : status pending, in_progress, completed ou dropped, result ; list ; get : le détail.',
+        + 'create : une tâche pour toi ; update : status et result ; list ; get : le détail.',
       inputSchema: {
         type: 'object',
         properties: {
