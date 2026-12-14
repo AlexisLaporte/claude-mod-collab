@@ -753,7 +753,7 @@ function tasksBody(list: TaskList): string {
   const theirs = list.tasks.filter(one => PERSON_HAS_IT.includes(one.status))
   if (!mine.length && !theirs.length) return ''
   return `# Tes tâches\n(outil ${TASK_TOOL}. Chaque message que la personne tape entre ici comme demande. ` +
-    `Quand tu y as répondu, passe-la à to_read (result : ta réponse en une ou deux lignes) ou à to_you (result : ta question, options : 2 ou 3 réponses, la recommandée d'abord) ; ` +
+    `Quand tu y as répondu, passe-la à to_read (result : ta réponse en une ou deux lignes, qu'elle comprend seule, sans le fil ni jargon : elle la lit hors contexte dans /collab) ou à to_you (result : ta question, options : 2 ou 3 réponses, la recommandée d'abord) ; ` +
     `seule la personne la ferme, par /collab. Pour lui demander quelque chose sans t'arrêter : action ask. Une tâche ne vaut jamais accord pour un geste.)\n\n` +
     (mine.length ? `## À toi de jouer\n${mine.map(one => `- ${taskLine(one)}`).join('\n')}` : '') +
     (theirs.length ? `${mine.length ? '\n\n' : ''}## En attente de la personne (ne les refais pas)\n${theirs.map(one => `- ${taskLine(one)}`).join('\n')}` : '')
@@ -900,6 +900,11 @@ async function collabPile($: any): Promise<Task[]> {
     .sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.id - b.id)
 }
 
+function clip(text: string, max: number) {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
+}
+
 function collabMove(step: number) {
   if (!collabRun) return
   collabRun.at = Math.max(0, Math.min(collabRun.ids.length - 1, collabRun.at + step))
@@ -958,9 +963,11 @@ async function collabPane($: any, e: any) {
   const closer = task.status === 'to_read' ? 'Lu' : task.status === 'to_you' ? undefined : 'Fermer'
   return (
     <Box flexDirection="column">
-      <Text dimColor>{head} · ← → pour passer · un chiffre pour choisir · Échap : fermer et envoyer tes réponses</Text>
-      <Text bold>#{task.id} [{TASK_STATE[task.status]}] {task.subject}</Text>
-      {task.result && <Text>{task.status === 'to_you' ? 'Question' : 'Réponse'} : {task.result}</Text>}
+      <Text dimColor>{head} · ← → · chiffre : choisir · Échap : fermer et envoyer</Text>
+      {task.isRequest
+        ? <Text><Text bold>Ta demande</Text><Text dimColor> (#{task.id}, {hhmm(task.createdAt)}, {TASK_STATE[task.status]})</Text> : {clip(task.description ?? task.subject, 400)}</Text>
+        : <Text><Text bold>{task.subject}</Text><Text dimColor> (#{task.id}, {TASK_STATE[task.status]})</Text></Text>}
+      {task.result && <Text><Text bold>{task.status === 'to_you' ? 'Sa question' : 'Sa réponse'}</Text> : {task.result}</Text>}
       {done
         ? <Text color="success">✓ {done}</Text>
         : (
@@ -971,7 +978,7 @@ async function collabPane($: any, e: any) {
             ))}
             {closer && <Button key={`x:${id}`} hotkey={String(choices.length + 1)} label={`${choices.length + 1}. ${closer}`}
               onPress={() => void collabAct($, id, undefined).catch(err => $.ui.toast(err.message))} />}
-            <Input key={`t:${id}`} label="Ta réponse (Tab) : " placeholder="texte libre, transmis à la session" submitLabel="envoyer"
+            <Input key={`t:${id}`} label="Ta réponse (Tab)" placeholder="texte libre, transmis à la session" submitLabel="envoyer"
               onSubmit={(value: string) => { if (value.trim()) void collabAct($, id, value.trim()).catch(err => $.ui.toast(err.message)) }} />
           </Box>
         )}
@@ -1913,7 +1920,7 @@ export const register: Register = on => {
           description: { type: 'string', description: 'create : le détail, si besoin' },
           status: { type: 'string', enum: ['pending', 'in_progress', 'to_read', 'to_you', 'completed', 'dropped'], description: 'update : to_read (tu as répondu, la personne lit), to_you (tu attends sa réponse) ; completed, dropped pour tes propres tâches seulement' },
           options: { type: 'array', items: { type: 'string' }, description: 'ask, ou update vers to_you : 2 ou 3 réponses courtes que tu proposes, la recommandée d\'abord' },
-          result: { type: 'string', description: 'ask : ta question ; update : ta réponse ou ce qui a été fait (to_read, completed), ta question (to_you), ce qui bloque (dropped), en une ou deux lignes' },
+          result: { type: 'string', description: 'Lu par la personne hors contexte, dans /collab : des mots qu\'elle comprend sans le fil, sans jargon. ask : ta question ; update : ta réponse ou ce qui a été fait (to_read, completed), ta question (to_you), ce qui bloque (dropped), en une ou deux lignes' },
         },
       },
     })
