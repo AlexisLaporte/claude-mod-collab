@@ -75,9 +75,15 @@ export async function roles($: any): Promise<Role[]> {
   return cardsIn($, await cardDirs($, false))
 }
 
+// Un rôle transverse (sa fiche n'est dans aucun arbre de groupe) : la session n'a pas de groupe.
+export function isTransverse(): boolean {
+  return !!S.fiche && !S.fiche.group
+}
+
 // Le groupe dont /role montre les fiches : celui de la session, sinon celui du
 // dossier, si des rôles en sont ; undefined sinon (tout est montré).
 export function focusGroup(all: Role[]): string | undefined {
+  if (isTransverse()) return undefined
   for (const wanted of [S.group, S.dirGroup]) {
     const found = wanted && all.find(one => one.group && key(one.group) === key(wanted))
     if (found) return found.group
