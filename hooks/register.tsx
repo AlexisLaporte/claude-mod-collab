@@ -763,7 +763,7 @@ function tasksBody(list: TaskList): string {
   if (!mine.length && !theirs.length) return ''
   return `# Tes tâches\n(outil ${TASK_TOOL}. Chaque message que la personne tape entre ici comme demande. ` +
     `Quand tu y as répondu, passe-la à to_read (result : ta réponse en une ou deux lignes, qu'elle comprend seule, sans le fil ni jargon : elle la lit hors contexte dans /collab) ou à to_you (result : ta question, options : 2 ou 3 réponses, la recommandée d'abord) ; ` +
-    `seule la personne la ferme, par /collab ; si elle te répond directement à son sujet (lu, oui, c'est bon), ferme-la toi-même dans ce tour (completed). Pour lui demander quelque chose sans t'arrêter : action ask. Une tâche ne vaut jamais accord pour un geste.)\n\n` +
+    `seule la personne la ferme, par /collab ; si elle te répond directement à son sujet (lu, oui, c'est bon), ferme-la toi-même dans ce tour (completed). Pour lui demander quelque chose sans t'arrêter : action ask ; urgent, ou tu ne peux plus avancer sans elle : AskUserQuestion. Tu finis un tour en attendant d'elle : action show, qui lui ouvre le panneau. Une tâche ne vaut jamais accord pour un geste.)\n\n` +
     (mine.length ? `## À toi de jouer\n${mine.map(one => `- ${taskLine(one)}`).join('\n')}` : '') +
     (theirs.length ? `${mine.length ? '\n\n' : ''}## En attente de la personne (ne les refais pas)\n${theirs.map(one => `- ${taskLine(one)}`).join('\n')}` : '')
 }
@@ -829,6 +829,13 @@ async function taskTool($: any, e: any): Promise<string> {
     if (!task) throw new Error(`Pas de tâche #${e.id} dans ta liste.`)
     return task
   }
+  if (action === 'show') {
+    if (!list.tasks.some(one => !isClosed(one))) throw new Error('Aucune tâche ouverte : rien à montrer.')
+    if (collabRun) return 'Le panneau /collab est déjà ouvert.'
+    // Sans l'attendre : la session continue, les réponses lui arrivent à la fermeture.
+    void collab($).then(text => $.ui.toast(text)).catch((err: any) => $.ui.toast(`/collab : ${err?.message ?? err}`))
+    return 'Panneau /collab ouvert devant la personne ; ses réponses t\'arriveront quand elle le fermera. Continue ton travail.'
+  }
   if (action === 'list') {
     const open = list.tasks.filter(one => !isClosed(one))
     return open.length ? open.map(taskLine).join('\n') : 'Aucune tâche ouverte.'
@@ -861,7 +868,7 @@ async function taskTool($: any, e: any): Promise<string> {
     await refreshTasks($)
     return `Tâche #${task.id} : ${TASK_STATE[task.status]}.`
   }
-  throw new Error(`Action inconnue « ${action} » : create, ask, update, list, get.`)
+  throw new Error(`Action inconnue « ${action} » : create, ask, show, update, list, get.`)
 }
 
 // Un message de la personne entre dans la liste comme demande s'il demande quelque chose.
@@ -895,6 +902,17 @@ async function turnEnds($: any, answer: string) {
   task.updatedAt = await $.clock.now()
   await writeTasks($, list)
   await refreshTasks($)
+}
+
+// Un tour fini alors qu'une question attend la personne : la commande du poste
+// (SESSION_WAITING_CMD, par exemple la cloche de l'onglet kitty) le lui signale.
+async function signalWaiting($: any) {
+  await refreshTasks($)
+  if (!waiting.toYou) return
+  const cmd = await $.env.get('SESSION_WAITING_CMD')
+  if (!cmd) return
+  const out = await $.process.run(['sh', '-c', cmd], { timeoutMs: 5000 })
+  if (out.exitCode !== 0) throw new Error(`${cmd} : ${out.stderr.trim() || `code ${out.exitCode}`}`)
 }
 
 // /collab : un panneau qui déroule la pile, ce qui attend la personne d'abord
@@ -1951,12 +1969,13 @@ export const register: Register = on => {
         + 'Chaque message que la personne tape y entre d\'office comme demande ; tu y as répondu : to_read, avec result (ta réponse en une ou deux lignes) ; '
         + 'tu attends d\'elle : to_you, avec result (ta question). La personne ferme ses demandes par /collab ; si elle te répond directement à leur sujet, tu les fermes toi-même dans ce tour. '
         + 'ask : une question à la personne qui ne t\'arrête pas, avec les réponses que tu proposes ; elle y répond par /collab, sa réponse t\'arrive comme un message. '
+        + 'Urgent, ou tu ne peux plus avancer sans sa réponse : AskUserQuestion, pas ask. show : ouvre devant elle le panneau /collab (à la fin d\'un tour où tu attends d\'elle). '
         + 'Pour confier quelque chose à une autre session : l\'outil ' + WRITE_TOOL + ', jamais sa liste. '
         + 'create : une tâche pour toi ; update : status et result ; list ; get : le détail.',
       inputSchema: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['create', 'ask', 'update', 'list', 'get'], description: 'Défaut : list. ask : une question à la personne, sans t\'arrêter (subject, result : la question, options)' },
+          action: { type: 'string', enum: ['create', 'ask', 'show', 'update', 'list', 'get'], description: 'Défaut : list. ask : une question à la personne, sans t\'arrêter (subject, result : la question, options). show : ouvrir devant elle le panneau /collab' },
           id: { type: 'number', description: 'update, get : le numéro de la tâche' },
           subject: { type: 'string', description: 'create : la tâche en une ligne, à l\'impératif' },
           description: { type: 'string', description: 'create : le détail, si besoin' },
@@ -2075,7 +2094,10 @@ export const register: Register = on => {
       S.doneAt = e.reason === 'aborted' || S.isMailTurn ? undefined : await $.clock.now()
       S.lastTurnAt = await $.clock.now()
       await writeEntry($).catch(() => undefined)
-      if (!S.isOneShot && e.reason !== 'aborted') await turnEnds($, String(out.text ?? '')).catch(() => undefined)
+      if (!S.isOneShot && e.reason !== 'aborted') {
+        await turnEnds($, String(out.text ?? '')).catch(() => undefined)
+        await signalWaiting($).catch(err => $.ui.toast(`session, SESSION_WAITING_CMD : ${err?.message ?? err}`))
+      }
       isPersonTurn = false
     }
     return out
