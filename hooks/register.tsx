@@ -712,6 +712,9 @@ let tasksText = ''
 // Ce qui attend la personne, pour la ligne au-dessus de l'invite.
 // et la dernière demande que la session a en main.
 let waiting = { toRead: 0, toYou: 0, current: '' }
+// Le bandeau : les tâches qui attendent la personne, et celle qu'il montre.
+let band: Task[] = []
+let bandAt = 0
 
 // Juste après un rechargement du mod, son état n'est pas encore relu : la liste
 // d'une session sans rôle serait prise pour la sienne, d'où l'erreur.
@@ -774,7 +777,15 @@ async function refreshTasks($: any) {
   const current = list.tasks.filter(one => one.isRequest && (one.status === 'pending' || one.status === 'in_progress')).at(-1)
   const count = { toRead: list.tasks.filter(one => one.status === 'to_read').length, toYou: list.tasks.filter(one => one.status === 'to_you').length,
     current: current ? clip(current.subject, 70) : '' }
-  if (count.toRead !== waiting.toRead || count.toYou !== waiting.toYou || count.current !== waiting.current) {
+  const order: TaskStatus[] = ['to_you', 'to_read']
+  const nextBand = list.tasks.filter(one => PERSON_HAS_IT.includes(one.status)).sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.id - b.id)
+  const isBandChanged = JSON.stringify(nextBand) !== JSON.stringify(band)
+  if (isBandChanged) {
+    const shown = band[bandAt]?.id
+    band = nextBand
+    bandAt = Math.max(0, band.findIndex(one => one.id === shown))
+  }
+  if (isBandChanged || count.toRead !== waiting.toRead || count.toYou !== waiting.toYou || count.current !== waiting.current) {
     waiting = count
     $.ui.invalidate('ui.render')
   }
@@ -944,25 +955,37 @@ function collabMove(step: number) {
 }
 
 // Un geste de la personne sur la tâche affichée : la fermer, ou lui répondre.
+// Le geste de la personne sur une tâche : la fermer (answer absent) ou lui
+// répondre ; rend la ligne à transmettre à la session, s'il y en a une.
+async function answerTask($: any, id: number, answer: string | undefined): Promise<string | undefined> {
+  const list = await readTasks($)
+  const task = list.tasks.find(one => one.id === id)
+  if (!task) throw new Error(`La tâche #${id} n'est plus dans la liste.`)
+  const now = await $.clock.now()
+  task.updatedAt = now
+  if (answer === undefined) task.status = 'completed'
+  else {
+    task.status = 'in_progress'
+    task.notes = [...(task.notes ?? []), { at: now, text: answer }]
+  }
+  await writeTasks($, list)
+  await refreshTasks($)
+  return answer === undefined ? undefined : `- #${id} « ${task.subject} » : ${answer}`
+}
+
+// Depuis le bandeau : la réponse part aussitôt, juste après le geste (pas depuis lui).
+async function bandAct($: any, id: number, answer: string | undefined) {
+  const said = await answerTask($, id, answer)
+  if (said) $.clock.after(100, () => void $.prompt.submit({ text: `La personne a répondu sur ta tâche, depuis le bandeau :\n${said}` })
+    .catch((err: any) => $.ui.toast(`Réponse non transmise : ${err?.message ?? err}`)))
+}
+
 async function collabAct($: any, id: number, answer: string | undefined) {
   const run = collabRun
   if (!run) return
-  const list = await readTasks($)
-  const task = list.tasks.find(one => one.id === id)
-  if (!task) throw new Error(`/collab : la tâche #${id} n'est plus dans la liste.`)
-  const now = await $.clock.now()
-  if (answer === undefined) {
-    task.status = 'completed'
-    run.done.set(id, `#${id} close`)
-  } else {
-    task.status = 'in_progress'
-    task.notes = [...(task.notes ?? []), { at: now, text: answer }]
-    run.said.push(`- #${id} « ${task.subject} » : ${answer}`)
-    run.done.set(id, `#${id} : « ${answer} » transmis`)
-  }
-  task.updatedAt = now
-  await writeTasks($, list)
-  await refreshTasks($)
+  const said = await answerTask($, id, answer)
+  if (said) run.said.push(said)
+  run.done.set(id, answer === undefined ? `#${id} close` : `#${id} : « ${answer} » transmis`)
   // La suivante sans réponse, en repartant du début ; plus aucune : le panneau se ferme et envoie.
   const rest = [...run.ids.slice(run.at + 1), ...run.ids.slice(0, run.at)].filter(one => !run.done.has(one))
   if (!rest.length) {
@@ -1542,6 +1565,7 @@ async function tick($: any) {
   await refreshDirectory($)
   await writeEntry($)
   await showStatus($)
+  await refreshTasks($)
   await deliverMail($)
   await sleepIfWokenIdle($, now)
   await wakeDeferred($, now)
@@ -2134,13 +2158,30 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
     const isRoleless = !S.fiche && !!S.rolesDir
-    const waits = [waiting.toRead ? `${waiting.toRead} à lire` : '', waiting.toYou ? `${waiting.toYou} à toi` : ''].filter(Boolean)
-    if (!isRoleless && !waits.length && !waiting.current) return next(e)
-    const { Box, Text } = $.ui.resolve(e)
-    const line = [waiting.current ? `▸ ${waiting.current}` : '', waits.length ? `${waits.join(' · ')} · /collab` : ''].filter(Boolean).join('   ')
+    const task = band[bandAt]
+    if (!isRoleless && !task && !waiting.current) return next(e)
+    const { Box, Text, Button } = $.ui.resolve(e)
+    const choices = task ? (task.status === 'to_you' ? (task.options ?? []) : ['Lu']) : []
+    const act = (answer: string | undefined) => () => void bandAct($, task!.id, answer).catch(err => $.ui.toast(err.message))
     return (
       <Box flexDirection="column">
-        {line && <Text dimColor wrap="truncate-end">{line}</Text>}
+        {waiting.current && <Text dimColor wrap="truncate-end">▸ {waiting.current}</Text>}
+        {task && (
+          <Box flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1}>
+            <Text dimColor wrap="truncate-end">{band.length > 1 ? `${bandAt + 1}/${band.length} t'attendent · ` : 'T\'attend · '}chiffre dans l'invite vide : choisir · ou réponds en écrivant · /collab : tout</Text>
+            {task.isRequest
+              ? <Text><Text bold>Ta demande</Text><Text dimColor> ({hhmm(task.createdAt)})</Text> : {clip(task.description ?? task.subject, 300)}</Text>
+              : <Text bold>{clip(task.subject, 300)}</Text>}
+            {task.result && <Text><Text bold>{task.status === 'to_you' ? 'Sa question' : 'Sa réponse'}</Text> : {clip(task.result, 400)}</Text>}
+            <Box>
+              {choices.map((label, at) => (
+                <Button key={`band:${task.id}:${at}`} hotkey={String(at + 1)} label={`${at + 1}. ${label}`}
+                  onPress={act(task.status === 'to_read' ? undefined : label)} />
+              ))}
+              {band.length > 1 && <Button key="band:next" hotkey="9" label="9. Suivante" onPress={() => { bandAt = (bandAt + 1) % band.length; $.ui.invalidate('ui.render') }} />}
+            </Box>
+          </Box>
+        )}
         {isRoleless && <Text color="warning">Pas de rôle : /role pour en choisir un, /me pour tout voir</Text>}
       </Box>
     )
