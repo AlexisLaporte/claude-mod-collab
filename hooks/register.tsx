@@ -1498,16 +1498,6 @@ async function openGroup($: any, group: string) {
 
 // La prochaine session qui t'attend, hors celle-ci : les questions d'abord, puis
 // la plus ancienne. Son onglet passe au premier plan.
-async function nextWaiting($: any): Promise<string> {
-  const now = await $.clock.now()
-  const list = (await waitingList($)).filter(one => one.sid !== S.sid)
-  if (!list.length) return 'Aucune autre session ne t\'attend.'
-  const target = list[0]!
-  const rest = list.length - 1
-  const done = await focus($, target)
-  return `${done} ${stateOf(target, now)}.${rest ? ` Encore ${rest} après elle : /next.` : ''}`
-}
-
 // Ouverte : son onglet passe au premier plan. Fermée ou perdue : rouverte.
 async function goTo($: any, entry: Entry) {
   const now = await $.clock.now()
@@ -1797,7 +1787,6 @@ export const register: Register = on => {
     await $.command.register({ name: 'me', description: 'Cette session : nom, rôle, groupe (voir, modifier)' })
     await $.command.register({ name: 'sessions', description: 'Toutes les sessions : chercher, aller à l\'une, rouvrir', argumentHint: '[recherche]' })
     await $.command.register({ name: 'collab', description: 'Dérouler les tâches de cette session : lire, répondre, fermer' })
-    await $.command.register({ name: 'next', description: 'Aller à la prochaine session qui t\'attend (questions d\'abord, puis la plus ancienne)' })
     await $.command.register({ name: 'role', description: 'Le rôle de cette session : /role <nom>, ou /role pour choisir', argumentHint: '<nom>' })
     await $.command.register({ name: 'group', description: 'Le groupe de cette fenêtre : /group <nom> | open <nom> | close [--force] | - (aucun)', argumentHint: '[<nom> | open <nom> | close | -]' })
     await $.tool.register({
@@ -2016,7 +2005,6 @@ export const register: Register = on => {
     return { text: await cardText($) }
   })
 
-  on('command.run', { command: 'next' }, async $ => ({ text: await nextWaiting($), isTextDisplayOnly: true }))
 
   on('command.run', { command: 'sessions' }, async ($, e) => {
     await update($, search, () => e.args.trim())
