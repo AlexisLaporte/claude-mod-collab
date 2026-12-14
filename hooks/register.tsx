@@ -737,7 +737,7 @@ function hhmm(ms: number) {
 }
 
 function taskLine(task: Task) {
-  const notes = [task.isRequest ? `demande de ${task.by}, ${hhmm(task.createdAt)}` : task.by !== 'toi' ? `posée par ${task.by}` : '',
+  const notes = [task.isRequest ? `demande de ${task.by}, ${hhmm(task.createdAt)}` : '',
     task.answeredAt ? (task.readAt ? 'ta réponse a été lue' : 'ta réponse n\'est pas encore lue') : '',
     task.result ? `résultat : ${task.result}` : ''].filter(Boolean).join(' ; ')
   return `#${task.id} [${TASK_STATE[task.status]}] ${task.subject}${notes ? ` (${notes})` : ''}`
@@ -780,17 +780,13 @@ async function taskTool($: any, e: any): Promise<string> {
   const now = await $.clock.now()
   if (action === 'create') {
     if (!e.subject) throw new Error('Il faut un sujet court (subject).')
-    const target = e.role ? await findRole($, String(e.role)) : undefined
-    if (e.role && !target) throw new Error(`Pas de rôle « ${e.role} ». Outil ${ROLE_TOOL}, paramètre « search ».`)
-    const owner = target ? taskOwner(target.name) : taskOwner()
-    const list = await readTasks($, owner)
-    const by = target && key(target.name) !== key(S.role ?? '') ? `« ${S.name ?? S.fiche?.name ?? S.sid.slice(0, 8)} »` : 'toi'
+    const list = await readTasks($)
     const task: Task = { id: list.next++, subject: String(e.subject), description: e.description ? String(e.description) : undefined,
-      status: 'pending', by, createdAt: now, updatedAt: now }
+      status: 'pending', by: 'toi', createdAt: now, updatedAt: now }
     list.tasks.push(task)
-    await writeTasks($, list, owner)
+    await writeTasks($, list)
     await refreshTasks($)
-    return target && by !== 'toi' ? `Tâche #${task.id} ajoutée à la liste de « ${target.name} » (elle la voit à son prochain tour).` : `Tâche #${task.id} créée.`
+    return `Tâche #${task.id} créée.`
   }
   const list = await readTasks($)
   const find = (): Task => {
@@ -1803,7 +1799,8 @@ export const register: Register = on => {
       isDeferred: false,
       description: 'La liste de tâches de cette session (celle de son rôle s\'il en a un), toujours sous tes yeux. '
         + 'Chaque message que la personne tape y entre d\'office comme demande : la fermer seulement quand c\'est fait (completed) ou bloqué (dropped), avec result. '
-        + 'create : une tâche pour toi, ou pour un autre rôle (role) ; update : status pending, in_progress, completed ou dropped, result ; list ; get : le détail.',
+        + 'Pour confier quelque chose à une autre session : l\'outil ' + WRITE_TOOL + ', jamais sa liste. '
+        + 'create : une tâche pour toi ; update : status pending, in_progress, completed ou dropped, result ; list ; get : le détail.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1813,7 +1810,6 @@ export const register: Register = on => {
           description: { type: 'string', description: 'create : le détail, si besoin' },
           status: { type: 'string', enum: ['pending', 'in_progress', 'completed', 'dropped'], description: 'update' },
           result: { type: 'string', description: 'update : ce qui a été fait, ou ce qui bloque et ce qu\'il faut de la personne ; obligatoire pour fermer une demande' },
-          role: { type: 'string', description: 'create : le rôle à qui donner la tâche ; défaut : cette session' },
         },
       },
     })
@@ -1874,7 +1870,7 @@ export const register: Register = on => {
 
   on('tool.run', { tool: 'mcp__session__task' as any }, async ($, e: any) => {
     try {
-      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result', 'role'])
+      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result'])
       return { result: await taskTool($, e) }
     } catch (err: any) {
       return { deny: err?.message ?? String(err) }
