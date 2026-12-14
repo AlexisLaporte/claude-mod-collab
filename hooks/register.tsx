@@ -685,7 +685,7 @@ function currentRoleText() {
 // envoyées comme un fichier d'instructions, sous les yeux de la session même
 // après un résumé de contexte.
 
-const TASK_TOOL = 'task'
+const TASK_TOOL = 'ask'
 // Un message plus court (« ok », « go ») n'est pas une demande.
 const REQUEST_MIN = 20
 const CLOSED_KEEP = 10
@@ -765,21 +765,17 @@ function taskLine(task: Task) {
 
 // Le texte envoyé à la session : ses tâches ouvertes ; '' s'il n'y en a pas.
 function tasksBody(list: TaskList): string {
-  const mine = list.tasks.filter(one => one.status === 'pending' || one.status === 'in_progress')
   const theirs = list.tasks.filter(one => PERSON_HAS_IT.includes(one.status))
-  if (!mine.length && !theirs.length) return ''
-  return `# Tes tâches\n(outil ${TASK_TOOL}. Chaque message que la personne tape entre ici comme demande. ` +
-    `Quand tu l'as traitée et que tu estimes qu'elle a lu ta réponse, ferme-la toi-même (completed, result : ce qui a été fait) ; une demande que tu laisses à faire à la fin du tour qui y répond se ferme seule. ` +
-    `to_read (result : ta réponse en une ou deux lignes, qu'elle comprend seule, sans le fil ni jargon) seulement pour ce qu'elle doit lire et n'a sans doute pas vu ; to_you (result : ta question, options : 2 ou 3 réponses, la recommandée d'abord) quand tu attends d'elle. ` +
-    `Les deux s'affichent dans un bandeau au-dessus de son invite ; une réponse recouverte par d'autres tours avant qu'elle revienne y repasse d'elle-même. Pour lui demander quelque chose sans t'arrêter : action ask ; urgent, ou tu ne peux plus avancer sans elle : AskUserQuestion. Une tâche ne vaut jamais accord pour un geste.)\n\n` +
-    (mine.length ? `## À toi de jouer\n${mine.map(one => `- ${taskLine(one)}`).join('\n')}` : '') +
-    (theirs.length ? `${mine.length ? '\n\n' : ''}## En attente de la personne (ne les refais pas)\n${theirs.map(one => `- ${taskLine(one)}`).join('\n')}` : '')
+  if (!theirs.length) return ''
+  return `# Ce qui attend la personne\n(outil ${TASK_TOOL} : affiché dans un bandeau au-dessus de son invite ; sa réponse t'arrive comme un message. ` +
+    `Ne le refais pas ; quand elle y a répondu ou que ce n'est plus utile, ferme-le (close). Une réponse ne vaut jamais accord pour un autre geste que celui demandé.)\n\n` +
+    theirs.map(one => `- ${taskLine(one)}`).join('\n')
 }
 
 async function refreshTasks($: any) {
   if (!S.isStarted) return
   const list = await readTasks($).catch(() => ({ next: 1, tasks: [] as Task[] }))
-  const current = list.tasks.filter(one => one.isRequest && (one.status === 'pending' || one.status === 'in_progress')).at(-1)
+  const current = list.tasks.find(one => one.id === turnRequest && one.status === 'pending')
   const count = { toRead: list.tasks.filter(one => one.status === 'to_read').length, toYou: list.tasks.filter(one => one.status === 'to_you').length,
     current: current ? clip(current.subject, 70) : '' }
   const order: TaskStatus[] = ['to_you', 'to_read']
@@ -815,64 +811,42 @@ async function taskTool($: any, e: any): Promise<string> {
   const action = String(e.action ?? 'list')
   const now = await $.clock.now()
   const list = await readTasks($)
-  const options = (): string[] => {
-    const list = Array.isArray(e.options) ? e.options.map(String).map((one: string) => one.trim()).filter(Boolean) : []
-    if (list.length < 2 || list.length > 3 || new Set(list).size !== list.length) {
-      throw new Error('Une question à la personne se pose avec options : 2 ou 3 réponses distinctes, la recommandée d\'abord (« Plus tard » et le texte libre sont ajoutés d\'office).')
-    }
-    return list
+  const add = async (task: Omit<Task, 'id' | 'by' | 'createdAt' | 'updatedAt'>) => {
+    const made: Task = { ...task, id: list.next++, by: 'toi', createdAt: now, updatedAt: now }
+    list.tasks.push(made)
+    await writeTasks($, list)
+    await refreshTasks($)
+    return made
   }
   if (action === 'ask') {
-    if (!e.subject || !e.result) throw new Error('Il faut subject (le sujet, en une ligne) et result (ta question).')
-    const task: Task = { id: list.next++, subject: String(e.subject), description: e.description ? String(e.description) : undefined,
-      status: 'to_you', by: 'toi', createdAt: now, updatedAt: now, result: String(e.result), options: options() }
-    list.tasks.push(task)
-    await writeTasks($, list)
-    await refreshTasks($)
+    const options = Array.isArray(e.options) ? e.options.map(String).map((one: string) => one.trim()).filter(Boolean) : []
+    if (!e.subject || !e.text) throw new Error('Il faut subject (le sujet, en une ligne) et text (ta question).')
+    if (options.length < 2 || options.length > 3 || new Set(options).size !== options.length) {
+      throw new Error('Une question se pose avec options : 2 ou 3 réponses distinctes, la recommandée d\'abord (le texte libre est ajouté d\'office).')
+    }
+    const task = await add({ subject: String(e.subject), status: 'to_you', result: String(e.text), options })
     return `Question #${task.id} posée : elle s'affiche au-dessus de l'invite de la personne, qui y répond quand elle veut ; continue ton travail.`
   }
-  if (action === 'create') {
-    if (!e.subject) throw new Error('Il faut un sujet court (subject).')
-    const task: Task = { id: list.next++, subject: String(e.subject), description: e.description ? String(e.description) : undefined,
-      status: 'pending', by: 'toi', createdAt: now, updatedAt: now }
-    list.tasks.push(task)
-    await writeTasks($, list)
-    await refreshTasks($)
-    return `Tâche #${task.id} créée.`
-  }
-  const find = (): Task => {
-    const task = list.tasks.find(one => one.id === Number(e.id))
-    if (!task) throw new Error(`Pas de tâche #${e.id} dans ta liste.`)
-    return task
+  if (action === 'tell') {
+    if (!e.subject || !e.text) throw new Error('Il faut subject (le sujet, en une ligne) et text (ce qu\'elle doit lire).')
+    const task = await add({ subject: String(e.subject), status: 'to_read', result: String(e.text) })
+    return `#${task.id} affiché au-dessus de l'invite de la personne, jusqu'à ce qu'elle le marque lu.`
   }
   if (action === 'list') {
-    const open = list.tasks.filter(one => !isClosed(one))
-    return open.length ? open.map(taskLine).join('\n') : 'Aucune tâche ouverte.'
+    const open = list.tasks.filter(one => PERSON_HAS_IT.includes(one.status))
+    return open.length ? open.map(taskLine).join('\n') : 'Rien n\'attend la personne.'
   }
-  if (action === 'get') {
-    const task = find()
-    const notes = (task.notes ?? []).map(one => `- ${hhmm(one.at)}, la personne : ${one.text}`).join('\n')
-    return `${taskLine(task)}${task.description ? `\n\n${task.description}` : ''}${notes ? `\n\nCe qu'elle en a dit :\n${notes}` : ''}`
-  }
-  if (action === 'update') {
-    const task = find()
-    const status = e.status === undefined ? task.status : String(e.status) as TaskStatus
-    if (!(status in TASK_STATE)) throw new Error(`status : ${Object.keys(TASK_STATE).join(', ')}.`)
-    if ((PERSON_HAS_IT.includes(status) || isClosed({ ...task, status })) && !e.result && status !== task.status) {
-      throw new Error(status === 'to_you' ? 'to_you se pose avec result : ce que tu attends de la personne, en une question.'
-        : 'Il faut result : ta réponse, ou ce qui a été fait, en une ou deux lignes.')
-    }
-    if (status === 'to_you' && (status !== task.status || e.options !== undefined)) task.options = options()
-    task.status = status
-    if (e.subject) task.subject = String(e.subject)
-    if (e.description) task.description = String(e.description)
-    if (e.result) task.result = String(e.result)
+  if (action === 'close') {
+    const task = list.tasks.find(one => one.id === Number(e.id))
+    if (!task) throw new Error(`Pas de #${e.id}.`)
+    task.status = 'completed'
+    if (e.text) task.result = String(e.text)
     task.updatedAt = now
     await writeTasks($, list)
     await refreshTasks($)
-    return `Tâche #${task.id} : ${TASK_STATE[task.status]}.`
+    return `#${task.id} retiré du bandeau.`
   }
-  throw new Error(`Action inconnue « ${action} » : create, ask, update, list, get.`)
+  throw new Error(`Action inconnue « ${action} » : ask, tell, close, list.`)
 }
 
 // Un message de la personne entre dans la liste comme demande s'il demande quelque chose.
@@ -956,11 +930,9 @@ async function answerTask($: any, id: number, answer: string | undefined): Promi
   task.updatedAt = now
   // Un geste dans le bandeau : la personne est là, ce qui était à l'écran est vu.
   list.unseen = undefined
-  if (answer === undefined) task.status = 'completed'
-  else {
-    task.status = 'in_progress'
-    task.notes = [...(task.notes ?? []), { at: now, text: answer }]
-  }
+  // Lue, ou répondue : la réponse part à la session, la tâche quitte le bandeau.
+  task.status = 'completed'
+  if (answer !== undefined) task.notes = [...(task.notes ?? []), { at: now, text: answer }]
   await writeTasks($, list)
   await refreshTasks($)
   return answer === undefined ? undefined : `- #${id} « ${task.subject} » : ${answer}`
@@ -1918,23 +1890,18 @@ export const register: Register = on => {
     await $.tool.register({
       name: TASK_TOOL,
       isDeferred: false,
-      description: 'La liste de tâches de cette session (celle de son rôle s\'il en a un), toujours sous tes yeux. '
-        + 'Chaque message que la personne tape y entre d\'office comme demande ; traitée, et sa réponse sans doute lue : completed, avec result ; '
-        + 'à lire et sans doute pas vue : to_read, avec result (ta réponse en une ou deux lignes) ; tu attends d\'elle : to_you, avec result (ta question). '
-        + 'ask : une question à la personne qui ne t\'arrête pas, avec les réponses que tu proposes ; elle y répond depuis ce bandeau, sa réponse t\'arrive comme un message. '
-        + 'Urgent, ou tu ne peux plus avancer sans sa réponse : AskUserQuestion, pas ask. Ce qui l\'attend s\'affiche de soi-même au-dessus de son invite. '
-        + 'Pour confier quelque chose à une autre session : l\'outil ' + WRITE_TOOL + ', jamais sa liste. '
-        + 'create : une tâche pour toi ; update : status et result ; list ; get : le détail.',
+      description: 'Ce que tu veux de la personne sans t\'arrêter : une question qui peut attendre (ask, avec les 2 ou 3 réponses que tu proposes, la recommandée d\'abord), '
+        + 'ou ce qu\'elle doit lire et n\'a sans doute pas vu (tell). Affiché dans un bandeau au-dessus de son invite jusqu\'à ce qu\'elle y réponde ; sa réponse t\'arrive comme un message. '
+        + 'Urgent, ou tu ne peux plus avancer sans elle : AskUserQuestion. Tes propres tâches : la liste de Claude Code (TaskCreate), pas cet outil. '
+        + 'Pour une autre session : l\'outil ' + WRITE_TOOL + '. close : retirer ce qui n\'a plus lieu d\'être ; list : ce qui l\'attend.',
       inputSchema: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['create', 'ask', 'update', 'list', 'get'], description: 'Défaut : list. ask : une question à la personne, sans t\'arrêter (subject, result : la question, options).' },
-          id: { type: 'number', description: 'update, get : le numéro de la tâche' },
-          subject: { type: 'string', description: 'create : la tâche en une ligne, à l\'impératif' },
-          description: { type: 'string', description: 'create : le détail, si besoin' },
-          status: { type: 'string', enum: ['pending', 'in_progress', 'to_read', 'to_you', 'completed', 'dropped'], description: 'update : completed (traitée, et tu estimes qu\'elle a lu), to_read (elle doit lire ta réponse), to_you (tu attends sa réponse), dropped' },
-          options: { type: 'array', items: { type: 'string' }, description: 'ask, ou update vers to_you : 2 ou 3 réponses courtes que tu proposes, la recommandée d\'abord' },
-          result: { type: 'string', description: 'Lu par la personne hors contexte, dans le bandeau au-dessus de son invite : des mots qu\'elle comprend sans le fil, sans jargon. ask : ta question ; update : ta réponse ou ce qui a été fait (to_read, completed), ta question (to_you), ce qui bloque (dropped), en une ou deux lignes' },
+          action: { type: 'string', enum: ['ask', 'tell', 'close', 'list'], description: 'Défaut : list' },
+          subject: { type: 'string', description: 'ask, tell : le sujet, en une ligne' },
+          text: { type: 'string', description: 'Lu par la personne hors contexte, au-dessus de son invite : des mots qu\'elle comprend sans le fil, sans jargon. ask : ta question ; tell : ce qu\'elle doit lire ; close : pourquoi, si utile' },
+          options: { type: 'array', items: { type: 'string' }, description: 'ask : 2 ou 3 réponses courtes, la recommandée d\'abord' },
+          id: { type: 'number', description: 'close : le numéro' },
         },
       },
     })
@@ -1992,9 +1959,9 @@ export const register: Register = on => {
     }
   })
 
-  on('tool.run', { tool: 'mcp__session__task' as any }, async ($, e: any) => {
+  on('tool.run', { tool: 'mcp__session__ask' as any }, async ($, e: any) => {
     try {
-      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result', 'options'])
+      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'text', 'options'])
       return { result: await taskTool($, e) }
     } catch (err: any) {
       return { deny: err?.message ?? String(err) }
