@@ -882,73 +882,101 @@ async function turnEnds($: any, answer: string) {
   await refreshTasks($)
 }
 
-// /collab : la pile de ce qui attend la personne, puis les tâches de la session,
-// dans la boîte de questions de Claude Code : quatre tâches par boîte, une par
-// onglet (flèches gauche et droite), puis les quatre suivantes. Une question de
-// la session porte ses propres réponses ; « Plus tard » laisse la tâche dans la
-// pile ; le texte libre est une réponse. Les réponses partent à la session en
-// un seul message à la fin ; Échap arrête là.
-const LATER = 'Plus tard'
+// /collab : un panneau qui déroule la pile, ce qui attend la personne d'abord
+// (questions, puis réponses à lire), puis les tâches de la session ; une tâche
+// à la fois, flèches gauche et droite pour passer de l'une à l'autre. Une
+// question de la session porte ses propres réponses, un bouton chacune ; une
+// réponse à lire se ferme par « Lu » ; le texte libre répond à toute tâche.
+// Les réponses partent à la session en un seul message quand le panneau se
+// ferme (Échap). (La boîte de questions de Claude Code à onglets est refusée à
+// un mod, d'où le panneau.)
+const COLLAB = 'collab'
+type CollabRun = { ids: number[]; at: number; said: string[]; done: Map<number, string> }
+let collabRun: CollabRun | undefined
 
-function collabChoices(task: Task): { label: string; description: string }[] {
-  const later = { label: LATER, description: 'La laisser dans la pile' }
-  if (task.status === 'to_you') return [...(task.options ?? []).map(label => ({ label, description: 'Envoyé à la session' })), later]
-  if (task.status === 'to_read') return [{ label: 'Lu', description: 'Tu as lu sa réponse : la tâche est close' }, later]
-  return [{ label: 'Fermer', description: 'La tâche est close, faite ou non' }, later]
+async function collabPile($: any): Promise<Task[]> {
+  const order: TaskStatus[] = ['to_you', 'to_read', 'in_progress', 'pending']
+  return (await readTasks($)).tasks.filter(one => !isClosed(one))
+    .sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.id - b.id)
 }
 
-function collabQuestion(task: Task) {
-  const said = task.result ? `\n\n${task.status === 'to_you' ? 'Question' : 'Réponse'} : ${task.result}` : ''
-  return `#${task.id} [${TASK_STATE[task.status]}] ${task.subject}${said}`
+function collabMove(step: number) {
+  if (!collabRun) return
+  collabRun.at = Math.max(0, Math.min(collabRun.ids.length - 1, collabRun.at + step))
 }
 
-// Les réponses de la boîte, par question ; une forme inattendue est une erreur, jamais un « rien répondu ».
-function collabAnswers(out: any): Record<string, string> {
-  if (out?.deny) throw new Error(out.deny)
-  const answers = out?.result?.answers
-  if (!answers || typeof answers !== 'object') throw new Error(`réponse de la boîte illisible : ${JSON.stringify(out?.result ?? out).slice(0, 300)}`)
-  return answers
+// Un geste de la personne sur la tâche affichée : la fermer, ou lui répondre.
+async function collabAct($: any, id: number, answer: string | undefined) {
+  const run = collabRun
+  if (!run) return
+  const list = await readTasks($)
+  const task = list.tasks.find(one => one.id === id)
+  if (!task) throw new Error(`/collab : la tâche #${id} n'est plus dans la liste.`)
+  const now = await $.clock.now()
+  if (answer === undefined) {
+    task.status = 'completed'
+    run.done.set(id, `#${id} close`)
+  } else {
+    task.status = 'in_progress'
+    task.notes = [...(task.notes ?? []), { at: now, text: answer }]
+    run.said.push(`- #${id} « ${task.subject} » : ${answer}`)
+    run.done.set(id, `#${id} : « ${answer} » transmis`)
+  }
+  task.updatedAt = now
+  await writeTasks($, list)
+  await refreshTasks($)
+  collabMove(1)
+  $.ui.invalidate('ui.render')
 }
 
 async function collab($: any): Promise<string> {
-  const list = await readTasks($)
-  const order: TaskStatus[] = ['to_you', 'to_read', 'in_progress', 'pending']
-  const pile = list.tasks.filter(one => !isClosed(one)).sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.id - b.id)
+  const pile = await collabPile($)
   if (!pile.length) return 'Aucune tâche ouverte.'
-  const said: string[] = []
-  const done: string[] = []
-  for (let at = 0; at < pile.length; at += 4) {
-    const batch = pile.slice(at, at + 4)
-    let answers: Record<string, string>
-    try {
-      answers = collabAnswers(await $.tool.call({
-        tool: 'AskUserQuestion',
-        questions: batch.map(task => ({ question: collabQuestion(task), header: `#${task.id}`, multiSelect: false, options: collabChoices(task) })),
-      }))
-    } catch (err: any) {
-      if (/illisible/.test(err?.message ?? '')) throw err
-      break
-    }
-    const now = await $.clock.now()
-    for (const task of batch) {
-      const answer = answers[collabQuestion(task)]?.trim()
-      if (!answer || answer === LATER) continue
-      if ((answer === 'Lu' && task.status === 'to_read') || (answer === 'Fermer' && task.status !== 'to_you' && task.status !== 'to_read')) {
-        task.status = 'completed'
-        done.push(`#${task.id} close`)
-      } else {
-        task.status = 'in_progress'
-        task.notes = [...(task.notes ?? []), { at: now, text: answer }]
-        said.push(`- #${task.id} « ${task.subject} » : ${answer}`)
-        done.push(`#${task.id} : « ${answer} » transmis`)
-      }
-      task.updatedAt = now
-    }
-    await writeTasks($, list)
+  collabRun = { ids: pile.map(one => one.id), at: 0, said: [], done: new Map() }
+  const run = collabRun
+  try {
+    await $.ui.open({ id: COLLAB, title: 'Tes tâches avec cette session', focus: true, closeOnEscape: true, wait: true })
+  } finally {
+    collabRun = undefined
+    // Pas depuis la commande elle-même : son tour attendrait sur elle.
+    const text = `La personne a répondu sur tes tâches, par /collab :\n${run.said.join('\n')}`
+    if (run.said.length) $.clock.after(100, () => void $.prompt.submit({ text }).catch((err: any) => $.ui.toast(`/collab : réponse non transmise : ${err?.message ?? err}`)))
   }
-  await refreshTasks($)
-  if (said.length) await $.prompt.submit({ text: `La personne a répondu sur tes tâches, par /collab :\n${said.join('\n')}` })
-  return done.length ? done.join(' · ') : 'Rien de changé.'
+  return run.done.size ? [...run.done.values()].join(' · ') : 'Rien de changé.'
+}
+
+async function collabPane($: any, e: any) {
+  const { Box, Text, Input, Button } = $.ui.resolve(e)
+  const run = collabRun
+  if (!run) return <Text dimColor>Rien à dérouler.</Text>
+  const id = run.ids[run.at]!
+  const task = (await readTasks($)).tasks.find(one => one.id === id)
+  const done = run.done.get(id)
+  const head = `Tâche ${run.at + 1}/${run.ids.length}`
+  if (!task) return <Text dimColor>{head} · #{id} n'est plus dans la liste.  ← →</Text>
+  const choices = task.status === 'to_you' ? (task.options ?? []) : []
+  const closer = task.status === 'to_read' ? 'Lu' : task.status === 'to_you' ? undefined : 'Fermer'
+  return (
+    <Box flexDirection="column">
+      <Text dimColor>{head} · ← → pour passer · un chiffre pour choisir · Échap : fermer et envoyer tes réponses</Text>
+      <Text bold>#{task.id} [{TASK_STATE[task.status]}] {task.subject}</Text>
+      {task.result && <Text>{task.status === 'to_you' ? 'Question' : 'Réponse'} : {task.result}</Text>}
+      {done
+        ? <Text color="success">✓ {done}</Text>
+        : (
+          <Box flexDirection="column">
+            {choices.map((label, at) => (
+              <Button key={`c:${id}:${at}`} hotkey={String(at + 1)} label={`${at + 1}. ${label}`}
+                onPress={() => void collabAct($, id, label).catch(err => $.ui.toast(err.message))} />
+            ))}
+            {closer && <Button key={`x:${id}`} hotkey={String(choices.length + 1)} label={`${choices.length + 1}. ${closer}`}
+              onPress={() => void collabAct($, id, undefined).catch(err => $.ui.toast(err.message))} />}
+            <Input key={`t:${id}`} label="Ta réponse (Tab) : " placeholder="texte libre, transmis à la session" submitLabel="envoyer"
+              onSubmit={(value: string) => { if (value.trim()) void collabAct($, id, value.trim()).catch(err => $.ui.toast(err.message)) }} />
+          </Box>
+        )}
+    </Box>
+  )
 }
 
 // ---------- Registre ----------
@@ -2113,4 +2141,13 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: LIST }, async ($, e) => listPane($, e))
+
+  on('ui.render', { component: 'Pane', requestId: COLLAB }, async ($, e) => collabPane($, e))
+
+  on('ui.key', { component: 'Pane', requestId: COLLAB } as any, async ($, e: any, next) => {
+    if (!collabRun || (e.key !== 'left' && e.key !== 'right')) return (next as any)(e)
+    collabMove(e.key === 'left' ? -1 : 1)
+    $.ui.invalidate('ui.render')
+    return {}
+  })
 }
