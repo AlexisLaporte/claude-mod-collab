@@ -1,0 +1,34 @@
+import { twinOf, who } from './registry'
+import { L, S } from './state'
+import type { Status } from './state'
+
+// ---------- Ligne sous l'invite ----------
+
+// La ligne sous l'invite : le rôle et le groupe de la session, et une alerte
+// (fiche introuvable, rôle tenu par une autre session). Les sessions qui
+// attendent la personne sont signalées par les titres d'onglets du terminal.
+export async function showStatus($: any) {
+  const next: Status = { group: S.group }
+  if (S.fiche) {
+    next.role = S.fiche.name
+    const twin = await twinOf($, S.fiche.name)
+    if (twin) next.warn = `aussi tenu par « ${who(twin)} »`
+  } else if (S.role) next.warn = `rôle « ${S.role} » : fiche introuvable`
+  if (JSON.stringify(next) === JSON.stringify(L.status)) return
+  L.status = next
+  $.ui.invalidate('ui.render')
+}
+
+export function statusRow($: any, e: any) {
+  const { Box, Text } = $.ui.resolve(e)
+  const items: any[] = []
+  if (L.status.role) items.push(<Text key="role"><Text dimColor>rôle </Text><Text bold>{L.status.role}</Text></Text>)
+  if (L.status.group) items.push(<Text key="group"><Text dimColor>groupe </Text>{L.status.group}</Text>)
+  if (L.status.warn) items.push(<Text key="warn" color="warning">⚠ {L.status.warn}</Text>)
+  if (!items.length) return null
+  return (
+    <Box key="session" flexDirection="row" gap={2}>
+      {items}
+    </Box>
+  )
+}

@@ -1,0 +1,125 @@
+import { S } from './state'
+import type { Entry, Place } from './state'
+import { key, readJson, since, writeAtomic } from './util'
+
+// ---------- Registre ----------
+
+const STALE_MS = 30000
+// Une session fermée (ou perdue) depuis plus longtemps sort du registre vers l'archive :
+// chaque battement de chaque session parcourt le registre.
+const ARCHIVE_MS = 2 * 24 * 60 * 60 * 1000
+
+export function entryPath(sid: string) {
+  return `${S.base}/sessions/${sid}.json`
+}
+
+function archivePath(sid: string) {
+  return `${S.base}/sessions-archive/${sid}.json`
+}
+
+// L'inscription d'une session, encore au registre ou déjà archivée (une vieille session reprise).
+export async function readEntry($: any, sid: string): Promise<Entry | undefined> {
+  return (await readJson($, entryPath(sid))) ?? (await readJson($, archivePath(sid)))
+}
+
+export function claimPath(term: Place) {
+  return `${S.base}/windows/${encodeURIComponent(term.window)}.json`
+}
+
+// Un « claude -p » (recall, scripts) ne s'inscrit pas : ce n'est pas une session qu'on rouvre.
+export async function writeEntry($: any, closedAt?: number) {
+  if (!S.sid || S.isOneShot) return
+  const entry: Entry = {
+    sid: S.sid, name: S.name, role: S.role, rolesDir: S.rolesDir || undefined, group: S.group, cwd: S.cwd,
+    profile: S.profile, transcript: S.transcript, term: S.term, at: await $.clock.now(), busy: S.busy, closedAt,
+    ...waitingOf(),
+    isBackground: S.isBackground || undefined,
+  }
+  await writeAtomic($, entryPath(S.sid), JSON.stringify(entry))
+}
+
+// Ce qu'on a lu de chaque fichier du registre, à sa date de modification : un
+// battement ne relit que les inscriptions qui ont changé depuis le précédent.
+const registry = new Map<string, { mtimeMs: number; entry?: Entry; hasTranscript: boolean }>()
+
+// Toutes les sessions inscrites, sauf celles qui n'ont jamais reçu de message
+// (pas de transcript : rien à reprendre). Au passage, archive celles fermées
+// depuis plus de ARCHIVE_MS.
+export async function entries($: any): Promise<Entry[]> {
+  const dir = `${S.base}/sessions`
+  if (!(await $.fs.exists(dir))) return []
+  const now = await $.clock.now()
+  const all: Entry[] = []
+  const seen = new Set<string>()
+  for (const one of await $.fs.list(dir)) {
+    if (one.kind !== 'file' || !one.name.endsWith('.json')) continue
+    seen.add(one.name)
+    let known = registry.get(one.name)
+    if (!known || known.mtimeMs !== one.mtimeMs) {
+      const entry: Entry | undefined = await readJson($, `${dir}/${one.name}`)
+      const hasTranscript = !!entry?.transcript && (await $.fs.exists(entry.transcript))
+      known = { mtimeMs: one.mtimeMs, entry, hasTranscript }
+      registry.set(one.name, known)
+    }
+    const { entry } = known
+    if (!entry?.sid) continue
+    if (entry.sid !== S.sid && !isAlive(entry, now) && now - (entry.closedAt ?? entry.at) > ARCHIVE_MS) {
+      // Une autre session peut l'archiver au même moment : son déplacement suffit.
+      await $.fs.rename(`${dir}/${one.name}`, archivePath(entry.sid)).catch(() => undefined)
+      registry.delete(one.name)
+      continue
+    }
+    if (!known.hasTranscript && entry.sid !== S.sid) continue
+    all.push(entry)
+  }
+  for (const name of registry.keys()) if (!seen.has(name)) registry.delete(name)
+  return all
+}
+
+// T'attend : une question ou une autorisation posée en plein tour (« question »),
+// ou un tour fini auquel personne n'a encore répondu (« réponse »).
+function waitingOf(): Pick<Entry, 'waiting' | 'waitingSince'> {
+  if (S.askingSince) return { waiting: 'question', waitingSince: S.askingSince }
+  if (S.doneAt && !S.busy) return { waiting: 'reply', waitingSince: S.doneAt }
+  return {}
+}
+
+// Une demande d'autorisation tranchée en quelques secondes (classifieur du mode
+// auto) n'attendait personne : on ne compte qu'au-delà de ASK_MS.
+const ASK_MS = 8000
+
+function isWaiting(entry: Entry, now: number) {
+  if (!entry.waiting || !entry.waitingSince) return false
+  return entry.waiting === 'reply' || now - entry.waitingSince > ASK_MS
+}
+
+export async function waitingList($: any): Promise<Entry[]> {
+  const now = await $.clock.now()
+  return (await entries($))
+    .filter(one => isAlive(one, now) && isWaiting(one, now))
+    .sort((a, b) => (a.waiting === b.waiting ? 0 : a.waiting === 'question' ? -1 : 1) || a.waitingSince! - b.waitingSince!)
+}
+
+export function isAlive(entry: Entry, now: number) {
+  return !entry.closedAt && now - entry.at < STALE_MS
+}
+
+export function who(entry: Entry) {
+  return entry.name ?? entry.role ?? entry.sid.slice(0, 8)
+}
+
+export function stateOf(entry: Entry, now: number) {
+  if (isAlive(entry, now) && isWaiting(entry, now)) {
+    return `⏳ ${entry.waiting === 'question' ? 'te pose une question' : 't\'attend'} ${since(entry.waitingSince!, now)}`
+  }
+  if (isAlive(entry, now)) return entry.busy ? '● au travail' : '● ouverte'
+  const when = new Date(entry.closedAt ?? entry.at).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+  return entry.closedAt ? `○ fermée ${when}` : `○ perdue ${when}`
+}
+
+// Une autre session vivante qui tient ce rôle, dans le même dossier de fiches.
+export async function twinOf($: any, role: string): Promise<Entry | undefined> {
+  const now = await $.clock.now()
+  return (await entries($)).find(one => one.sid !== S.sid && isAlive(one, now) && one.role && key(one.role) === key(role) &&
+    (!one.rolesDir || !S.rolesDir || one.rolesDir === S.rolesDir))
+}

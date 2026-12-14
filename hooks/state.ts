@@ -1,0 +1,90 @@
+// ---------- État partagé ----------
+// Les types du mod, les noms de ses outils et tout ce que ses modules lisent
+// ou changent en commun. Une variable qu'un module réaffecte vit dans un objet
+// d'ici (S, G, T, L) : un import ne se réaffecte pas. Les atomes, eux, vivent
+// dans register.tsx : le contrôle du mod veut qu'un fichier qui lit ou écrit
+// un atome le déclare lui-même, et seul register.tsx (hooks et panneaux) le fait.
+
+// Où tourne une session, selon l'adaptateur : « place » lui est opaque et lui
+// revient tel quel ; « window » nomme la fenêtre ; « order » range les onglets.
+export type Place = { place: unknown; window: string; order: number }
+export type Entry = {
+  sid: string; name?: string; role?: string; rolesDir?: string; group?: string; cwd: string
+  profile: string; transcript: string; term?: Place; at: number; busy: boolean; closedAt?: number
+  waiting?: 'question' | 'reply'; waitingSince?: number
+  // Lancée en arrière-plan (claude --bg) : pas d'onglet, « claude attach » pour la voir.
+  isBackground?: boolean
+}
+// group : le groupe dont le fichier nomme le rôle ; '' pour un rôle transverse.
+export type Role = { name: string; group: string; path: string }
+// extra : ce que le fichier de groupe ajoute à la fiche sur ce poste.
+export type Fiche = Role & { text: string; mtimeMs: number; extra: string }
+// Un fichier de groupe lu (son format : groups.ts).
+export type Group = { name: string; path: string; about: string; folders: string[]; members: string[]; parent: Map<string, string>; extra: Map<string, string> }
+// L'annuaire injecté : les rôles du groupe de la session (sans état, qui change
+// sans cesse et ferait renvoyer le texte). '' sans groupe de fiches.
+export type Directory = { path: string; text: string; signature: string }
+export type TaskStatus = 'pending' | 'in_progress' | 'to_read' | 'to_you' | 'completed' | 'dropped'
+export type Task = {
+  id: number; subject: string; description?: string; status: TaskStatus; by: string; isRequest?: boolean
+  createdAt: number; updatedAt: number; result?: string; notes?: { at: number; text: string }[]
+  // Les réponses que la session propose à sa question (to_you), la recommandée d'abord.
+  options?: string[]
+}
+// unseen : les demandes closes à la fin du tour qui y répondait, réponse à
+// l'écran ; recouvertes par un autre tour avant que la personne revienne, elles
+// repassent « à lire ».
+export type TaskList = { next: number; tasks: Task[]; unseen?: number[] }
+// Réveiller une session fermée : dans un onglet de la fenêtre de son groupe, ou
+// en arrière-plan (claude --bg), sans fenêtre, pour une tâche ponctuelle.
+export type Wake = 'tab' | 'background'
+// deferredWake : le réveil demandé, refusé à l'envoi, à rejouer (wakeDeferred).
+export type Letter = { from: string; fromSid?: string; at: number; text: string; isWake?: boolean; deferredWake?: Wake }
+// La ligne sous l'invite (status.tsx).
+export type Status = { role?: string; group?: string; warn?: string }
+
+// Les outils du mod.
+export const WRITE_TOOL = 'send'
+export const ROLE_TOOL = 'role'
+export const TASK_TOOL = 'ask'
+// Les tâches propres de la session (la liste native de Claude Code reste coupée).
+export const TODO_TOOL = 'task'
+
+// pendingName : le nom à donner par /rename, lancé par la minuterie (d'un
+// hook de commande, /rename attendrait la fin du tour qui le lance).
+// creating : le rôle dont la session rédige la fiche ; pris dès que le fichier existe.
+export const S: {
+  sid: string; home: string; base: string; cwd: string; profile: string; transcript: string
+  name?: string; role?: string; group?: string; dirGroup?: string; rolesDir: string; fiche: Fiche | null
+  term?: Place; termAt: number; busy: boolean; pendingName?: string; creating?: string; isOneShot?: boolean
+  askingSince?: number; doneAt?: number; renameAt?: number; isMailTurn?: boolean; wokenAt?: number; lastTurnAt?: number; wakeScanAt?: number
+  isBackground?: boolean
+  // L'identité relue au démarrage (ou après un rechargement du mod).
+  isStarted?: boolean
+} = { sid: '', home: '', base: '', cwd: '', profile: '', transcript: '', rolesDir: '', fiche: null, termAt: 0, busy: false }
+
+// Les groupes du poste et ce qui en est tiré pour la session.
+// groupsDir : le dossier des groupes, fixé au démarrage ; groupCache : leurs
+// fichiers lus, à leur signature. directory : l'annuaire injecté ; team : les
+// règles du travail entre sessions, injectées sous la fiche (teamRules).
+export const G: { groupsDir: string; groupCache: { signature: string; groups: Group[] }; directory: Directory | null; team: string } = {
+  groupsDir: '', groupCache: { signature: '', groups: [] }, directory: null, team: '',
+}
+
+// Les tâches et le tour en cours.
+// isPersonTurn : la personne au clavier (ou depuis son téléphone), et non une
+// autre session, une tâche planifiée ou un mod.
+// personTurnAt : le début du tour que la personne a tapé : une demande qui
+// l'attendait avant peut être close par la session si la personne vient d'y répondre en direct.
+// turnRequest : la dernière demande que la session a en main.
+// tasksText : les tâches ouvertes, envoyées à la session.
+// waiting : ce qui attend la personne, pour la ligne au-dessus de l'invite.
+// mine : les tâches ouvertes de la session, en cours d'abord : la liste au-dessus de l'invite.
+// band, bandAt : le bandeau, les tâches qui attendent la personne, et celle qu'il montre.
+export const T: {
+  isPersonTurn: boolean; personTurnAt: number; turnRequest: number | undefined; tasksText: string
+  waiting: { toRead: number; toYou: number }; mine: Task[]; band: Task[]; bandAt: number
+} = { isPersonTurn: false, personTurnAt: 0, turnRequest: undefined, tasksText: '', waiting: { toRead: 0, toYou: 0 }, mine: [], band: [], bandAt: 0 }
+
+// La ligne sous l'invite, telle qu'elle est montrée.
+export const L: { status: Status } = { status: {} }

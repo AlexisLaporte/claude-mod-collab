@@ -1,0 +1,93 @@
+import { S } from './state'
+
+// ---------- Utilitaires ----------
+
+export const CHUNK = 4 * 1024 * 1024
+const TITLE = /"customTitle":("(?:[^"\\]|\\.)*")/g
+
+export function key(name: string) {
+  return name.normalize('NFC').toLowerCase()
+}
+
+// Écrit un fichier d'un coup : un fichier temporaire, puis renommé. Une extinction
+// en pleine écriture laisse l'ancien contenu, jamais un fichier vide ou tronqué
+// (le registre et les lettres sont lus par toutes les sessions).
+export async function writeAtomic($: any, path: string, text: string) {
+  const temp = `${path}.tmp-${S.sid.slice(0, 8) || 'x'}`
+  await $.fs.write(temp, text)
+  const moved = await $.process.run(['mv', '-f', temp, path])
+  if (moved.exitCode !== 0) throw new Error(`${path} : écriture refusée (${moved.stderr.trim()})`)
+}
+
+export async function readJson($: any, path: string): Promise<any> {
+  try {
+    return (await $.fs.exists(path)) ? JSON.parse(await $.fs.read(path)) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// Le dernier « customTitle » du transcript, en remontant au plus `depth` octets.
+export async function lastTitle($: any, path: string, depth: number): Promise<string | undefined> {
+  if (!path || !(await $.fs.exists(path))) return undefined
+  const size = (await $.fs.stat(path)).size
+  let end = size
+  while (end > 0 && size - end < depth) {
+    const offset = Math.max(0, end - CHUNK)
+    const text: string = await $.fs.read(path, { offset, length: end - offset })
+    const found = [...text.matchAll(TITLE)].at(-1)
+    if (found?.[1]) return JSON.parse(found[1])
+    end = offset
+  }
+  return undefined
+}
+
+export async function launchArgs($: any): Promise<string[]> {
+  try {
+    return (await $.fs.read('/proc/self/cmdline')).split('\u0000')
+  } catch {
+    return []
+  }
+}
+
+export function argAfter(args: string[], flags: string[]) {
+  const i = args.findIndex(one => flags.includes(one))
+  return i >= 0 ? args[i + 1] : undefined
+}
+
+// Le premier « rel » en remontant depuis le dossier de la session ; '' sinon.
+export async function findUp($: any, rel: string, from: string = S.cwd): Promise<string> {
+  let dir: string = from
+  while (dir) {
+    const here = `${dir === '/' ? '' : dir}/${rel}`
+    if (await $.fs.exists(here)) return here
+    if (dir === '/') return ''
+    dir = dir.replace(/\/[^/]*$/, '') || '/'
+  }
+  return ''
+}
+
+// Le type de ce qu'une entrée de dossier désigne : un lien symbolique (un groupe
+// ou une fiche tenus dans un autre dépôt) est suivi ; un lien mort n'est rien.
+export async function kindOf($: any, dir: string, one: any): Promise<string> {
+  if (one.kind !== 'other') return one.kind
+  return (await $.fs.stat(`${dir}/${one.name}`).catch(() => ({ kind: 'other' }))).kind
+}
+
+export async function isFiche($: any, dir: string, one: any) {
+  return one.name.endsWith('.md') && !one.name.startsWith('_') && (await kindOf($, dir, one)) === 'file'
+}
+
+export function hhmm(ms: number) {
+  return new Date(ms).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
+
+export function clip(text: string, max: number) {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
+}
+
+export function since(ms: number, now: number) {
+  const minutes = Math.round((now - ms) / 60000)
+  return minutes < 1 ? 'à l\'instant' : minutes < 60 ? `depuis ${minutes} min` : `depuis ${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')}`
+}
