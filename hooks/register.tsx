@@ -513,7 +513,9 @@ export const register: Register = on => {
     const act = (answer: string | undefined) => () => void bandAct($, task!.id, answer).catch(err => $.ui.toast(err.message))
     // Le texte en entier ; réduit (0. Voir tout) seulement s'il est long.
     const asked = task ? (task.description ?? task.subject) : ''
-    const isLong = !!task && (plain(asked).length > BAND_MAX / 2 || plain(task.result ?? '').length > BAND_MAX)
+    // Une demande recouverte montre la réponse que la personne n'a pas vue, sinon ce qu'en dit la session.
+    const said = task ? (task.status === 'to_read' && task.answer ? task.answer : task.result ?? '') : ''
+    const isLong = !!task && (plain(asked).length > BAND_MAX / 2 || plain(said).length > BAND_MAX)
     const isFull = !!task && T.bandFullId === task.id
     const toggleFull = (id: number) => { T.bandFullId = T.bandFullId === id ? undefined : id; $.ui.invalidate('ui.render') }
     return (
@@ -528,7 +530,7 @@ export const register: Register = on => {
             {task.isRequest
               ? <Text><Text bold>Ta demande</Text><Text dimColor> ({hhmm(task.createdAt)})</Text> : {isFull ? plain(asked) : cut(plain(asked), BAND_MAX / 2)}</Text>
               : <Text bold>{clip(task.subject, 300)}</Text>}
-            {task.result && <Text><Text bold>{task.status === 'to_you' ? 'Sa question' : 'Sa réponse'}</Text> : {isFull ? plain(task.result) : cut(plain(task.result), BAND_MAX)}</Text>}
+            {said && <Text><Text bold>{task.status === 'to_you' ? 'Sa question' : 'Sa réponse'}</Text> : {isFull ? plain(said) : cut(plain(said), BAND_MAX)}</Text>}
             <Box>
               {choices.map((label, at) => (
                 <Button key={`band:${task.id}:${at}`} hotkey={String(at + 1)} label={`${at + 1}. ${label}`}

@@ -27,7 +27,7 @@ export type Directory = { path: string; text: string; signature: string }
 export type TaskStatus = 'pending' | 'in_progress' | 'to_read' | 'to_you' | 'completed' | 'dropped'
 export type Task = {
   id: number; subject: string; description?: string; status: TaskStatus; by: string; isRequest?: boolean
-  createdAt: number; updatedAt: number; result?: string; notes?: { at: number; text: string }[]
+  createdAt: number; updatedAt: number; result?: string; answer?: string; notes?: { at: number; text: string }[]
   // Les réponses que la session propose à sa question (to_you), la recommandée d'abord.
   options?: string[]
 }

@@ -267,10 +267,12 @@ export async function turnEnds($: any, answer: string) {
   if (answer.trim()) {
     for (const task of list.tasks.filter(one => one.isRequest && one.status === 'pending')) {
       task.status = 'completed'
-      task.result = cut(plain(answer), ANSWER_MAX)
       task.updatedAt = now
       closed.push(task)
     }
+    // Ce que la personne a eu à l'écran : la réponse du tour, gardée pour le bandeau si
+    // elle est recouverte (le result que la session écrit en fermant peut n'en rien dire).
+    for (const task of closed) task.answer = cut(plain(answer), ANSWER_MAX)
   }
   list.unseen = closed.length ? [...new Set(closed.map(one => one.id))] : undefined
   await writeTasks($, list)
