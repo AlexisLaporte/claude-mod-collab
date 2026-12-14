@@ -1,6 +1,6 @@
 import { S, T, TASK_TOOL, TODO_TOOL } from './state'
 import type { Task, TaskList, TaskStatus } from './state'
-import { clip, hhmm, key, writeAtomic } from './util'
+import { gist, hhmm, key, writeAtomic } from './util'
 
 // ---------- Tâches ----------
 // La liste de tâches de la session, tenue par le mod (et non celle de Claude
@@ -264,7 +264,7 @@ export async function turnEnds($: any, answer: string) {
   if (answer.trim()) {
     for (const task of list.tasks.filter(one => one.isRequest && one.status === 'pending')) {
       task.status = 'completed'
-      task.result = clip(answer, 300)
+      task.result = gist(answer, 300)
       task.updatedAt = now
       closed.push(task)
     }

@@ -87,6 +87,23 @@ export function clip(text: string, max: number) {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
 }
 
+// Un texte lisible d'un coup d'œil : sans la mise en forme markdown, coupé en fin de
+// phrase avant max (sinon au dernier mot, avec « … »).
+export function gist(text: string, max: number) {
+  const plain = text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/(\*\*|__|`)/g, '')
+    .replace(/^\s*(#+|[-*]|\d+\.)\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (plain.length <= max) return plain
+  const head = plain.slice(0, max)
+  const end = Math.max(head.lastIndexOf('. '), head.lastIndexOf('! '), head.lastIndexOf('? '), head.lastIndexOf(' : '))
+  if (end > max / 3) return head.slice(0, end + 1).trim()
+  return `${head.slice(0, head.lastIndexOf(' ')).trim()}…`
+}
+
 export function since(ms: number, now: number) {
   const minutes = Math.round((now - ms) / 60000)
   return minutes < 1 ? 'à l\'instant' : minutes < 60 ? `depuis ${minutes} min` : `depuis ${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')}`

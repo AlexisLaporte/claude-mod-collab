@@ -15,7 +15,7 @@ import { MINE_SHOWN, bandAct, personSays, refreshTasks, signalWaiting, taskOwner
 import { where } from './terminal'
 import { cardText, grouped, listText } from './texts'
 import { tick } from './tick'
-import { clip, hhmm, key, launchArgs } from './util'
+import { clip, gist, hhmm, key, launchArgs } from './util'
 
 // Mod « session » : chaque session Claude Code a un nom, un rôle et un groupe,
 // attachés à son identifiant (ils survivent à la reprise et au résumé).
@@ -518,9 +518,9 @@ export const register: Register = on => {
           <Box flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1}>
             <Text dimColor wrap="truncate-end">{T.band.length > 1 ? `${T.bandAt + 1}/${T.band.length} t'attendent · ` : 'T\'attend · '}chiffre (invite vide) ou Maj+chiffre : choisir · ctrl+↑ : y entrer (← → Entrée, Échap pour revenir)</Text>
             {task.isRequest
-              ? <Text><Text bold>Ta demande</Text><Text dimColor> ({hhmm(task.createdAt)})</Text> : {clip(task.description ?? task.subject, 300)}</Text>
+              ? <Text><Text bold>Ta demande</Text><Text dimColor> ({hhmm(task.createdAt)})</Text> : {gist(task.description ?? task.subject, 300)}</Text>
               : <Text bold>{clip(task.subject, 300)}</Text>}
-            {task.result && <Text><Text bold>{task.status === 'to_you' ? 'Sa question' : 'Sa réponse'}</Text> : {clip(task.result, 400)}</Text>}
+            {task.result && <Text><Text bold>{task.status === 'to_you' ? 'Sa question' : 'Sa réponse'}</Text> : {gist(task.result, 400)}{task.isRequest && task.status === 'to_read' ? <Text dimColor> (en entier plus haut dans la conversation)</Text> : null}</Text>}
             <Box>
               {choices.map((label, at) => (
                 <Button key={`band:${task.id}:${at}`} hotkey={String(at + 1)} label={`${at + 1}. ${label}`}
