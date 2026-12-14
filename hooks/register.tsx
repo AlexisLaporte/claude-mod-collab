@@ -272,7 +272,7 @@ export const register: Register = on => {
     S.isStarted = true
     S.group = S.dirGroup ?? S.group
     await $.command.register({ name: 'me', description: 'Cette session : nom, rôle, groupe (voir, modifier)' })
-    await $.command.register({ name: 'sessions', description: 'Toutes les sessions : chercher, aller à l\'une, rouvrir', argumentHint: '[recherche]' })
+    await $.command.register({ name: 'sessions', description: 'Toutes les sessions : chercher, rouvrir', argumentHint: '[recherche]' })
     await $.command.register({ name: 'role', description: 'Le rôle de cette session : /role <nom>, ou /role pour choisir', argumentHint: '<nom>' })
     await $.command.register({ name: 'group', description: 'Le groupe de cette fenêtre : /group <nom> | open <nom> | close [--force] | - (aucun)', argumentHint: '[<nom> | open <nom> | close | -]' })
     // Les noms des outils (WRITE_TOOL, ROLE_TOOL, TODO_TOOL, TASK_TOOL de state.ts) sont écrits ici en

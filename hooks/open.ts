@@ -20,27 +20,9 @@ function resumeCommand(entry: Entry) {
   return `claude --resume ${entry.sid}`
 }
 
-async function focus($: any, entry: Entry) {
-  if (entry.isBackground) return attachTab($, entry)
-  if (!entry.term) return `« ${who(entry)} » : fenêtre inconnue. Pour la reprendre ailleurs : cd ${entry.cwd} && ${resumeCommand(entry)}`
-  try {
-    await terminal($, 'focus', entry.term.place)
-    return `« ${who(entry)} » au premier plan.`
-  } catch (err: any) {
-    return `Impossible d'atteindre l'onglet de « ${who(entry)} » : ${err?.message ?? err}`
-  }
-}
-
-// Une session en arrière-plan n'a pas d'onglet : on lui en ouvre un, dans la
-// fenêtre de cette session, qui s'y attache.
-async function attachTab($: any, entry: Entry) {
-  const command = attachCommand(entry)
-  try {
-    await terminal($, 'open', { near: S.term?.place ?? null, title: S.group ?? null, tabs: [{ cwd: entry.cwd, command }] })
-  } catch (err: any) {
-    return `« ${who(entry)} » tourne en arrière-plan ; pour la voir : ${command} (onglet refusé : ${err?.message ?? err})`
-  }
-  return `« ${who(entry)} » tourne en arrière-plan : ouverte dans un onglet (${command}).`
+// Une session ouverte : le mod ne passe pas son onglet au premier plan, il dit où la trouver.
+function whereIs(entry: Entry) {
+  return entry.isBackground ? `« ${who(entry)} » tourne en arrière-plan : ${attachCommand(entry)}` : `« ${who(entry)} » est ouverte, dans son onglet.`
 }
 
 // Rouvre des sessions fermées : en onglets dans la fenêtre vivante de leur
@@ -87,15 +69,13 @@ export async function openGroup($: any, group: string) {
   if (!all.length) return `Pas de groupe « ${group} ».`
   const closed = all.filter(one => !isAlive(one, now))
   if (closed.length) return reopen($, closed)
-  return focus($, all[0]!)
+  return `Groupe « ${group} » : toutes ses sessions sont ouvertes.`
 }
 
-// La prochaine session qui t'attend, hors celle-ci : les questions d'abord, puis
-// la plus ancienne. Son onglet passe au premier plan.
-// Ouverte : son onglet passe au premier plan. Fermée ou perdue : rouverte.
+// Ouverte : où la trouver. Fermée ou perdue : rouverte.
 export async function goTo($: any, entry: Entry) {
   const now = await $.clock.now()
-  return isAlive(entry, now) ? focus($, entry) : reopen($, [entry])
+  return isAlive(entry, now) ? whereIs(entry) : reopen($, [entry])
 }
 
 // Ferme les onglets du groupe (cette session en dernier) ; refuse si un autre membre travaille.

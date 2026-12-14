@@ -67,7 +67,7 @@ The card is sent to the model as an instruction file: present at start, on `--re
 
 ## Terminal
 
-Windows, tabs and focus go through an adapter in [`terminals/`](terminals/). The one shipped is for [kitty](https://sw.kovidgoyal.net/kitty/), which needs remote control enabled (`allow_remote_control`, `listen_on`). `SESSION_TERMINAL` selects another adapter.
+The mod knows no terminal: it runs an adapter, a small program with three commands (`where` the session runs, `open` tabs to reopen closed sessions, `close` a woken session's tab), documented at the top of [`terminals/kitty`](terminals/kitty). The one shipped is for [kitty](https://sw.kovidgoyal.net/kitty/), which needs remote control enabled (`allow_remote_control`, `listen_on`); `SESSION_TERMINAL` names another one, and an empty `SESSION_TERMINAL` runs the mod without any: closed sessions then read their mail when the person reopens them.
 
 ## After a reboot
 
