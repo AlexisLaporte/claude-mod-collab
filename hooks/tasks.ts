@@ -1,6 +1,9 @@
 import { S, T, TASK_TOOL, TODO_TOOL } from './state'
 import type { Task, TaskList, TaskStatus } from './state'
-import { gist, hhmm, key, writeAtomic } from './util'
+import { cut, hhmm, key, plain, writeAtomic } from './util'
+
+// La réponse gardée pour le bandeau, qui la montre en entier ou réduite.
+const ANSWER_MAX = 6000
 
 // ---------- Tâches ----------
 // La liste de tâches de la session, tenue par le mod (et non celle de Claude
@@ -264,7 +267,7 @@ export async function turnEnds($: any, answer: string) {
   if (answer.trim()) {
     for (const task of list.tasks.filter(one => one.isRequest && one.status === 'pending')) {
       task.status = 'completed'
-      task.result = gist(answer, 300)
+      task.result = cut(plain(answer), ANSWER_MAX)
       task.updatedAt = now
       closed.push(task)
     }

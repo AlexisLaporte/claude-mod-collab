@@ -87,20 +87,26 @@ export function clip(text: string, max: number) {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
 }
 
-// Un texte lisible d'un coup d'œil : sans la mise en forme markdown, coupé en fin de
-// phrase avant max (sinon au dernier mot, avec « … »).
-export function gist(text: string, max: number) {
-  const plain = text
+// Un texte sans sa mise en forme markdown, ses paragraphes gardés.
+export function plain(text: string) {
+  return text
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/(\*\*|__|`)/g, '')
-    .replace(/^\s*(#+|[-*]|\d+\.)\s+/gm, '')
-    .replace(/\s+/g, ' ')
+    .replace(/^[ \t]*#+[ \t]+/gm, '')
+    .replace(/^[ \t]*[-*][ \t]+/gm, '• ')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
     .trim()
-  if (plain.length <= max) return plain
-  const head = plain.slice(0, max)
-  const end = Math.max(head.lastIndexOf('. '), head.lastIndexOf('! '), head.lastIndexOf('? '), head.lastIndexOf(' : '))
-  if (end > max / 3) return head.slice(0, end + 1).trim()
+}
+
+// Coupé en fin de phrase avant max, sinon au dernier mot avec « … » ; les retours à la ligne restent.
+export function cut(text: string, max: number) {
+  if (text.length <= max) return text
+  const head = text.slice(0, max)
+  const end = Math.max(...['. ', '! ', '? ', '.\n', '!\n', '?\n', ' : '].map(mark => head.lastIndexOf(mark)))
+  if (end > max / 3) return `${head.slice(0, end + 1).trim()} …`
   return `${head.slice(0, head.lastIndexOf(' ')).trim()}…`
 }
 

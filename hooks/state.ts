@@ -83,7 +83,7 @@ export const G: { groupsDir: string; groupCache: { signature: string; groups: Gr
 // band, bandAt : le bandeau, les tâches qui attendent la personne, et celle qu'il montre.
 export const T: {
   isPersonTurn: boolean; personTurnAt: number; turnRequest: number | undefined; tasksText: string
-  waiting: { toRead: number; toYou: number }; mine: Task[]; band: Task[]; bandAt: number
+  waiting: { toRead: number; toYou: number }; mine: Task[]; band: Task[]; bandAt: number; bandFullId?: number
 } = { isPersonTurn: false, personTurnAt: 0, turnRequest: undefined, tasksText: '', waiting: { toRead: 0, toYou: 0 }, mine: [], band: [], bandAt: 0 }
 
 // La ligne sous l'invite, telle qu'elle est montrée.

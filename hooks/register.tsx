@@ -15,7 +15,10 @@ import { MINE_SHOWN, bandAct, personSays, refreshTasks, signalWaiting, taskOwner
 import { where } from './terminal'
 import { cardText, grouped, listText } from './texts'
 import { tick } from './tick'
-import { clip, gist, hhmm, key, launchArgs } from './util'
+import { clip, cut, hhmm, key, launchArgs, plain } from './util'
+
+// Au-delà, le bandeau montre une réponse réduite, avec « 0. Voir tout ».
+const BAND_MAX = 1200
 
 // Mod « session » : chaque session Claude Code a un nom, un rôle et un groupe,
 // attachés à son identifiant (ils survivent à la reprise et au résumé).
@@ -508,6 +511,11 @@ export const register: Register = on => {
     const { Box, Text, Button, Input } = $.ui.resolve(e)
     const choices = task ? (task.status === 'to_you' ? (task.options ?? []) : ['Lu']) : []
     const act = (answer: string | undefined) => () => void bandAct($, task!.id, answer).catch(err => $.ui.toast(err.message))
+    // Le texte en entier ; réduit (0. Voir tout) seulement s'il est long.
+    const asked = task ? (task.description ?? task.subject) : ''
+    const isLong = !!task && (plain(asked).length > BAND_MAX / 2 || plain(task.result ?? '').length > BAND_MAX)
+    const isFull = !!task && T.bandFullId === task.id
+    const toggleFull = (id: number) => { T.bandFullId = T.bandFullId === id ? undefined : id; $.ui.invalidate('ui.render') }
     return (
       <Box flexDirection="column">
         {T.mine.slice(0, MINE_SHOWN).map(one => (
@@ -518,14 +526,15 @@ export const register: Register = on => {
           <Box flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1}>
             <Text dimColor wrap="truncate-end">{T.band.length > 1 ? `${T.bandAt + 1}/${T.band.length} t'attendent · ` : 'T\'attend · '}chiffre (invite vide) ou Maj+chiffre : choisir · ctrl+↑ : y entrer (← → Entrée, Échap pour revenir)</Text>
             {task.isRequest
-              ? <Text><Text bold>Ta demande</Text><Text dimColor> ({hhmm(task.createdAt)})</Text> : {gist(task.description ?? task.subject, 300)}</Text>
+              ? <Text><Text bold>Ta demande</Text><Text dimColor> ({hhmm(task.createdAt)})</Text> : {isFull ? plain(asked) : cut(plain(asked), BAND_MAX / 2)}</Text>
               : <Text bold>{clip(task.subject, 300)}</Text>}
-            {task.result && <Text><Text bold>{task.status === 'to_you' ? 'Sa question' : 'Sa réponse'}</Text> : {gist(task.result, 400)}{task.isRequest && task.status === 'to_read' ? <Text dimColor> (en entier plus haut dans la conversation)</Text> : null}</Text>}
+            {task.result && <Text><Text bold>{task.status === 'to_you' ? 'Sa question' : 'Sa réponse'}</Text> : {isFull ? plain(task.result) : cut(plain(task.result), BAND_MAX)}</Text>}
             <Box>
               {choices.map((label, at) => (
                 <Button key={`band:${task.id}:${at}`} hotkey={String(at + 1)} label={`${at + 1}. ${label}`}
                   onPress={act(task.status === 'to_read' ? undefined : label)} />
               ))}
+              {isLong && <Button key="band:full" hotkey="0" label={isFull ? '0. Réduire' : '0. Voir tout'} onPress={() => toggleFull(task.id)} />}
               {T.band.length > 1 && <Button key="band:next" hotkey="9" label="9. Suivante" onPress={() => { T.bandAt = (T.bandAt + 1) % T.band.length; $.ui.invalidate('ui.render') }} />}
             </Box>
             <Input key={`band:other:${task.id}`} label="Autre réponse" placeholder="texte libre, envoyé à la session (Entrée)"
@@ -614,8 +623,13 @@ export const register: Register = on => {
   // Maj + chiffre depuis l'invite, même quand elle n'est pas vide : le bouton de ce chiffre dans le bandeau.
   on('ui.key', { component: 'Prompt' } as any, async ($, e: any, next) => {
     const task = T.band[T.bandAt]
-    const digit = /^[1-9]$/.test(e.key) ? Number(e.key) : undefined
+    const digit = /^[0-9]$/.test(e.key) ? Number(e.key) : undefined
     if (!task || !e.shift || digit === undefined) return (next as any)(e)
+    if (digit === 0) {
+      T.bandFullId = T.bandFullId === task.id ? undefined : task.id
+      $.ui.invalidate('ui.render')
+      return {}
+    }
     const choices = task.status === 'to_you' ? (task.options ?? []) : ['Lu']
     if (digit === 9 && T.band.length > 1) {
       T.bandAt = (T.bandAt + 1) % T.band.length
