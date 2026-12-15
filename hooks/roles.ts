@@ -1,11 +1,11 @@
 import { ARCHIVE_DIR, archivedNamed, findRole, findRolesDir, focusGroup, readFiche, roleLabel, roles, rolesOf } from './cards'
 import { loadGroups } from './groups'
-import { entries, isAlive, twinOf, who, writeEntry } from './registry'
+import { entries, entryPath, isAlive, twinOf, who, writeEntry } from './registry'
 import { G, ROLE_TOOL, S } from './state'
 import type { Fiche, Role } from './state'
 import { showStatus } from './status'
 import { moveTasksToRole, refreshTasks } from './tasks'
-import { key } from './util'
+import { CHUNK, key, lastTitle, writeAtomic } from './util'
 
 // ---------- Rôles ----------
 // Prendre, créer, archiver un rôle ; la fiche de la session.
@@ -66,8 +66,10 @@ export async function refreshFiche($: any) {
   const next = await readFiche($, S.role)
   const isChanged = next?.path !== S.fiche?.path || next?.mtimeMs !== S.fiche?.mtimeMs ||
     next?.extra !== S.fiche?.extra || next?.group !== S.fiche?.group
+  const isNewRole = !!next && next.path !== S.fiche?.path
   S.fiche = next
   if (isChanged) $.ui.invalidate('prompt.context')
+  if (isNewRole) await dateOlderOfRole($)
 }
 
 // Donne le rôle (déjà vérifié) et, par commodité, le nom du rôle à la session.
@@ -81,6 +83,26 @@ async function setRole($: any, role: string) {
   await showStatus($)
   await refreshTasks($)
   $.ui.invalidate('prompt.context')
+  await dateOlderOfRole($)
+}
+
+// Les anciennes conversations de ce rôle, fermées, prennent sa date (« cto (14/12) ») :
+// dans /resume, le nom seul désigne la conversation en cours. Leur titre s'écrit comme
+// /rename l'écrit, une ligne custom-title au bout de leur transcript.
+export async function dateOlderOfRole($: any) {
+  if (!S.fiche) return
+  const now = await $.clock.now()
+  for (const one of await entries($)) {
+    if (one.sid === S.sid || !one.role || key(one.role) !== key(S.fiche.name) || isAlive(one, now)) continue
+    if (!one.transcript || !(await $.fs.exists(one.transcript))) continue
+    if (key((await lastTitle($, one.transcript, 16 * CHUNK)) ?? '') !== key(S.fiche.name)) continue
+    const day = new Date(one.at)
+    const dated = `${S.fiche.name} (${String(day.getDate()).padStart(2, '0')}/${String(day.getMonth() + 1).padStart(2, '0')})`
+    const line = JSON.stringify({ type: 'custom-title', customTitle: dated, sessionId: one.sid })
+    const out = await $.process.run(['sh', '-c', 'printf "%s\\n" "$1" >> "$2"', 'sh', line, one.transcript])
+    if (out.exitCode !== 0) throw new Error(`titre de ${one.sid} : ${out.stderr.trim()}`)
+    await writeAtomic($, entryPath(one.sid), JSON.stringify({ ...one, name: dated }))
+  }
 }
 
 // Le nom d'une session qui a un rôle est ce rôle. Renommée (/rename) vers le nom
