@@ -5,8 +5,10 @@
 sans date de fermeture (« perdues »). Ce script retient celles qui l'étaient au
 moment de l'arrêt : battement antérieur au démarrage de la machine, et à moins
 de WINDOW_S du dernier battement d'avant l'arrêt (une session perdue plus tôt,
-par un plantage, n'est pas reprise). Il les rouvre par groupe, une fenêtre par
-groupe, les onglets dans leur ordre, par l'adaptateur de terminal du mod.
+par un plantage, n'est pas reprise). Il les rouvre fenêtre par fenêtre, comme
+elles étaient à l'arrêt (une fenêtre peut tenir plusieurs groupes), les onglets
+dans leur ordre, par l'adaptateur de terminal du mod ; celles qui n'avaient pas
+de fenêtre connue se regroupent par groupe.
 
   restore            rouvre
   restore --dry-run  liste seulement
@@ -138,21 +140,37 @@ def report_unreadable(files):
               f"la rouvrir à la main : claude --resume {file.stem}", file=sys.stderr)
 
 
-def by_group(entries):
-    groups = {}
+def group_of(entry):
+    return role_group(entry.get("role"), GROUPS) or dir_group(entry["cwd"]) or entry.get("group")
+
+
+def by_window(entries):
+    """Les fenêtres d'avant l'arrêt, chacune avec ses sessions dans l'ordre de ses
+    onglets ; une session sans fenêtre connue rejoint celles de son groupe."""
+    windows = {}
     for one in entries:
-        group = role_group(one.get("role"), GROUPS) or dir_group(one["cwd"]) or one.get("group")
-        groups.setdefault(group, []).append(one)
-    for list_ in groups.values():
+        window = (one.get("term") or {}).get("window")
+        windows.setdefault(window or f"group:{group_of(one)}", []).append(one)
+    for list_ in windows.values():
         list_.sort(key=lambda one: (one.get("term") or {}).get("order", 99))
-    return groups
+    return windows
+
+
+def title_of(list_):
+    """Le titre d'une fenêtre : ses groupes, dans l'ordre de ses onglets."""
+    names = []
+    for one in list_:
+        group = group_of(one)
+        if group and group not in names:
+            names.append(group)
+    return " + ".join(names) or None
 
 
 def adapter():
     chosen = os.environ.get("SESSION_TERMINAL")
     if chosen == "":
         raise RuntimeError("SESSION_TERMINAL vide : pas de terminal pour rouvrir")
-    return chosen or str(HERE.parent / "terminals/kitty")
+    return chosen or str(HERE.parent / "terminals/default")
 
 
 def who(entry):
@@ -168,22 +186,23 @@ def main():
         return
     lost, unreadable = lost_at_shutdown()
     report_unreadable(unreadable)
-    groups = by_group(lost)
-    if not groups:
+    windows = by_window(lost)
+    if not windows:
         print("Aucune session ouverte à l'arrêt.")
         return
-    for group, list_ in sorted(groups.items(), key=lambda item: item[0] or "~"):
-        print(f"{group or 'sans groupe'} : {', '.join(who(one) for one in list_)}")
+    for list_ in windows.values():
+        title = title_of(list_)
+        print(f"{title or 'sans groupe'} : {', '.join(who(one) for one in list_)}")
         if is_dry:
             continue
         request = {
             "near": None,
-            "title": group,
+            "title": title,
             "tabs": [{"cwd": one["cwd"], "command": f"claude --resume {shlex.quote(one['sid'])}"} for one in list_],
         }
         out = subprocess.run([adapter(), "open"], input=json.dumps(request), text=True, capture_output=True, timeout=60)
         if out.returncode != 0:
-            raise RuntimeError(f"ouverture de « {group} » refusée : {out.stderr.strip()}")
+            raise RuntimeError(f"ouverture de « {title} » refusée : {out.stderr.strip()}")
         time.sleep(2)
     if not is_dry:
         marker.touch()

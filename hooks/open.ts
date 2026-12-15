@@ -25,8 +25,9 @@ function whereIs(entry: Entry) {
   return entry.isBackground ? `« ${who(entry)} » tourne en arrière-plan : ${attachCommand(entry)}` : `« ${who(entry)} » est ouverte, dans son onglet.`
 }
 
-// Rouvre des sessions fermées : en onglets dans la fenêtre vivante de leur
-// groupe s'il y en a une, sinon dans une nouvelle fenêtre.
+// Rouvre des sessions fermées : en onglets dans la fenêtre où tournait la
+// première, si elle est encore ouverte, sinon dans une fenêtre vivante de son
+// groupe, sinon dans une nouvelle fenêtre.
 export async function reopen($: any, asked: Entry[]): Promise<string> {
   const list: Entry[] = []
   const refused: string[] = []
@@ -47,14 +48,16 @@ async function groupOf($: any, entry: Entry): Promise<string | undefined> {
 async function reopenTabs($: any, list: Entry[]): Promise<string> {
   const now = await $.clock.now()
   const group = await groupOf($, list[0]!)
-  const host = group ? (await entries($)).find(one => one.group === group && isAlive(one, now) && one.term) : undefined
+  const alive = (await entries($)).filter(one => isAlive(one, now) && one.term)
+  const window = list[0]!.term?.window
+  const host = (window ? alive.find(one => one.term!.window === window) : undefined) ?? (group ? alive.find(one => one.group === group) : undefined)
   const tabs = list.map(one => ({ cwd: one.cwd, command: resumeCommand(one) }))
   try {
     await terminal($, 'open', { near: host?.term?.place ?? null, title: group ?? null, tabs })
   } catch (err: any) {
     return `Échec de l'ouverture (${err?.message ?? err}). À la main : ${list.map(one => `cd ${one.cwd} && ${resumeCommand(one)}`).join(' ; ')}`
   }
-  return host ? `Rouvert dans la fenêtre « ${group} » : ${list.map(who).join(', ')}.` : `Rouvert dans une nouvelle fenêtre : ${list.map(who).join(', ')}.`
+  return host ? `Rouvert dans la fenêtre de « ${who(host)} » : ${list.map(who).join(', ')}.` : `Rouvert dans une nouvelle fenêtre : ${list.map(who).join(', ')}.`
 }
 
 async function members($: any, group: string): Promise<Entry[]> {
