@@ -1,7 +1,7 @@
 import { archivedRoles, focusGroup, roles } from './cards'
 import { loadGroups, supervisorOf } from './groups'
 import { entries, isAlive } from './registry'
-import { G, ROLE_TOOL, S, WRITE_TOOL } from './state'
+import { G, ROLE_TOOL, S, TASK_TOOL, WRITE_TOOL } from './state'
 import type { Directory, Entry, Role } from './state'
 import { key } from './util'
 
@@ -78,16 +78,17 @@ function teamRules(boss: string | undefined, reports: number): string {
     'Tu déroules ton plan jusqu\'au bout, sans redemander une permission déjà accordée.',
     `Chaque message que tu envoies interrompt la session qui le reçoit : pas d'accusé de réception ni de remerciement. Tu écris avec l'outil ${WRITE_TOOL} pour transmettre, demander, ou dire que c'est fini ou bloqué.`,
     'Ton dernier message commence par la décision attendue. Il se lit seul, sans renvoi à un autre échange, sans jargon.',
+    `Une question à la personne n'est posée qu'une fois, par la session qui a fait le travail : dans le bandeau (outil ${TASK_TOOL}), AskUserQuestion seulement si tu ne peux plus avancer sans sa réponse. Avant d'en poser une, regarde ce qui l'attend déjà (${TASK_TOOL}, list).`,
     'Tes sous-agents partagent ton dossier temporaire : chaque script temporaire prend un nom unique (mktemp), et tu vérifies toi-même sur le disque ce qu\'un sous-agent annonce.',
   ]
   if (boss) {
     lines.push(`Tu restes dans ton périmètre. Un besoin voisin, tu le remontes à « ${boss} », ou tu l'adresses à la session qui tient ce domaine.`)
-    lines.push(`Fini ou bloqué, tu rends compte à « ${boss} » avec l'outil ${WRITE_TOOL}, pas à la personne par défaut.`)
+    lines.push(`Fini ou bloqué, tu en informes « ${boss} » avec l'outil ${WRITE_TOOL}, sans lui poser de question. Une décision qui revient à la personne, tu la lui poses toi-même et tu le dis à « ${boss} ».`)
   }
   if (reports) {
     lines.push('Tu planifies, répartis, arbitres et agrèges, sans travailler dans le périmètre de tes exécutants. Pour chercher, lire ou vérifier, tu passes par un sous-agent.')
     lines.push('« Où on en est ? » : tu interroges les exécutants sans nouvelles fraîches, puis tu rends une seule synthèse.')
-    lines.push('Tu veilles sur les blocages. Ce qui ne se règle pas entre sessions remonte à la personne par toi, formulé comme une décision.')
+    lines.push('Tu veilles sur les blocages. Tu ne relaies ni ne reposes une question qu\'une autre session a déjà posée à la personne. Tu ne lui poses que les arbitrages entre sessions, formulés comme une décision.')
   }
   return `\n\n## Travailler avec les autres sessions\n${lines.map(one => `- ${one}`).join('\n')}`
 }
