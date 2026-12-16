@@ -12,10 +12,38 @@ import { CHUNK, argAfter, lastTitle, launchArgs, readJson, writeAtomic } from '.
 // une fois, le nom de la session s'il a une fiche.
 // La conversation dont celle-ci est une branche : Claude Code en crée une en
 // reprenant une conversation sous un autre compte (claude-helper profile switch), ou par /branch.
-async function forkParent($: any, path: string): Promise<string | undefined> {
-  if (!path || !(await $.fs.exists(path))) return undefined
+// null : la conversation n'a pas encore écrit de message, on ne sait pas encore.
+async function forkParent($: any, path: string): Promise<string | undefined | null> {
+  if (!path || !(await $.fs.exists(path))) return null
   const head: string = await $.fs.read(path, { offset: 0, length: 4 * CHUNK })
-  return head.match(/"forkedFrom":\{"sessionId":"([0-9a-f-]{36})"/)?.[1]
+  const origin = head.match(/"forkedFrom":\{"sessionId":"([0-9a-f-]{36})"/)?.[1]
+  return origin ?? (head.includes('"parentUuid"') ? undefined : null)
+}
+
+// Une branche garde le rôle de sa conversation d'origine quand celle-ci n'est plus
+// tenue par personne (ou que ce processus vient de la quitter) : sinon deux sessions le tiendraient.
+// Claude Code écrit la branche juste après le changement d'identifiant : tant qu'elle
+// n'a pas de message, S.forkLeft garde la question ouverte et le battement la repose.
+async function inheritFromFork($: any, left?: string) {
+  const forked = await forkParent($, S.transcript)
+  S.forkLeft = forked === null ? left ?? '' : undefined
+  const origin = forked ? await readEntry($, forked) : undefined
+  if (!origin?.role || (origin.sid !== left && isAlive(origin, await $.clock.now()))) return
+  S.role = origin.role
+  S.group = S.group ?? origin.group
+  if (!S.name || S.name.endsWith('(Branch)')) S.name = origin.name
+}
+
+export async function retryForkRole($: any) {
+  if (S.forkLeft === undefined) return
+  if (S.role) { S.forkLeft = undefined; return }
+  await inheritFromFork($, S.forkLeft || undefined)
+  if (S.forkLeft === undefined) S.role = S.role ?? (await findRole($, S.name))?.name
+  if (!S.role) return
+  S.fiche = await readFiche($, S.role)
+  const fixed = fixedGroup()
+  S.group = fixed === undefined ? S.group : fixed ?? undefined
+  $.ui.invalidate('prompt.context')
 }
 
 // left : l'identifiant que ce processus vient de quitter (adoptSession).
@@ -34,16 +62,8 @@ export async function loadIdentity($: any, isAdopted = false, left?: string) {
     S.group = S.group ?? parent?.group
     if (parent && (!S.name || S.name.endsWith('(Branch)'))) S.name = parent.name
   }
-  // Une branche garde le rôle de sa conversation d'origine quand celle-ci n'est plus
-  // tenue par personne (ou que ce processus vient de la quitter) : sinon deux sessions le tiendraient.
-  const forked = S.role ? undefined : await forkParent($, S.transcript)
-  const origin = forked ? await readEntry($, forked) : undefined
-  if (origin?.role && (origin.sid === left || !isAlive(origin, await $.clock.now()))) {
-    S.role = origin.role
-    S.group = S.group ?? origin.group
-    if (!S.name || S.name.endsWith('(Branch)')) S.name = origin.name
-  }
-  S.role = S.role ?? (await findRole($, S.name))?.name
+  if (!S.role) await inheritFromFork($, left)
+  if (S.forkLeft === undefined) S.role = S.role ?? (await findRole($, S.name))?.name
 }
 
 // Le groupe que la session ne tient pas de sa fenêtre : celui de son rôle (le

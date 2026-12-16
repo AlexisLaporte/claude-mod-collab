@@ -1,6 +1,6 @@
 {
   "name": "session",
-  "version": "0.35.0",
+  "version": "0.35.1",
   "description": "Each Claude Code session gets a name, a role (its role card, .claude/roles/[<group>/]<role>.md) and a group (from its role, else its folder): /me to see and edit them, /sessions to find, focus or reopen any session; mail between sessions, a task list shown above the prompt, and a band for what waits for the person",
   "license": "MIT",
   "author": {

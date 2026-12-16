@@ -1,5 +1,5 @@
 import { refreshDirectory } from './directory'
-import { adoptSession, syncGroup } from './identity'
+import { adoptSession, retryForkRole, syncGroup } from './identity'
 import { deliverMail, inboxDir, wakeDeferred } from './mail'
 import { writeEntry } from './registry'
 import { keepNameOnRole, refreshFiche } from './roles'
@@ -21,6 +21,7 @@ export async function tick($: any) {
   const now = await $.clock.now()
   const sid = await $.session.id()
   if (sid !== S.sid) await adoptSession($, sid)
+  await retryForkRole($)
   // /rename en plein tour se met en file d'attente : on le lance session libre,
   // une fois, et on ne le relance que s'il n'a toujours rien donné après RENAME_MS.
   if (S.pendingName && (await lastTitle($, S.transcript, CHUNK)) === S.pendingName) {
