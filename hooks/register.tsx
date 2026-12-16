@@ -254,6 +254,18 @@ function checkParams(e: any, tool: string, own: string[]) {
 }
 
 export const register: Register = on => {
+  // Un battement qui échoue ne se tait pas : l'erreur va au journal du poste, et une
+  // fois par message différent en toast, sans quoi la session cesse d'être vue ouverte en silence.
+  let lastTickError = ''
+  async function tickFailed($: any, err: any) {
+    const text = String(err?.stack ?? err).slice(0, 2000)
+    const line = JSON.stringify({ t: await $.clock.now(), sid: S.sid, error: text })
+    await $.process.run(['sh', '-c', 'printf "%s\\n" "$1" >> "$2"', 'sh', line, `${S.base}/errors.log`])
+    if (text === lastTickError) return
+    lastTickError = text
+    $.ui.toast(`session : le battement a échoué (${(text.split('\n')[0] ?? '').slice(0, 160)})`)
+  }
+
   on('session.start', async ($, e, next) => {
     S.home = (await $.env.get('HOME')) ?? ''
     S.base = `${S.home}/.local/state/claude-pool`
@@ -356,7 +368,7 @@ export const register: Register = on => {
       },
     })
     await tick($)
-    $.clock.every(BEAT_MS, () => void tick($).catch(() => undefined))
+    $.clock.every(BEAT_MS, () => void tick($).catch((err: any) => tickFailed($, err)))
     return next(e)
   })
 
