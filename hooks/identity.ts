@@ -28,10 +28,17 @@ async function inheritFromFork($: any, left?: string) {
   const forked = await forkParent($, S.transcript)
   S.forkLeft = forked === null ? left ?? '' : undefined
   const origin = forked ? await readEntry($, forked) : undefined
-  if (!origin?.role || (origin.sid !== left && isAlive(origin, await $.clock.now()))) return
+  if (!origin) return
+  // Le titre d'une branche est celui que Claude Code tire de son premier message,
+  // suivi de « (Branch) » : elle reprend le nom de son origine, jusque dans son titre.
+  if (origin.name && (!S.name || S.name.endsWith('(Branch)'))) {
+    S.name = origin.name
+    S.pendingName = origin.name
+    S.renameAt = undefined
+  }
+  if (!origin.role || (origin.sid !== left && isAlive(origin, await $.clock.now()))) return
   S.role = origin.role
   S.group = S.group ?? origin.group
-  if (!S.name || S.name.endsWith('(Branch)')) S.name = origin.name
 }
 
 export async function retryForkRole($: any) {
