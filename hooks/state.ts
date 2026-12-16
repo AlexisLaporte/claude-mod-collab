@@ -61,6 +61,8 @@ export const S: {
   isBackground?: boolean
   // forkLeft : la conversation n'a pas encore dit si elle est une branche ; l'identifiant quitté ('' si aucun).
   forkLeft?: string
+  // personRename : le dernier nom donné par la personne avec /rename, en attente d'être lu.
+  personRename?: string
   // L'identité relue au démarrage (ou après un rechargement du mod).
   isStarted?: boolean
 } = { sid: '', home: '', base: '', cwd: '', profile: '', transcript: '', rolesDir: '', fiche: null, termAt: 0, busy: false }

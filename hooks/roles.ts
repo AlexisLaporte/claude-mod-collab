@@ -110,7 +110,11 @@ export async function dateOlderOfRole($: any) {
 // (dont le titre automatique d'une branche), elle reprend le nom de son rôle.
 export async function keepNameOnRole($: any) {
   if (!S.fiche || S.pendingName || key(S.name ?? '') === key(S.fiche.name)) return
-  const other = S.name ? await findRole($, S.name) : undefined
+  // Le titre change aussi sans la personne : la liaison avec claude.ai réécrit, juste
+  // après un renommage, le titre qu'elle connaissait. Seul un /rename tapé fait changer de rôle.
+  const asked = S.personRename
+  S.personRename = undefined
+  const other = asked && S.name && key(asked) === key(S.name) ? await findRole($, S.name) : undefined
   if (other && other.path !== S.fiche.path) {
     const twin = await twinOf($, other.name)
     if (!twin) {

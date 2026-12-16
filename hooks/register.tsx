@@ -589,6 +589,14 @@ export const register: Register = on => {
 
   // /role seul : le rôle en place s'il y en a un, sinon le choix en panneau.
   // /role <nom> : ce rôle, ou créer sa fiche.
+  // Un /rename tapé par la personne, et non celui que le mod lance lui-même : seul
+  // celui-là peut faire changer la session de rôle (keepNameOnRole).
+  on('command.run', { command: 'rename' }, async ($, e, next) => {
+    const asked = e.args.trim()
+    if (!S.pendingName || key(asked) !== key(S.pendingName)) S.personRename = asked
+    return next(e)
+  })
+
   on('command.run', { command: 'role' }, async ($, e) => {
     await refreshFiche($)
     const asked = e.args.trim()
