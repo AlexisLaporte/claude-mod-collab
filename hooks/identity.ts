@@ -15,7 +15,7 @@ import { CHUNK, argAfter, lastTitle, launchArgs, readJson, writeAtomic } from '.
 // null : la conversation n'a pas encore écrit de message, on ne sait pas encore.
 async function forkParent($: any, path: string): Promise<string | undefined | null> {
   if (!path || !(await $.fs.exists(path))) return null
-  const head: string = await $.fs.read(path, { offset: 0, length: 4 * CHUNK })
+  const head: string = await $.fs.read(path, { offset: 0, length: Math.min(CHUNK, (await $.fs.stat(path)).size) })
   const origin = head.match(/"forkedFrom":\{"sessionId":"([0-9a-f-]{36})"/)?.[1]
   return origin ?? (head.includes('"parentUuid"') ? undefined : null)
 }
