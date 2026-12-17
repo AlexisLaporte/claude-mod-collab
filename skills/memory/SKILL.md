@@ -1,6 +1,6 @@
 ---
 name: memory
-description: Entretient et écrit la mémoire locale (~/.claude*/projects/<silo>/memory/). Nettoie d'abord — chemins morts, liens cassés, chantiers clos qui se disent ouverts, index surdimensionné, repérés par drift-lint — puis écrit les pointeurs vers oto.now et les préférences personnelles. Couche mono-poste : jamais le domicile d'un savoir réutilisable, qui va dans oto.now (/oto).
+description: Entretient et écrit la mémoire locale (~/.claude*/projects/<silo>/memory/). Nettoie d'abord — chemins morts, liens cassés, chantiers clos qui se disent ouverts, index surdimensionné, repérés par drift-lint — puis écrit les pointeurs vers la base de savoir partagée et les préférences personnelles. Couche mono-poste : jamais le domicile d'un savoir réutilisable, qui va dans la base partagée.
 disable-model-invocation: false
 argument-hint: "[lint | faits…]"
 ---
@@ -41,24 +41,24 @@ Ne jamais conclure sur la seule lecture d'une mémoire : confronter au réel (`t
 ## 2. Écrire
 
 Deux choses, et deux seulement :
-- des **pointeurs** courts vers le durable, qui vit dans oto.now (espace « otomata », ou « oto » pour le produit : dossier de la mission, pages de référence) ;
+- des **pointeurs** courts vers le durable, qui vit dans la base de savoir partagée de l'équipe, celle que nomment tes consignes (wiki, Notion, dépôt de docs…) ;
 - ce qui est **strictement personnel** : préférences de ton et de process de l'utilisateur, quirks de ce poste.
 
 ### Le test avant d'écrire ici
 
 *Un autre agent, sur une autre machine, sur une autre mission, en aurait-il besoin ?*
-- **Oui** → ce n'est pas de la mémoire locale : c'est une page oto.now (`/oto`). Ici on ne pose que le pointeur.
+- **Oui** → ce n'est pas de la mémoire locale : c'est une page de la base partagée. Ici on ne pose que le pointeur.
 - **Non**, c'est propre à l'utilisateur ou à ce poste → mémoire locale.
 
-Une méthode, une doctrine, un fait de domaine, une correction qui vaut pour tous les agents : **oto.now**. Le `feedback_*` local garde ce qui relève de la relation avec cet utilisateur : son ton, ses attentes de format, sa façon de vouloir qu'on lui rende compte.
+Une méthode, une doctrine, un fait de domaine, une correction qui vaut pour tous les agents : **la base partagée**. Le `feedback_*` local garde ce qui relève de la relation avec cet utilisateur : son ton, ses attentes de format, sa façon de vouloir qu'on lui rende compte.
 
 ### Quand écrire ici
 
-- **Pointeur** : un fait durable vient d'être écrit dans oto.now → une ligne ici (`project` ou `reference`) avec le lien de la page, les chiffres clés si utiles, rien d'autre. Un pointeur vers une page, un projet ou un datastore d'oto.cx est périmé (bascule du 16/12/2026) : le remplacer par le chemin oto.now que donne la table de correspondance d'« oto cto », jamais par un chemin deviné.
+- **Pointeur** : un fait durable vient d'être écrit dans la base partagée → une ligne ici (`project` ou `reference`) avec le lien de la page, les chiffres clés si utiles, rien d'autre. Un pointeur dont la cible a bougé se corrige d'après la source, jamais par un chemin deviné.
 - **Préférence personnelle** de style ou de process, qui vaut au-delà de ce dépôt → `feedback_*`.
 - **Fait sur l'utilisateur** (rôle, expertise, initiative en cours) → `user`.
 - **Quirk de ce poste**, ou référence à un système externe qu'on ne partagerait pas → `reference_*`.
-- État projet daté **non encore** dans oto.now (MCP indisponible) → `project`, en signalant qu'il doit migrer ; purger à échéance.
+- État projet daté **non encore** dans la base partagée (inaccessible pour l'instant) → `project`, en signalant qu'il doit migrer ; purger à échéance.
 
 ### Format
 
@@ -78,7 +78,7 @@ metadata:
 - Lier avec `[[name]]` — le **slug `name:`** de la cible, pas son nom de fichier.
 - Convertir les dates relatives en absolues.
 - Index : une ligne `- [Titre lisible](fichier.md) — accroche courte`, rangée sous une section. Jamais le contenu dans `MEMORY.md`, jamais le nom de fichier comme libellé.
-- Avant de sauver : chercher un fichier qui couvre déjà le sujet → le mettre à jour plutôt que dupliquer. Supprimer une mémoire qui s'avère fausse. Une mémoire locale qui contient du savoir réutilisable : le pousser (`/oto`) et la réduire à un pointeur.
+- Avant de sauver : chercher un fichier qui couvre déjà le sujet → le mettre à jour plutôt que dupliquer. Supprimer une mémoire qui s'avère fausse. Une mémoire locale qui contient du savoir réutilisable : le pousser dans la base partagée et la réduire à un pointeur.
 
 ### Valider avant d'écrire
 
@@ -88,7 +88,7 @@ Ne **jamais** écrire en mémoire en silence. Montrer les mémoires envisagées 
 
 - Ce que le dépôt enregistre déjà (structure, fix passés, historique git, CLAUDE.md)
 - Ce qui n'intéresse que la conversation courante
-- Un savoir réutilisable sans son domicile oto.now — le domicile d'abord, le pointeur ensuite
+- Un savoir réutilisable sans son domicile dans la base partagée — le domicile d'abord, le pointeur ensuite
 
 ## Output
 

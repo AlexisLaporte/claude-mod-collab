@@ -39,7 +39,7 @@ const BAND_MAX = 1200
 // /role : la session et son rôle en un panneau (fiche, groupe, consignes reçues, mémoire), ou le choix d'un rôle.
 // Ce fichier branche les hooks et dessine les panneaux (seul à lire et écrire les
 // atomes) ; le reste vit dans un module par responsabilité : state, util, terminal,
-// groups, cards, directory, roles, tasks, registry, mail, identity, status, tick, open, texts.
+// groups, cards, directory, roles, tasks, registry, mail, identity, status, tick, open, memory.
 
 const BEAT_MS = 5000
 const ROLE_PANE = 'role'

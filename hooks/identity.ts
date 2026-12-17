@@ -6,8 +6,8 @@ import { CHUNK, argAfter, lastTitle, launchArgs, readJson, writeAtomic } from '.
 
 // ---------- Identité : nom, rôle et groupe de la session ----------
 
-// Au démarrage : ce que le registre sait de cet identifiant ; sinon le rôle de
-// l'ancien mod « roles » ; sinon celui de la session reprise (fork). Le nom de
+// Au démarrage : ce que le registre sait de cet identifiant ; sinon le rôle de la
+// session reprise (fork, branche). Le nom de
 // la session ne donne jamais le rôle : le lien est l'identifiant de session au registre.
 // La conversation dont celle-ci est une branche : Claude Code en crée une en
 // reprenant une conversation sous un autre compte (claude-helper profile switch), ou par /branch.
@@ -66,7 +66,7 @@ export async function loadIdentity($: any, isAdopted = false, left?: string) {
   // Les arguments de lancement (-n, -r) valent pour la session lancée, pas pour celle reprise ensuite par /resume.
   const args = isAdopted ? [] : await launchArgs($)
   S.name = (await lastTitle($, S.transcript, 16 * CHUNK)) ?? argAfter(args, ['-n', '--name']) ?? mine?.name
-  S.role = mine?.role ?? (await readJson($, `${S.home}/.local/state/fiche-role/sessions/${S.sid}.json`))?.role
+  S.role = mine?.role
   if (S.role) return
   // --resume prend un identifiant ou le chemin du transcript (claude --fork-session, service d'arrière-plan).
   const resumed = argAfter(args, ['-r', '--resume'])?.replace(/^.*\//, '').replace(/\.jsonl$/, '')

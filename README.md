@@ -1,6 +1,6 @@
 # claude-mod-session
 
-A [Claude Code](https://claude.com/claude-code) mod for people who run many long-lived sessions side by side. Each session gets a **name**, a **role** (a role card) and a **group** (its terminal window), and sessions can write to each other by role.
+A [Claude Code](https://claude.com/claude-code) mod for people who run many long-lived sessions side by side. Each session gets a **role** (a role card) and the **group** of that role, separate from its free name, and sessions can write to each other by role.
 
 The interface text is in French.
 
