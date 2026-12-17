@@ -3,8 +3,9 @@
 
 Même contrat que terminals/kitty (where, close, open ; voir son en-tête).
 
-Dans kitty (contrôle à distance ouvert), il passe la main à terminals/kitty :
-onglets dans la fenêtre du groupe. Ailleurs, il se contente de ce que tout
+Dans kitty (contrôle à distance ouvert), ou quand kitty est le terminal par
+défaut du poste, il passe la main à terminals/kitty : une fenêtre par groupe,
+ses sessions en onglets. Ailleurs, il se contente de ce que tout
 terminal sait faire :
   where   la session est repérée par le processus claude qui la porte ;
   close   arrête ce processus : sa fenêtre se ferme avec lui ;
@@ -89,9 +90,21 @@ def terminal_command(script):
     sys.exit("aucun terminal par défaut trouvé (xdg-terminal-exec, x-terminal-emulator, $TERMINAL)")
 
 
+def kitty_is_default():
+    """kitty est le terminal par défaut du poste : hors de kitty aussi (la reprise au
+    démarrage du bureau), on lui confie l'ouverture, qui regroupe les onglets."""
+    if shutil.which("xdg-terminal-exec"):
+        out = subprocess.run(["xdg-terminal-exec", "--print-id"], capture_output=True, text=True)
+        return out.returncode == 0 and out.stdout.strip().split(":")[0] == "kitty.desktop"
+    emulator = shutil.which("x-terminal-emulator")
+    if emulator:
+        return os.path.basename(os.path.realpath(emulator)) == "kitty"
+    return os.path.basename(os.environ.get("TERMINAL", "")) == "kitty"
+
+
 def open_windows(request):
     near = request.get("near")
-    if (near and "listen" in near) or in_kitty():
+    if (near and "listen" in near) or in_kitty() or kitty_is_default():
         return to_kitty("open", request)
     for tab in request["tabs"]:
         command = terminal_command(f"cd {shlex.quote(tab['cwd'])} && {tab['command']}")
