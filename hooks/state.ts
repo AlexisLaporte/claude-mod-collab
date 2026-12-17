@@ -45,7 +45,7 @@ export type Wake = 'tab' | 'background'
 // from : le rôle de l'expéditrice (ou son identifiant), par lequel lui répondre ; fromName : son nom de session.
 export type Letter = { from: string; fromSid?: string; fromName?: string; at: number; text: string; isWake?: boolean; deferredWake?: Wake }
 // La ligne sous l'invite (status.tsx).
-export type Status = { role?: string; group?: string; warn?: string }
+export type Status = { role?: string; group?: string; warn?: string; memory?: string }
 
 // Les outils du mod.
 export const WRITE_TOOL = 'send'
@@ -65,6 +65,8 @@ export const S: {
   isBackground?: boolean; pid?: number
   // L'étape du battement en cours, dite si le battement reste suspendu.
   tickStep?: string
+  // La mémoire trop lourde, telle que la ligne sous l'invite la signale (memory.ts).
+  memoryWarn?: string
   // forkLeft : la conversation n'a pas encore dit si elle est une branche ; l'identifiant quitté ('' si aucun).
   forkLeft?: string
   // L'identité relue au démarrage (ou après un rechargement du mod).

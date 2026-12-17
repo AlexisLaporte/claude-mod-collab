@@ -17,11 +17,38 @@ const RENAME_MS = 60000
 // Une session rouverte par un réveil se referme après ce délai sans activité ni geste de la personne.
 const WOKEN_IDLE_MS = 30 * 60 * 1000
 
+// La durée de chaque étape du battement ; un battement de plus de SLOW_MS est noté
+// dans le journal des erreurs, étape par étape.
+const SLOW_MS = 1000
+let stepAt = 0
+let steps: [string, number][] = []
+async function step($: any, name: string) {
+  const now = await $.clock.now()
+  if (S.tickStep) steps.push([S.tickStep, now - stepAt])
+  S.tickStep = name
+  stepAt = now
+}
+
 export async function tick($: any) {
+  steps = []
+  S.tickStep = undefined
+  await step($, 'start')
+  const startedAt = stepAt
+  await tickSteps($)
+  await step($, 'end')
+  const total = stepAt - startedAt
+  if (total > SLOW_MS) {
+    const detail = steps.filter(([, ms]) => ms >= 50).map(([name, ms]) => `${name} ${ms} ms`).join(', ')
+    const line = JSON.stringify({ t: stepAt, sid: S.sid, slow: `battement lent : ${total} ms (${detail})` })
+    await $.process.run(['sh', '-c', 'printf "%s\\n" "$1" >> "$2"', 'sh', line, `${S.base}/errors.log`])
+  }
+}
+
+async function tickSteps($: any) {
   const now = await $.clock.now()
   const sid = await $.session.id()
   if (sid !== S.sid) await adoptSession($, sid)
-  S.tickStep = 'retryForkRole'
+  await step($, 'retryForkRole')
   await retryForkRole($)
   // /rename en plein tour se met en file d'attente : on le lance session libre,
   // une fois, et on ne le relance que s'il n'a toujours rien donné après RENAME_MS.
@@ -39,23 +66,23 @@ export async function tick($: any) {
     S.termAt = now
     if (!S.pendingName) S.name = (await lastTitle($, S.transcript, CHUNK)) ?? S.name
   }
-  S.tickStep = 'refreshFiche'
+  await step($, 'refreshFiche')
   await refreshFiche($)
-  S.tickStep = 'syncGroup'
+  await step($, 'syncGroup')
   await syncGroup($)
-  S.tickStep = 'refreshDirectory'
+  await step($, 'refreshDirectory')
   await refreshDirectory($)
-  S.tickStep = 'writeEntry'
+  await step($, 'writeEntry')
   await writeEntry($)
-  S.tickStep = 'showStatus'
+  await step($, 'showStatus')
   await showStatus($)
-  S.tickStep = 'refreshTasks'
+  await step($, 'refreshTasks')
   await refreshTasks($)
-  S.tickStep = 'deliverMail'
+  await step($, 'deliverMail')
   await deliverMail($)
-  S.tickStep = 'sleepIfWokenIdle'
+  await step($, 'sleepIfWokenIdle')
   await sleepIfWokenIdle($, now)
-  S.tickStep = 'wakeDeferred'
+  await step($, 'wakeDeferred')
   await wakeDeferred($, now)
 }
 

@@ -17,6 +17,7 @@ export async function showStatus($: any) {
     const twin = await twinOf($, S.fiche.name)
     if (twin) next.warn = `aussi tenu par « ${who(twin)} »`
   } else if (S.role) next.warn = `rôle « ${S.role} » : fiche introuvable`
+  if (S.memoryWarn) next.memory = S.memoryWarn
   if (JSON.stringify(next) === JSON.stringify(L.status)) return
   L.status = next
   $.ui.invalidate('ui.render')
@@ -28,6 +29,7 @@ export function statusRow($: any, e: any) {
   if (L.status.role) items.push(<Text key="role"><Text dimColor>rôle </Text><Text bold>{L.status.role}</Text></Text>)
   if (L.status.group) items.push(<Text key="group"><Text dimColor>groupe </Text>{L.status.group}</Text>)
   if (L.status.warn) items.push(<Text key="warn" color="warning">⚠ {L.status.warn}</Text>)
+  if (L.status.memory) items.push(<Text key="memory" color="warning">⚠ {L.status.memory}</Text>)
   if (!items.length) return null
   return (
     <Box key="session" flexDirection="row" gap={2}>

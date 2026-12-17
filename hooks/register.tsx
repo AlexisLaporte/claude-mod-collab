@@ -10,11 +10,12 @@ import { entries, isAlive, stateOf, waitingList, who, writeEntry } from './regis
 import { archiveRole, chooseRole, currentRoleText, ficheText, readRole, refreshFiche, rolesText, takeRole } from './roles'
 import { G, ROLE_TOOL, S, T, TASK_TOOL, TODO_TOOL, WRITE_TOOL } from './state'
 import type { Entry } from './state'
-import { statusRow } from './status'
+import { statusRow, showStatus } from './status'
 import { MINE_SHOWN, answerTask, bandAct, personSays, refreshTasks, signalWaiting, taskOwner, taskTool, tasksPath, todoTool, turnEnds } from './tasks'
 import { where } from './terminal'
 import { cardText, grouped, listText } from './texts'
 import { tick } from './tick'
+import { checkMemory } from './memory'
 import { clip, cut, hhmm, key, launchArgs, plain } from './util'
 
 // Au-delà, le bandeau montre une réponse réduite, avec « 8. Voir tout ».
@@ -145,14 +146,21 @@ async function rolePicker($: any, e: any, pane: string) {
 
 // Ouvre un fichier d'instructions (fiche, CLAUDE.md) dans l'éditeur du bureau, détaché ;
 // la session le relit dès qu'il est enregistré.
+// Seulement un fichier Markdown, lien résolu : le gestionnaire par défaut d'un autre
+// type (un fichier importé par @) pourrait exécuter quelque chose.
 async function editFile($: any, path: string) {
-  const out = await $.process.run(['setsid', '-f', 'xdg-open', path])
+  const real = (await $.process.run(['realpath', '--', path])).stdout.trim()
+  if (!path.endsWith('.md') || !real.endsWith('.md')) {
+    $.ui.toast(`${path} n'est pas un fichier Markdown : pas d'ouverture.`)
+    return
+  }
+  const out = await $.process.run(['setsid', '-f', 'xdg-open', real])
   $.ui.toast(out.exitCode === 0 ? `${path.replace(S.home, '~')} ouvert dans l'éditeur : la session le relit dès qu'il est enregistré.` : `Ouverture refusée : ${out.stderr.trim()}`)
 }
 
 // Les fichiers que le mod écrit lui-même (annuaire, tâches) : réécrits sans cesse, pas à modifier à la main.
 function isEditable(path: string) {
-  return !path.endsWith('/_DIRECTORY.md') && !path.startsWith(`${S.base}/`)
+  return path.endsWith('.md') && !path.endsWith('/_DIRECTORY.md') && !path.startsWith(`${S.base}/`)
 }
 
 // La fiche du rôle en place, en pleine largeur, et ce qu'on peut en faire.
@@ -582,6 +590,8 @@ export const register: Register = on => {
     const below: readonly any[] = out.instructionFiles ?? e.instructionFiles ?? []
     const files = [...below.filter((one: any) => !added.some(mine => mine.path === one.path)), ...added]
     injected = files.map((one: any) => ({ path: one.path, kind: one.kind, content: one.content, parent: one.parent }))
+    await checkMemory($, injected)
+    await showStatus($)
     return added.length ? { ...out, instructionFiles: files } : out
   })
 
