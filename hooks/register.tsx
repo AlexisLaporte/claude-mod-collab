@@ -52,7 +52,11 @@ const view = atom({ plugin: 'session', key: 'view' } as const, 'card', { shape: 
 const personTurn = atom({ plugin: 'session', key: 'personTurn' } as const, 0, { shape: 'person-turn-1' })
 const everyRole = atom({ plugin: 'session', key: 'everyRole' } as const, false, { shape: 'every-role-1' })
 // Les fichiers d'instructions envoyés au dernier tour, dans l'ordre (prompt.context) : la pile que /role montre.
-let injected: { path: string; kind: string; content: string; parent?: string }[] = []
+// Gardés aussi dans l'état de session (stack), relus au rechargement du mod : sans quoi une
+// nouvelle version laisse la pile vide jusqu'au tour suivant.
+type Injected = { path: string; kind: string; content: string; parent?: string }
+let injected: Injected[] = []
+const stack = atom({ plugin: 'session', key: 'stack' } as const, [] as Injected[], { shape: 'stack-1' })
 
 
 // ---------- Panneaux ----------
@@ -320,6 +324,8 @@ export const register: Register = on => {
     S.pid = await claudePid($)
     S.sid = await $.session.id()
     S.cwd = await $.session.root()
+    injected = await read($, stack)
+    S.memoryDir = memoryDir(injected)
     S.profile = ((await $.env.get('CLAUDE_CONFIG_DIR')) ?? `${S.home}/.claude`).replace(/^.*\/\.claude-?/, '') || 'claude'
     S.transcript = (await $.session.info()).transcriptPath ?? ''
     S.rolesDir = await findRolesDir($)
@@ -527,7 +533,8 @@ export const register: Register = on => {
     if (T.tasksText) added.push({ path: tasksPath(taskOwner()).replace(/\.json$/, '.md'), kind: 'user', content: T.tasksText })
     const below: readonly any[] = out.instructionFiles ?? e.instructionFiles ?? []
     const files = [...below.filter((one: any) => !added.some(mine => mine.path === one.path)), ...added]
-    injected = files.map((one: any) => ({ path: one.path, kind: one.kind, content: one.content, parent: one.parent }))
+    injected = files.map((one: any) => ({ path: one.path, kind: one.kind, content: one.content, ...(one.parent ? { parent: one.parent } : {}) }))
+    await update($, stack, () => injected)
     await checkMemory($, injected)
     await showStatus($)
     return added.length ? { ...out, instructionFiles: files } : out
