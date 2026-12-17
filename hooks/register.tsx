@@ -482,7 +482,7 @@ export const register: Register = on => {
     return out
   })
 
-  on('tool.run', { tool: 'mcp__session__send' as any }, async ($, e: any) => {
+  on('tool.run', { tool: 'mcp__collab__send' as any }, async ($, e: any) => {
     try {
       checkParams(e, WRITE_TOOL, ['to', 'message', 'wake'])
       return { result: await sendMail($, String(e.to ?? ''), String(e.message ?? ''), wakeOf(e.wake)) }
@@ -491,7 +491,7 @@ export const register: Register = on => {
     }
   })
 
-  on('tool.run', { tool: 'mcp__session__task' as any }, async ($, e: any) => {
+  on('tool.run', { tool: 'mcp__collab__task' as any }, async ($, e: any) => {
     try {
       checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result'])
       return { result: await todoTool($, e) }
@@ -499,7 +499,7 @@ export const register: Register = on => {
       return { deny: err?.message ?? String(err) }
     }
   })
-  on('tool.run', { tool: 'mcp__session__ask' as any }, async ($, e: any) => {
+  on('tool.run', { tool: 'mcp__collab__ask' as any }, async ($, e: any) => {
     try {
       checkParams(e, ASK_TOOL, ['action', 'id', 'subject', 'text', 'options'])
       return { result: await taskTool($, e) }
@@ -508,7 +508,7 @@ export const register: Register = on => {
     }
   })
 
-  on('tool.run', { tool: 'mcp__session__role' as any }, async ($, e: any) => {
+  on('tool.run', { tool: 'mcp__collab__role' as any }, async ($, e: any) => {
     try {
       checkParams(e, ROLE_TOOL, ['name', 'search', 'read', 'archive', 'unarchive'])
       if (e.search !== undefined) return { result: await searchRoles($, String(e.search)) }
