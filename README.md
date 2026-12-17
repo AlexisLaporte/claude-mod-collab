@@ -4,6 +4,10 @@ A [Claude Code](https://claude.com/claude-code) mod for people who run many long
 
 The interface text is in French.
 
+![A question from the session, in the band above the prompt](docs/screens/band-question.png)
+![A message from another session, read as a turn](docs/screens/mail-received.png)
+![/role: the card, the session, what it receives](docs/screens/role-pane.png)
+
 ## What it does
 
 - A line under the prompt shows the session's role and group, with a warning when its card is missing or another live session holds the same role.
