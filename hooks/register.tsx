@@ -341,7 +341,7 @@ async function beat($: any) {
   if (isBeating) {
     if (now - beatSince > BEAT_STUCK_MS && !isStuckTold) {
       isStuckTold = true
-      await tickFailed($, new Error(`battement suspendu depuis ${Math.round((now - beatSince) / 1000)} s : la session paraît fermée au registre`))
+      await tickFailed($, new Error(`battement suspendu depuis ${Math.round((now - beatSince) / 1000)} s à l'étape ${S.tickStep ?? '?'} : la session paraît fermée au registre`))
     }
     return
   }

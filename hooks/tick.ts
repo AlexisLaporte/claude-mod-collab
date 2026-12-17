@@ -21,6 +21,7 @@ export async function tick($: any) {
   const now = await $.clock.now()
   const sid = await $.session.id()
   if (sid !== S.sid) await adoptSession($, sid)
+  S.tickStep = 'retryForkRole'
   await retryForkRole($)
   // /rename en plein tour se met en file d'attente : on le lance session libre,
   // une fois, et on ne le relance que s'il n'a toujours rien donné après RENAME_MS.
@@ -38,14 +39,23 @@ export async function tick($: any) {
     S.termAt = now
     if (!S.pendingName) S.name = (await lastTitle($, S.transcript, CHUNK)) ?? S.name
   }
+  S.tickStep = 'refreshFiche'
   await refreshFiche($)
+  S.tickStep = 'syncGroup'
   await syncGroup($)
+  S.tickStep = 'refreshDirectory'
   await refreshDirectory($)
+  S.tickStep = 'writeEntry'
   await writeEntry($)
+  S.tickStep = 'showStatus'
   await showStatus($)
+  S.tickStep = 'refreshTasks'
   await refreshTasks($)
+  S.tickStep = 'deliverMail'
   await deliverMail($)
+  S.tickStep = 'sleepIfWokenIdle'
   await sleepIfWokenIdle($, now)
+  S.tickStep = 'wakeDeferred'
   await wakeDeferred($, now)
 }
 

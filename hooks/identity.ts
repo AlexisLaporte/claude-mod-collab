@@ -20,8 +20,9 @@ async function forkParent($: any, path: string): Promise<string | undefined | nu
   return origin ?? (head.includes('"parentUuid"') ? undefined : null)
 }
 
-// Une branche garde le rôle de sa conversation d'origine quand celle-ci n'est plus
-// tenue par personne (ou que ce processus vient de la quitter) : sinon deux sessions le tiendraient.
+// Une branche garde le rôle de sa conversation d'origine, même si celle-ci tourne encore :
+// Claude Code bifurque une conversation pour que la personne la reprenne ailleurs, et c'est
+// la branche qu'elle utilise. L'origine encore ouverte, la ligne sous l'invite le signale.
 // Claude Code écrit la branche juste après le changement d'identifiant : tant qu'elle
 // n'a pas de message, S.forkLeft garde la question ouverte et le battement la repose.
 async function inheritFromFork($: any, left?: string) {
@@ -36,7 +37,7 @@ async function inheritFromFork($: any, left?: string) {
     S.pendingName = origin.name
     S.renameAt = undefined
   }
-  if (!origin.role || (origin.sid !== left && isAlive(origin, await $.clock.now()))) return
+  if (!origin.role) return
   S.role = origin.role
   S.group = S.group ?? origin.group
 }

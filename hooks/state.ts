@@ -63,6 +63,8 @@ export const S: {
   term?: Place; termAt: number; busy: boolean; pendingName?: string; creating?: string; isOneShot?: boolean
   askingSince?: number; doneAt?: number; renameAt?: number; isMailTurn?: boolean; wokenAt?: number; lastTurnAt?: number; wakeScanAt?: number
   isBackground?: boolean; pid?: number
+  // L'étape du battement en cours, dite si le battement reste suspendu.
+  tickStep?: string
   // forkLeft : la conversation n'a pas encore dit si elle est une branche ; l'identifiant quitté ('' si aucun).
   forkLeft?: string
   // L'identité relue au démarrage (ou après un rechargement du mod).
