@@ -57,7 +57,7 @@ function extraText(fiche: Fiche) {
 // Relit la fiche du rôle ; si elle a changé, la redemande au moteur.
 export async function refreshFiche($: any) {
   if (!S.rolesDir) S.rolesDir = await findRolesDir($)
-  if (S.creating && (await findRole($, S.creating))) {
+  if (S.creating && (await findRole($, S.creating, true))) {
     const made = (await findRole($, S.creating))!.name
     S.creating = undefined
     await setRole($, made)
@@ -120,7 +120,7 @@ export async function chooseRole($: any, asked: string): Promise<string> {
   const role = (await findRole($, name))?.name
   if (!role && (await archivedNamed($, name))) return `Le rôle « ${name} » est archivé : rien n'est changé.`
   if (role) {
-    const twin = await twinOf($, role)
+    const twin = await twinOf($, role, true)
     await setRole($, role)
     const warn = twin ? `\n⚠ « ${who(twin)} » tient déjà ce rôle : les messages adressés à « ${role} » risquent d'arriver à l'une ou l'autre.` : ''
     return `Rôle « ${role} » pris : la session reçoit ${S.fiche!.path}.${warn}`

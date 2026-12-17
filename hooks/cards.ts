@@ -70,9 +70,16 @@ async function cardsIn($: any, dirs: string[]): Promise<Role[]> {
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name, 'fr'))
 }
 
-// Les fiches des rôles ; leur groupe vient des fichiers de groupe.
-export async function roles($: any): Promise<Role[]> {
-  return cardsIn($, await cardDirs($, false))
+// Les fiches des rôles ; leur groupe vient des fichiers de groupe. Relues au plus tous
+// les ROLES_CACHE_MS (une centaine de fichiers dans une dizaine de dossiers) ; isFresh force.
+const ROLES_CACHE_MS = 30000
+let rolesCache = { at: 0, list: [] as Role[] }
+
+export async function roles($: any, isFresh = false): Promise<Role[]> {
+  const now = await $.clock.now()
+  if (!isFresh && now - rolesCache.at < ROLES_CACHE_MS) return rolesCache.list
+  rolesCache = { at: now, list: await cardsIn($, await cardDirs($, false)) }
+  return rolesCache.list
 }
 
 // Un rôle transverse (sa fiche n'est dans aucun arbre de groupe) : la session n'a pas de groupe.
@@ -97,9 +104,9 @@ export function rolesOf(all: Role[], focus: string | undefined): Role[] {
 }
 
 // Un rôle par son nom, dans tous les groupes ; à nom égal, celui du groupe, puis le transverse.
-export async function findRole($: any, name: string | undefined): Promise<Role | undefined> {
+export async function findRole($: any, name: string | undefined, isFresh = false): Promise<Role | undefined> {
   if (!name) return undefined
-  const all = await roles($)
+  const all = await roles($, isFresh)
   const focus = focusGroup(all)
   const same = all.filter(one => key(one.name) === key(name))
   return same.find(one => focus && one.group === focus) ?? same.find(one => !one.group) ?? same[0]

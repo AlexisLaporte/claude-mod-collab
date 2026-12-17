@@ -27,16 +27,25 @@ export function claimPath(term: Place) {
 }
 
 // Un « claude -p » (recall, scripts) ne s'inscrit pas : ce n'est pas une session qu'on rouvre.
+// Chaque écriture fait relire l'inscription par toutes les autres sessions : sans
+// changement, elle n'est réécrite que tous les REFRESH_MS, assez pour rester « ouverte ».
+const REFRESH_MS = 10000
+let lastWritten = { text: '', at: 0 }
+
 export async function writeEntry($: any, closedAt?: number) {
   if (!S.sid || S.isOneShot) return
-  const entry: Entry = {
+  const now = await $.clock.now()
+  const entry: Omit<Entry, 'at'> = {
     sid: S.sid, name: S.name, role: S.role, rolesDir: S.rolesDir || undefined, group: S.group, cwd: S.cwd,
-    profile: S.profile, transcript: S.transcript, term: S.term, at: await $.clock.now(), busy: S.busy, closedAt,
+    profile: S.profile, transcript: S.transcript, term: S.term, busy: S.busy, closedAt,
     ...waitingOf(),
     isBackground: S.isBackground || undefined,
     pid: S.pid,
   }
-  await writeAtomic($, entryPath(S.sid), JSON.stringify(entry))
+  const text = JSON.stringify(entry)
+  if (text === lastWritten.text && now - lastWritten.at < REFRESH_MS) return
+  await writeAtomic($, entryPath(S.sid), JSON.stringify({ ...entry, at: now }))
+  lastWritten = { text, at: now }
 }
 
 // Ce qu'on a lu de chaque fichier du registre, à sa date de modification : un
@@ -119,8 +128,14 @@ export function stateOf(entry: Entry, now: number) {
 }
 
 // Une autre session vivante qui tient ce rôle, dans le même dossier de fiches.
-export async function twinOf($: any, role: string): Promise<Entry | undefined> {
+// Le registre tel qu'il était il y a moins de TWIN_CACHE_MS : la ligne sous l'invite
+// cherche un doublon de rôle à chaque battement, sans relire tout le registre.
+const TWIN_CACHE_MS = 15000
+let cached = { at: 0, list: [] as Entry[] }
+
+export async function twinOf($: any, role: string, isFresh = false): Promise<Entry | undefined> {
   const now = await $.clock.now()
-  return (await entries($)).find(one => one.sid !== S.sid && isAlive(one, now) && one.role && key(one.role) === key(role) &&
+  if (isFresh || now - cached.at > TWIN_CACHE_MS) cached = { at: now, list: await entries($) }
+  return cached.list.find(one => one.sid !== S.sid && isAlive(one, now) && one.role && key(one.role) === key(role) &&
     (!one.rolesDir || !S.rolesDir || one.rolesDir === S.rolesDir))
 }

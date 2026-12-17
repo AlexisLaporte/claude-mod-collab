@@ -20,6 +20,8 @@ const WOKEN_IDLE_MS = 30 * 60 * 1000
 // La durée de chaque étape du battement ; un battement de plus de SLOW_MS est noté
 // dans le journal des erreurs, étape par étape.
 const SLOW_MS = 1000
+const DIRECTORY_MS = 30000
+let directoryAt = 0
 let stepAt = 0
 let steps: [string, number][] = []
 async function step($: any, name: string) {
@@ -71,7 +73,11 @@ async function tickSteps($: any) {
   await step($, 'syncGroup')
   await syncGroup($)
   await step($, 'refreshDirectory')
-  await refreshDirectory($)
+  // L'annuaire ne bouge qu'avec les fiches et les groupes : recalculé toutes les DIRECTORY_MS, et à chaque tour.
+  if (now - directoryAt > DIRECTORY_MS) {
+    directoryAt = now
+    await refreshDirectory($)
+  }
   await step($, 'writeEntry')
   await writeEntry($)
   await step($, 'showStatus')
