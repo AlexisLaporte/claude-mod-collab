@@ -143,10 +143,16 @@ async function rolePicker($: any, e: any, pane: string) {
   )
 }
 
-// Ouvre la fiche dans l'éditeur du bureau, détaché ; la session la relit dès qu'elle est enregistrée.
-async function editFiche($: any) {
-  const out = await $.process.run(['setsid', '-f', 'xdg-open', S.fiche!.path])
-  $.ui.toast(out.exitCode === 0 ? `Fiche ouverte dans l'éditeur : la session la relit dès qu'elle est enregistrée.` : `Ouverture refusée : ${out.stderr.trim()}`)
+// Ouvre un fichier d'instructions (fiche, CLAUDE.md) dans l'éditeur du bureau, détaché ;
+// la session le relit dès qu'il est enregistré.
+async function editFile($: any, path: string) {
+  const out = await $.process.run(['setsid', '-f', 'xdg-open', path])
+  $.ui.toast(out.exitCode === 0 ? `${path.replace(S.home, '~')} ouvert dans l'éditeur : la session le relit dès qu'il est enregistré.` : `Ouverture refusée : ${out.stderr.trim()}`)
+}
+
+// Les fichiers que le mod écrit lui-même (annuaire, tâches) : réécrits sans cesse, pas à modifier à la main.
+function isEditable(path: string) {
+  return !path.endsWith('/_DIRECTORY.md') && !path.startsWith(`${S.base}/`)
 }
 
 // La fiche du rôle en place, en pleine largeur, et ce qu'on peut en faire.
@@ -157,7 +163,7 @@ async function ficheView($: any, e: any) {
     <Box flexDirection="column">
       <Text dimColor>{titleOf(fiche)} · {fiche.group ? `groupe ${fiche.group}` : 'transverse'} · {fiche.path}</Text>
       <Box gap={2}>
-        <Button key="fiche:edit" plain autoFocus onPress={() => editFiche($)}>✎ modifier</Button>
+        <Button key="fiche:edit" plain autoFocus onPress={() => editFile($, S.fiche!.path)}>✎ modifier</Button>
         <Button key="fiche:other" plain onPress={() => update($, view, () => 'role')}><Text dimColor>▸ changer de rôle</Text></Button>
         <Button key="fiche:stack" plain onPress={() => update($, view, () => 'stack')}><Text dimColor>▸ consignes injectées : {stackSummary()}</Text></Button>
       </Box>
@@ -181,13 +187,14 @@ async function stackView($: any, e: any, current: string) {
   )
   const open = current.startsWith('file:') ? injected.find(one => one.path === current.slice(5)) : undefined
   if (open) {
-    const lines = open.content.split('\n')
     return (
       <Box flexDirection="column">
         <Text dimColor>{open.kind} · {open.path}{open.parent ? ` · importé par ${open.parent}` : ''} · {open.content.length} car.</Text>
-        <Text>{lines.slice(0, rows).join('\n')}</Text>
-        {lines.length > rows && <Text dimColor>… {lines.length - rows} lignes de plus</Text>}
-        {back('stack', 'la pile')}
+        <Box gap={2}>
+          {isEditable(open.path) && <Button key="stack:edit" plain autoFocus onPress={() => editFile($, open.path)}>✎ modifier</Button>}
+          {back('stack', 'la pile')}
+        </Box>
+        <Text>{open.content}</Text>
       </Box>
     )
   }
