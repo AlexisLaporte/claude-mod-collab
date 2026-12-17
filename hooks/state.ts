@@ -14,6 +14,9 @@ export type Entry = {
   waiting?: 'question' | 'reply'; waitingSince?: number
   // Lancée en arrière-plan (claude --bg) : pas d'onglet, « claude attach » pour la voir.
   isBackground?: boolean
+  // Le processus Claude Code qui la tient : une conversation peut garder son identifiant
+  // en changeant de processus, ou être tenue sous un autre que celui de son lancement.
+  pid?: number
 }
 // group : le groupe dont le fichier nomme le rôle ; '' pour un rôle transverse.
 export type Role = { name: string; group: string; path: string }
@@ -59,7 +62,7 @@ export const S: {
   name?: string; role?: string; group?: string; dirGroup?: string; rolesDir: string; fiche: Fiche | null
   term?: Place; termAt: number; busy: boolean; pendingName?: string; creating?: string; isOneShot?: boolean
   askingSince?: number; doneAt?: number; renameAt?: number; isMailTurn?: boolean; wokenAt?: number; lastTurnAt?: number; wakeScanAt?: number
-  isBackground?: boolean
+  isBackground?: boolean; pid?: number
   // forkLeft : la conversation n'a pas encore dit si elle est une branche ; l'identifiant quitté ('' si aucun).
   forkLeft?: string
   // L'identité relue au démarrage (ou après un rechargement du mod).

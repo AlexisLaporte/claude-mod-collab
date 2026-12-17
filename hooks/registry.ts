@@ -34,6 +34,7 @@ export async function writeEntry($: any, closedAt?: number) {
     profile: S.profile, transcript: S.transcript, term: S.term, at: await $.clock.now(), busy: S.busy, closedAt,
     ...waitingOf(),
     isBackground: S.isBackground || undefined,
+    pid: S.pid,
   }
   await writeAtomic($, entryPath(S.sid), JSON.stringify(entry))
 }

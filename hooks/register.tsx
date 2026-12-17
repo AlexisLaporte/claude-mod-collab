@@ -335,6 +335,14 @@ function checkParams(e: any, tool: string, own: string[]) {
 // Un battement à la fois. Suspendu plus de BEAT_STUCK_MS (un appel qui attendrait
 // la fin d'un tour), il est signalé une fois : la session paraîtrait fermée au registre.
 const BEAT_STUCK_MS = 60000
+// Le processus Claude Code de la session : le parent des commandes que le mod lance.
+async function claudePid($: any): Promise<number> {
+  const out = await $.process.run(['sh', '-c', 'echo $PPID; tr "\\0" " " < /proc/$PPID/cmdline'])
+  const [pid, command = ''] = out.stdout.split('\n')
+  if (out.exitCode !== 0 || !/claude/.test(command)) throw new Error(`processus de la session introuvable (${out.stderr.trim() || command})`)
+  return Number(pid)
+}
+
 let isBeating = false
 let beatSince = 0
 let isStuckTold = false
@@ -369,6 +377,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     S.home = (await $.env.get('HOME')) ?? ''
     S.base = `${S.home}/.local/state/claude-pool`
+    S.pid = await claudePid($)
     S.sid = await $.session.id()
     S.cwd = await $.session.root()
     S.profile = ((await $.env.get('CLAUDE_CONFIG_DIR')) ?? `${S.home}/.claude`).replace(/^.*\/\.claude-?/, '') || 'claude'

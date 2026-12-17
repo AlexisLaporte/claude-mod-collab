@@ -33,6 +33,11 @@ function whereIs(entry: Entry) {
 const RECENT_WRITE_MS = 120000
 
 async function isHeld($: any, entry: Entry): Promise<boolean> {
+  // Une inscription fermée par la session elle-même (session.end) : son processus est fini, son pid a pu resservir.
+  if (entry.pid && !entry.closedAt) {
+    const proc = await $.process.run(['sh', '-c', 'tr "\\0" " " < /proc/$1/cmdline', 'sh', String(entry.pid)])
+    if (proc.exitCode === 0 && /claude/.test(proc.stdout)) return true
+  }
   const out = await $.process.run(['pgrep', '-f', `claude.*${entry.sid}`])
   if (out.exitCode === 0) return true
   if (!entry.transcript || !(await $.fs.exists(entry.transcript))) return false
