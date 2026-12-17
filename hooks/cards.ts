@@ -129,9 +129,14 @@ export async function archivedNamed($: any, name: string | undefined): Promise<R
   return (await archivedRoles($)).find(one => key(one.name) === key(name))
 }
 
-// Une session dont le rôle (ou, sans rôle, le nom) est archivé.
+// Une session dont le rôle est archivé.
 export async function archivedOf($: any, entry: Entry): Promise<Role | undefined> {
-  return archivedNamed($, entry.role ?? entry.name)
+  return archivedNamed($, entry.role)
+}
+
+// Le nom complet d'un rôle : le titre « # … » de sa fiche, sinon son identifiant (le nom du fichier).
+export function titleOf(fiche: Fiche): string {
+  return /^#\s+(.+?)\s*$/.exec(fiche.text.split('\n')[0] ?? '')?.[1] ?? fiche.name
 }
 
 export function roleLabel(role: Role) {

@@ -54,8 +54,13 @@ export function inboxDir(sid: string) {
   return `${S.base}/inbox/${sid}`
 }
 
+// L'expéditrice, par ce qui permet de lui répondre : son rôle, sinon son identifiant ; son nom pour la reconnaître.
+function sender(): Pick<Letter, 'from' | 'fromSid' | 'fromName'> {
+  return { from: S.role ?? S.sid.slice(0, 8), fromSid: S.sid, fromName: S.name }
+}
+
 // La boîte d'un rôle qu'aucune session n'a encore tenu : la première qui le prend la relève.
-export function roleInboxDir(role: string) {
+function roleInboxDir(role: string) {
   return `${S.base}/inbox/role-${encodeURIComponent(key(role))}`
 }
 
@@ -63,16 +68,13 @@ async function findTarget($: any, to: string): Promise<Entry> {
   const asked = to.trim().replace(/^@/, '')
   const wanted = key(asked)
   const all = (await entries($)).filter(one => one.sid !== S.sid)
-  const byName = all.filter(one => one.name && key(one.name) === wanted)
+  // Un rôle (l'identifiant de sa fiche) ou l'identifiant d'une session, jamais son
+  // nom, libre et changeant. Pour un rôle : la session ouverte d'abord, puis la plus récente.
   const bySid = asked.length >= 8 ? all.filter(one => one.sid.startsWith(asked)) : []
-  const byRole = all.filter(one => one.role && key(one.role) === wanted)
-  // Un nom ou un rôle : une session ouverte d'abord (une session renommée garde
-  // son rôle, et une ancienne perdue peut garder le nom), puis le nom exact, puis la plus récente.
-  const found = bySid.length ? bySid : [...new Set([...byName, ...byRole])]
-  if (!found.length) throw new Error(`Aucune session nommée « ${asked} » (ni de ce rôle). /sessions pour les voir.`)
+  const found = bySid.length ? bySid : all.filter(one => one.role && key(one.role) === wanted)
+  if (!found.length) throw new Error(`Aucune session du rôle « ${asked} » (ni de cet identifiant). Les rôles : outil ${ROLE_TOOL}, paramètre « search » ; les sessions : /sessions.`)
   const now = await $.clock.now()
-  const rank = (one: Entry) => (isAlive(one, now) ? 2 : 0) + (byName.includes(one) ? 1 : 0)
-  return found.sort((a, b) => rank(b) - rank(a) || b.at - a.at)[0]!
+  return found.sort((a, b) => Number(isAlive(b, now)) - Number(isAlive(a, now)) || b.at - a.at)[0]!
 }
 
 export function wakeOf(asked: unknown): Wake | undefined {
@@ -111,7 +113,7 @@ export async function sendMail($: any, to: string, text: string, wake: Wake | un
   const isAliveNow = isAlive(target, now)
   const refusal = isWaking && !isAliveNow ? await wakeRefusal($) : undefined
   const isWake = isWaking && !isAliveNow && !refusal
-  const letter: Letter = { from: S.name ?? S.fiche?.name ?? S.sid.slice(0, 8), fromSid: S.sid, at: now, text, isWake, deferredWake: refusal ? wake : undefined }
+  const letter: Letter = { ...sender(), at: now, text, isWake, deferredWake: refusal ? wake : undefined }
   await writeAtomic($, `${dir}/${now}-${S.sid.slice(0, 8)}.json`, JSON.stringify(letter))
   if (isAliveNow) return `Remis à « ${who(target)} » (ouverte) : elle le lira à son prochain moment libre.`
   if (refusal) return `« ${who(target)} » est fermée et son réveil est remis à plus tard (${refusal}) : il partira seul dès que le poste repasse sous les seuils, une session à la fois. Le message l'attend d'ici là.`
@@ -126,7 +128,7 @@ async function mailToRole($: any, role: Role, text: string, wake: Wake | undefin
   const dir = roleInboxDir(role.name)
   const made = await $.process.run(['mkdir', '-p', dir])
   if (made.exitCode !== 0) throw new Error(`Boîte du rôle « ${role.name} » inaccessible : ${made.stderr.trim()}`)
-  const letter: Letter = { from: S.name ?? S.fiche?.name ?? S.sid.slice(0, 8), fromSid: S.sid, at: now, text }
+  const letter: Letter = { ...sender(), at: now, text }
   await writeAtomic($, `${dir}/${now}-${S.sid.slice(0, 8)}.json`, JSON.stringify(letter))
   return `Aucune session ne tient encore le rôle « ${role.name} » : le message attend dans sa boîte, et la première session qui prendra ce rôle le lira.` +
     (wake ? ' Pas de réveil possible : personne n\'est à rouvrir ; c\'est la personne qui ouvre une session pour ce rôle.' : '')
@@ -189,6 +191,11 @@ export async function wakeDeferred($: any, now: number) {
   }
 }
 
+// Le nom de la session expéditrice, quand il dit autre chose que son rôle.
+function nameOf(letter: Letter) {
+  return letter.fromName && key(letter.fromName) !== key(letter.from) ? ` (session « ${letter.fromName} »)` : ''
+}
+
 export async function deliverMail($: any) {
   if (S.busy || S.isOneShot || !S.base) return
   // Sa boîte, et celle de son rôle s'il a reçu du courrier avant d'avoir une session.
@@ -212,8 +219,8 @@ export async function deliverMail($: any) {
   // qu'il ne vaut pas son accord pour un geste irréversible ou externe.
   const when = (at: number) => (now - at < 60000 ? '' : ` (${since(at, now)})`)
   const text = letters.length === 1
-    ? `✉ De « ${letters[0]!.from} »${when(letters[0]!.at)}, une autre session (${MAIL_GUARD}) :\n${letters[0]!.text}`
+    ? `✉ De « ${letters[0]!.from} »${nameOf(letters[0]!)}${when(letters[0]!.at)}, une autre session (${MAIL_GUARD}) :\n${letters[0]!.text}`
     : `✉ ${letters.length} messages d'autres sessions (${MAIL_GUARD}) :\n\n` +
-      letters.map(one => `— de « ${one.from} »${when(one.at)} :\n${one.text}`).join('\n\n')
+      letters.map(one => `— de « ${one.from} »${nameOf(one)}${when(one.at)} :\n${one.text}`).join('\n\n')
   await $.prompt.submit({ text })
 }

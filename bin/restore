@@ -101,8 +101,8 @@ def card_folders(entry, groups):
 
 
 def is_archived(entry, groups):
-    """Le rôle (ou, sans rôle, le nom) a sa fiche dans un dossier « _archive »."""
-    name = entry.get("role") or entry.get("name")
+    """Le rôle a sa fiche dans un dossier « _archive »."""
+    name = entry.get("role")
     if not name:
         return False
     return any(any(folder.glob(f"_archive/{name}.md")) or any(folder.glob(f"*/_archive/{name}.md"))

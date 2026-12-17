@@ -39,7 +39,8 @@ export type TaskList = { next: number; tasks: Task[]; unseen?: number[] }
 // en arrière-plan (claude --bg), sans fenêtre, pour une tâche ponctuelle.
 export type Wake = 'tab' | 'background'
 // deferredWake : le réveil demandé, refusé à l'envoi, à rejouer (wakeDeferred).
-export type Letter = { from: string; fromSid?: string; at: number; text: string; isWake?: boolean; deferredWake?: Wake }
+// from : le rôle de l'expéditrice (ou son identifiant), par lequel lui répondre ; fromName : son nom de session.
+export type Letter = { from: string; fromSid?: string; fromName?: string; at: number; text: string; isWake?: boolean; deferredWake?: Wake }
 // La ligne sous l'invite (status.tsx).
 export type Status = { role?: string; group?: string; warn?: string }
 
@@ -61,8 +62,6 @@ export const S: {
   isBackground?: boolean
   // forkLeft : la conversation n'a pas encore dit si elle est une branche ; l'identifiant quitté ('' si aucun).
   forkLeft?: string
-  // personRename : le dernier nom donné par la personne avec /rename, en attente d'être lu.
-  personRename?: string
   // L'identité relue au démarrage (ou après un rechargement du mod).
   isStarted?: boolean
 } = { sid: '', home: '', base: '', cwd: '', profile: '', transcript: '', rolesDir: '', fiche: null, termAt: 0, busy: false }

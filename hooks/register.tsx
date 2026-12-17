@@ -303,14 +303,14 @@ export const register: Register = on => {
     await $.tool.register({
       name: 'send',
       isDeferred: false,
-      description: 'Écrit à une autre session Claude Code de ce poste, désignée par son nom ou son rôle (ceux de /sessions), même fermée : '
+      description: 'Écrit à une autre session Claude Code de ce poste, désignée par son rôle (l\'identifiant de sa fiche, celui de l\'annuaire), ou, pour une session sans rôle, par son identifiant (ses 8 premiers caractères, /sessions), même fermée : '
         + 'le message attend dans sa boîte et elle le lit comme un tour dès qu\'elle est ouverte et libre. wake rouvre une session fermée pour qu\'elle le lise tout de suite : "tab" dans un onglet de la fenêtre de son groupe' + (WAKE.isBackgroundOn ? ', "background" en arrière-plan sans fenêtre (une tâche ponctuelle : compte rendu, brouillon)' : '') + ' ; au-delà de ' + WAKE.maxOpen + ' sessions ouvertes ou sous ' + WAKE.minFreeGb + ' Go de mémoire libre, le réveil est remis à plus tard et part seul dès que le poste repasse sous ces seuils. Réveillée, elle se referme seule après 30 min sans activité si personne ne la reprend : ne réveille que pour un travail qui ne peut pas attendre. '
         + 'Écris le message nu, sans en-tête « X → Y » ni signature : le mod dit qui l\'envoie. La destinataire répond avec cet outil. '
         + 'À préférer à SendMessage dès que la destinataire peut être fermée.',
       inputSchema: {
         type: 'object',
         properties: {
-          to: { type: 'string', description: 'Nom ou rôle de la session destinataire (ex. « backend »)' },
+          to: { type: 'string', description: 'Rôle de la session destinataire (ex. « ol cto »), ou identifiant d\'une session sans rôle (ex. « 0c2908b1 ») ; jamais son nom, libre et changeant' },
           message: { type: 'string', description: 'Le message, lisible sans le contexte de cette session' },
           wake: WAKE.isBackgroundOn
             ? { type: 'string', enum: ['tab', 'background'], description: 'Rouvrir la destinataire si elle est fermée : "tab" dans un onglet, "background" en arrière-plan (absent : non, elle lira à sa réouverture)' }
@@ -323,7 +323,7 @@ export const register: Register = on => {
       name: 'role',
       isDeferred: false,
       description: 'Les rôles des sessions du poste : prendre le sien (name), chercher qui tient quoi (search), lire une fiche (read). '
-        + 'Le rôle de cette session (sa fiche .claude/roles/[<groupe>/]<rôle>.md, chargée comme consigne ; la session prend le nom du rôle). '
+        + 'Le rôle de cette session (sa fiche .claude/roles/[<groupe>/]<rôle>.md, chargée comme consigne, indépendante du nom de la session). '
         + 'Sans nom : le rôle en place et les fiches disponibles. Avec un nom : prend ce rôle ; changer de rôle demande l\'accord de la personne. '
         + 'Fiche absente : l\'outil dit où l\'écrire, à rédiger avec la personne avant de rappeler l\'outil.',
       inputSchema: {
@@ -589,14 +589,6 @@ export const register: Register = on => {
 
   // /role seul : le rôle en place s'il y en a un, sinon le choix en panneau.
   // /role <nom> : ce rôle, ou créer sa fiche.
-  // Un /rename tapé par la personne, et non celui que le mod lance lui-même : seul
-  // celui-là peut faire changer la session de rôle (keepNameOnRole).
-  on('command.run', { command: 'rename' }, async ($, e, next) => {
-    const asked = e.args.trim()
-    if (!S.pendingName || key(asked) !== key(S.pendingName)) S.personRename = asked
-    return next(e)
-  })
-
   on('command.run', { command: 'role' }, async ($, e) => {
     await refreshFiche($)
     const asked = e.args.trim()

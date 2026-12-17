@@ -1,4 +1,4 @@
-import { findRole, isTransverse, readFiche } from './cards'
+import { isTransverse, readFiche } from './cards'
 import { DIR_CONFIG } from './groups'
 import { claimPath, entryPath, isAlive, readEntry, writeEntry } from './registry'
 import { G, S } from './state'
@@ -8,8 +8,8 @@ import { CHUNK, argAfter, lastTitle, launchArgs, readJson, writeAtomic } from '.
 // ---------- Identité : nom, rôle et groupe de la session ----------
 
 // Au démarrage : ce que le registre sait de cet identifiant ; sinon le rôle de
-// l'ancien mod « roles » ; sinon celui de la session reprise (fork) ; sinon,
-// une fois, le nom de la session s'il a une fiche.
+// l'ancien mod « roles » ; sinon celui de la session reprise (fork). Le nom de
+// la session ne donne jamais le rôle : le lien est l'identifiant de session au registre.
 // La conversation dont celle-ci est une branche : Claude Code en crée une en
 // reprenant une conversation sous un autre compte (claude-helper profile switch), ou par /branch.
 // null : la conversation n'a pas encore écrit de message, on ne sait pas encore.
@@ -45,7 +45,6 @@ export async function retryForkRole($: any) {
   if (S.forkLeft === undefined) return
   if (S.role) { S.forkLeft = undefined; return }
   await inheritFromFork($, S.forkLeft || undefined)
-  if (S.forkLeft === undefined) S.role = S.role ?? (await findRole($, S.name))?.name
   if (!S.role) return
   S.fiche = await readFiche($, S.role)
   const fixed = fixedGroup()
@@ -70,7 +69,6 @@ export async function loadIdentity($: any, isAdopted = false, left?: string) {
     if (parent && (!S.name || S.name.endsWith('(Branch)'))) S.name = parent.name
   }
   if (!S.role) await inheritFromFork($, left)
-  if (S.forkLeft === undefined) S.role = S.role ?? (await findRole($, S.name))?.name
 }
 
 // Le groupe que la session ne tient pas de sa fenêtre : celui de son rôle (le
