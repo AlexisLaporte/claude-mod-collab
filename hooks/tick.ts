@@ -1,3 +1,4 @@
+import { measureMemory } from './memory'
 import { refreshDirectory } from './directory'
 import { adoptSession, retryForkRole, syncGroup } from './identity'
 import { deliverMail, inboxDir, wakeDeferred } from './mail'
@@ -22,6 +23,8 @@ const WOKEN_IDLE_MS = 30 * 60 * 1000
 const SLOW_MS = 1000
 const DIRECTORY_MS = 30000
 let directoryAt = 0
+const MEMORY_MS = 60000
+let memoryAt = 0
 let stepAt = 0
 let steps: [string, number][] = []
 async function step($: any, name: string) {
@@ -77,6 +80,11 @@ async function tickSteps($: any) {
   if (now - directoryAt > DIRECTORY_MS) {
     directoryAt = now
     await refreshDirectory($)
+  }
+  await step($, 'measureMemory')
+  if (now - memoryAt > MEMORY_MS) {
+    memoryAt = now
+    await measureMemory($)
   }
   await step($, 'writeEntry')
   await writeEntry($)

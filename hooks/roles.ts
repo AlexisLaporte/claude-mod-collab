@@ -145,7 +145,7 @@ export async function rolesText($: any) {
 // Le rôle en place, tel que /role le montre quand la session en a un.
 export function currentRoleText() {
   return `Rôle en place : ${roleLabel(S.fiche!)}\nFiche : ${S.fiche!.path}\n` +
-    `Changer : /role <nom>, ou /me ▸ Rôle.\n\n${S.fiche!.text}`
+    `Changer : /role <nom>, ou /role ▸ changer de rôle.\n\n${S.fiche!.text}`
 }
 
 // La session prend un rôle elle-même. Le premier se prend sans question ; en

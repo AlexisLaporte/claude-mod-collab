@@ -92,15 +92,6 @@ export async function syncGroup($: any) {
   if (!(await readJson($, claimPath(S.term)))) await writeAtomic($, claimPath(S.term), JSON.stringify({ group: S.group }))
 }
 
-export async function setName($: any, name: string) {
-  const clean = name.trim()
-  if (!clean || clean === S.name) return
-  S.pendingName = clean
-  S.renameAt = undefined
-  S.name = clean
-  await writeEntry($)
-}
-
 // /resume dans une session ouverte change son identifiant sans relancer
 // session.start : on reprend le nom, le rôle et le groupe de la conversation
 // reprise, au lieu de lui imposer ceux de la session qu'on quitte (qui

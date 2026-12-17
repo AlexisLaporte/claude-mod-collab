@@ -3,17 +3,15 @@ import type { Register } from 'claude-code'
 import { findRolesDir, focusGroup, isTransverse, roleLabel, roles, rolesOf, titleOf } from './cards'
 import { refreshDirectory, searchRoles } from './directory'
 import { findDirGroup } from './groups'
-import { groupOf, loadIdentity, setName, syncGroup } from './identity'
+import { groupOf, loadIdentity, syncGroup } from './identity'
 import { MAIL_HEAD, WAKE, sendMail, threshold, wakeOf } from './mail'
-import { closeGroup, goTo, isStopping, openGroup } from './open'
-import { entries, isAlive, stateOf, waitingList, who, writeEntry } from './registry'
+import { isStopping } from './open'
+import { writeEntry } from './registry'
 import { archiveRole, chooseRole, currentRoleText, ficheText, readRole, refreshFiche, rolesText, takeRole } from './roles'
 import { G, ROLE_TOOL, S, T, ASK_TOOL, TASK_TOOL, WRITE_TOOL } from './state'
-import type { Entry } from './state'
 import { statusRow, showStatus } from './status'
 import { MINE_SHOWN, answerTask, bandAct, personSays, refreshTasks, signalWaiting, taskOwner, taskTool, tasksPath, todoTool, turnEnds } from './tasks'
 import { where } from './terminal'
-import { cardText, grouped, listText } from './texts'
 import { tick } from './tick'
 import { checkMemory, memoryDir, memoryReport, type MemoryReport } from './memory'
 import { clip, cut, hhmm, key, launchArgs, plain } from './util'
@@ -38,20 +36,20 @@ const BAND_MAX = 1200
 // ou le fermer. Sans lui, le mod
 // marche sans fenêtres : pas de groupe automatique, la commande de reprise à la place.
 // Registre commun : ~/.local/state/claude-pool/sessions/<id>.json.
-// /me : la session (nom, rôle, groupe, consignes reçues, mémoire ; /session est une commande de Claude Code).
-// /role : les fiches. /sessions : chercher, aller à une session ouverte, rouvrir une session ou un groupe, fermer le groupe.
+// /role : la session et son rôle en un panneau (fiche, groupe, consignes reçues, mémoire), ou le choix d'un rôle.
 // Ce fichier branche les hooks et dessine les panneaux (seul à lire et écrire les
 // atomes) ; le reste vit dans un module par responsabilité : state, util, terminal,
 // groups, cards, directory, roles, tasks, registry, mail, identity, status, tick, open, texts.
 
 const BEAT_MS = 5000
-const CARD = 'session'
-const LIST = 'sessions'
 const ROLE_PANE = 'role'
 const filter = atom({ plugin: 'session', key: 'filter' } as const, '', { shape: 'filter-1' })
 const view = atom({ plugin: 'session', key: 'view' } as const, 'card', { shape: 'view-1' })
-const search = atom({ plugin: 'session', key: 'search' } as const, '', { shape: 'search-1' })
 // Le choix du rôle montre tous les groupes, et non le seul groupe de la session.
+// L'heure du premier message de la personne dans le tour en cours (0 : le tour n'est pas le sien).
+// Dans l'état de session et non dans le module : une nouvelle version du mod, chargée en plein
+// tour, ne doit pas lui faire oublier que le tour est celui de la personne.
+const personTurn = atom({ plugin: 'session', key: 'personTurn' } as const, 0, { shape: 'person-turn-1' })
 const everyRole = atom({ plugin: 'session', key: 'everyRole' } as const, false, { shape: 'every-role-1' })
 // Les fichiers d'instructions envoyés au dernier tour, dans l'ordre (prompt.context) : la pile que /role montre.
 let injected: { path: string; kind: string; content: string; parent?: string }[] = []
@@ -72,33 +70,7 @@ async function pickRole($: any, pane: string, name: string) {
   if (text) $.ui.toast(text.split('\n')[0])
 }
 
-async function rename($: any, name: string) {
-  await setName($, name)
-  $.ui.toast(`Nom : ${name.trim()}`)
-}
-
-async function pickSession($: any, entry: Entry) {
-  await $.ui.close({ id: LIST })
-  await update($, search, () => '')
-  $.ui.toast(await goTo($, entry))
-}
-
-async function pickGroupRow($: any, group: string) {
-  await $.ui.close({ id: LIST })
-  await update($, search, () => '')
-  $.ui.toast(await openGroup($, group))
-}
-
-// Fermer les onglets du groupe : refusé si un membre travaille ; un second appui ferme quand même.
-let isCloseArmed = false
-async function closeMyGroup($: any) {
-  const text = await closeGroup($, isCloseArmed)
-  isCloseArmed = text.startsWith('Refusé')
-  $.ui.toast(text)
-  $.ui.invalidate('ui.render')
-}
-
-// Le choix d'un rôle, dans le panneau /role ou dans /me : les fiches du groupe
+// Le choix d'un rôle, dans le panneau /role : les fiches du groupe
 // de la session et les transverses ; « tous les groupes » montre le reste.
 async function rolePicker($: any, e: any, pane: string) {
   const { Box, Text, Input, Button } = $.ui.resolve(e)
@@ -132,8 +104,28 @@ async function rolePicker($: any, e: any, pane: string) {
         </Button>
       )}
       {isNew && <Text color="warning">Entrée : créer la fiche « {typed.trim()} »{focus ?? S.dirGroup ? ` dans le groupe « ${focus ?? S.dirGroup} »` : ''}</Text>}
+      {pane === ROLE_PANE && sessionLine($, e)}
+      {pane === ROLE_PANE && <Box gap={2}>{sessionButtons($, e)}</Box>}
     </Box>
   )
+}
+
+// La session elle-même : son nom (/rename), son groupe et d'où il vient, son identifiant.
+function sessionLine($: any, e: any) {
+  const { Text } = $.ui.resolve(e)
+  const group = S.group ? `groupe ${S.group} (${S.fiche?.group ? 'du rôle' : 'du dossier'})` : isTransverse() ? 'aucun groupe (rôle transverse)' : 'aucun groupe'
+  return <Text key="session-line" dimColor>Session « {S.name ?? 'sans nom'} » (/rename) · {group} · id {S.sid.slice(0, 8)} · profil {S.profile}</Text>
+}
+
+// Ce que la session reçoit : la pile des fichiers d'instructions, et sa mémoire.
+function sessionButtons($: any, e: any) {
+  const { Text, Button } = $.ui.resolve(e)
+  return [
+    <Button key="to-stack" plain onPress={() => update($, view, () => 'stack')}><Text dimColor>▸ consignes reçues : {stackSummary()}</Text></Button>,
+    <Button key="to-memory" plain onPress={() => openMemory($)}>
+      <Text dimColor>▸ mémoire</Text>{S.memoryWarn ? <Text color="warning"> ⚠ lourde</Text> : ''}
+    </Button>,
+  ]
 }
 
 // Ouvre un fichier d'instructions (fiche, CLAUDE.md) dans l'éditeur du bureau, détaché ;
@@ -166,6 +158,8 @@ async function ficheView($: any, e: any) {
         <Button key="fiche:edit" plain autoFocus onPress={() => editFile($, S.fiche!.path)}>✎ modifier</Button>
         <Button key="fiche:other" plain onPress={() => update($, view, () => 'role')}><Text dimColor>▸ changer de rôle</Text></Button>
       </Box>
+      {sessionLine($, e)}
+      <Box gap={2}>{sessionButtons($, e)}</Box>
       <Text>{fiche.text}</Text>
     </Box>
   )
@@ -174,7 +168,7 @@ async function ficheView($: any, e: any) {
 function stackSummary() {
   if (!injected.length) return 'connues au prochain tour'
   const chars = injected.reduce((sum, one) => sum + one.content.length, 0)
-  return `${injected.length} fichiers, ${Math.round(chars / 1000)} k caractères`
+  return `${injected.length} fichier${injected.length > 1 ? 's' : ''}, ${Math.round(chars / 1000)} k car.`
 }
 
 // La pile des fichiers d'instructions envoyés au dernier tour ; un fichier choisi se lit en entier.
@@ -205,7 +199,7 @@ async function stackView($: any, e: any, current: string) {
           {one.path.replace(S.home, '~')}<Text dimColor> · {one.kind}{one.parent ? ' · importé' : ''} · {Math.round(one.content.length / 100) / 10} k</Text>
         </Button>
       ))}
-      {back('card', 'la session')}
+      {back('card', S.fiche ? 'la fiche' : 'le choix du rôle')}
     </Box>
   )
 }
@@ -234,7 +228,7 @@ async function memoryView($: any, e: any) {
   const back = (
     <Box gap={2}>
       <Button key="memory:refresh" plain onPress={() => openMemory($)}><Text dimColor>↻ relire</Text></Button>
-      <Button key="memory:back" plain onPress={() => update($, view, () => 'card')}><Text dimColor>◂ la session</Text></Button>
+      <Button key="memory:back" plain onPress={() => update($, view, () => 'card')}><Text dimColor>◂ {S.fiche ? 'la fiche' : 'le choix du rôle'}</Text></Button>
     </Box>
   )
   if (!memory || 'error' in memory) return <Box flexDirection="column"><Text>{memory?.error ?? 'Pas encore lue.'}</Text>{back}</Box>
@@ -262,92 +256,6 @@ async function memoryView($: any, e: any) {
       ))}
       <Text dimColor>Nettoyer avec l'agent : /session:memory</Text>
       {back}
-    </Box>
-  )
-}
-
-async function cardPane($: any, e: any) {
-  const { Box, Text, Input, Button } = $.ui.resolve(e)
-  return (
-    <Box flexDirection="column">
-      <Input key="name" label="Nom" value={S.name ?? ''} placeholder="nom de la session" autoFocus submitLabel="renommer"
-        onSubmit={(value: string) => void rename($, value)} />
-      <Button key="to-role" plain onPress={() => update($, view, () => 'role')}>
-        Rôle : {S.fiche ? titleOf(S.fiche) : S.role ?? '(aucun)'}<Text dimColor>  ▸ changer (la fiche : /role)</Text>
-      </Button>
-      <Text>Groupe : {S.group ?? '(aucun)'}<Text dimColor>{S.group ? (S.fiche?.group ? '  (celui du rôle)' : '  (celui du dossier)') : isTransverse() ? '  (rôle transverse)' : ''}</Text></Text>
-      <Button key="to-stack" plain onPress={() => update($, view, () => 'stack')}>
-        Consignes reçues : {stackSummary()}<Text dimColor>  ▸ voir</Text>
-      </Button>
-      <Button key="to-memory" plain onPress={() => openMemory($)}>
-        Mémoire{S.memoryWarn ? <Text color="warning"> : {S.memoryWarn}</Text> : ''}<Text dimColor>  ▸ voir</Text>
-      </Button>
-      <Text dimColor>Profil {S.profile} · {S.cwd}{S.term ? ` · onglet ${S.term.order + 1}` : ''} · id {S.sid.slice(0, 8)}</Text>
-      <Text dimColor>/sessions : toutes les sessions · Échap : fermer</Text>
-    </Box>
-  )
-}
-
-async function listPane($: any, e: any) {
-  const { Box, Text, Input, Button } = $.ui.resolve(e)
-  const typed = await read($, search)
-  const now = await $.clock.now()
-  const groups = await grouped($, typed)
-  // La liste tient dans le panneau, une ligne par entrée : les flèches passent
-  // alors d'une ligne à l'autre au lieu de faire défiler le corps.
-  const room = Math.max(3, (e.props?.scroll?.bodyRows ?? (e.viewport?.rows ?? 30) - 4) - 3)
-  const width = Math.max(20, (e.props?.bodyColumns ?? 80) - 2)
-  const cut = (head: string, tail: string) => tail.slice(0, Math.max(0, width - head.length))
-  const rows: any[] = []
-  let hidden = 0
-  const waiting = (await waitingList($)).filter(one => one.sid !== S.sid &&
-    (!typed.trim() || [one.name, one.role, one.group, one.cwd].some(field => field && key(field).includes(key(typed.trim())))))
-  const first: Entry | undefined = waiting[0] ?? groups.flatMap(([, list]) => list).find(one => one.sid !== S.sid)
-  if (waiting.length) {
-    rows.push(<Text key="w:-" bold color="warning">T'attendent ({waiting.length})</Text>)
-    for (const one of waiting) {
-      if (rows.length >= room) { hidden++; continue }
-      const head = `  ${who(one)}`
-      rows.push(
-        <Button key={`w:${one.sid}`} plain onPress={() => pickSession($, one)}>
-          {head}<Text dimColor>{cut(head, `  ${stateOf(one, now)}${one.group ? ` · ${one.group}` : ''}`)}</Text>
-        </Button>,
-      )
-    }
-  }
-  for (const [group, list] of groups) {
-    const alive = list.filter(one => isAlive(one, now)).length
-    if (rows.length < room) {
-      rows.push(group
-        ? <Button key={`g:${group}`} plain onPress={() => pickGroupRow($, group)}>
-            <Text bold>{group}</Text><Text dimColor>{cut(group, ` · ${alive} ouverte(s), ${list.length - alive} fermée(s)`)}</Text>
-          </Button>
-        : <Text key="g:-" bold dimColor>sans groupe</Text>)
-    }
-    for (const one of list) {
-      if (rows.length >= room) { hidden++; continue }
-      const head = `  ${who(one)}`
-      const tail = `${one.role && one.role !== one.name ? ` (rôle ${one.role})` : ''}  ${stateOf(one, now)}${one.sid === S.sid ? ' · ici' : ''} · ${one.cwd.replace(/^\/data\/(missions\/)?/, '')}`
-      rows.push(
-        <Button key={`s:${one.sid}`} plain onPress={() => pickSession($, one)}>
-          {head}<Text dimColor>{cut(head, tail)}</Text>
-        </Button>,
-      )
-    }
-  }
-  return (
-    <Box flexDirection="column">
-      <Input key="search" label="Chercher" placeholder="nom, rôle, groupe ou dossier" autoFocus value={typed}
-        onInput={(value: string) => void update($, search, () => value)}
-        onSubmit={() => void (first && pickSession($, first))} />
-      {rows}
-      {hidden > 0 && <Text dimColor>… {hidden} autres : tape pour filtrer</Text>}
-      {S.group && (
-        <Button key="close-group" plain onPress={() => closeMyGroup($)}>
-          <Text dimColor>✕ {isCloseArmed ? `fermer quand même les onglets de « ${S.group} »` : `fermer les onglets de « ${S.group} » (cette session en dernier)`}</Text>
-        </Button>
-      )}
-      <Text dimColor>{cut('', '↑↓ choisir · Entrée : aller (rouvrir si fermée), sur un groupe : rouvrir ses sessions fermées · Échap : fermer')}</Text>
     </Box>
   )
 }
@@ -428,9 +336,7 @@ export const register: Register = on => {
     await loadIdentity($)
     S.isStarted = true
     S.group = groupOf()
-    await $.command.register({ name: 'me', description: 'Cette session : nom, rôle, groupe, consignes reçues, mémoire' })
-    await $.command.register({ name: 'sessions', description: 'Toutes les sessions : chercher, aller à, rouvrir ; ouvrir ou fermer un groupe', argumentHint: '[recherche]' })
-    await $.command.register({ name: 'role', description: 'Les fiches de rôle : /role <nom> pour en prendre une, /role pour lire et modifier la sienne', argumentHint: '<nom>' })
+    await $.command.register({ name: 'role', description: 'Cette session et son rôle : la fiche, le groupe, les consignes reçues, la mémoire ; /role <nom> pour prendre un rôle', argumentHint: '<nom>' })
     // Les noms des outils (WRITE_TOOL, ROLE_TOOL, TASK_TOOL, ASK_TOOL de state.ts) sont écrits ici en
     // toutes lettres : le contrôle du mod veut lire dans ce fichier ce que $.tool.register déclare.
     await $.tool.register({
@@ -534,7 +440,10 @@ export const register: Register = on => {
     // Une fois tapé par la personne, le tour reste le sien jusqu'à sa fin, même si une
     // notification (tâche de fond, sous-agent) s'insère ensuite : ses demandes s'y ferment.
     const isPerson = (kind === 'composer' || kind === 'bridge') && !S.isMailTurn && !(e as any).isMeta && !(e as any).command
-    T.isPersonTurn = T.isPersonTurn || isPerson
+    if (isPerson && !(await read($, personTurn))) {
+      const now = await $.clock.now()
+      await update($, personTurn, () => now)
+    }
     if (isPerson && !S.isOneShot) await personSays($, String((e as any).text ?? '')).catch(err => $.ui.toast(`session, tâches : ${err?.message ?? err}`))
     await refreshFiche($).catch(() => undefined)
     return next(e)
@@ -642,11 +551,15 @@ export const register: Register = on => {
       S.doneAt = e.reason === 'aborted' || S.isMailTurn ? undefined : await $.clock.now()
       S.lastTurnAt = await $.clock.now()
       await writeEntry($).catch(() => undefined)
+      const since = await read($, personTurn)
+      T.isPersonTurn = since > 0
+      if (since) T.personTurnAt = since
       if (!S.isOneShot && e.reason !== 'aborted') {
         await turnEnds($, String(out.text ?? '')).catch(err => $.ui.toast(`session, tâches : ${err?.message ?? err}`))
         await signalWaiting($).catch(err => $.ui.toast(`session, SESSION_WAITING_CMD : ${err?.message ?? err}`))
       }
       T.isPersonTurn = false
+      await update($, personTurn, () => 0)
     }
     return out
   })
@@ -717,27 +630,11 @@ export const register: Register = on => {
               onSubmit={(value: string) => { if (value.trim()) void bandAct($, task.id, value.trim()).catch(err => $.ui.toast(err.message)) }} />
           </Box>
         )}
-        {isRoleless && <Text color="warning">Pas de rôle : /role pour en choisir un, /me pour tout voir</Text>}
+        {isRoleless && <Text color="warning">Pas de rôle : /role pour en choisir un</Text>}
       </Box>
     )
   })
 
-
-  on('command.run', { command: 'me' }, async $ => {
-    await refreshFiche($)
-    await update($, view, () => 'card')
-    const opened = await $.ui.open({ id: CARD, title: 'Cette session', focus: true, closeOnEscape: true })
-    if (opened.isPlaced) return { text: 'Fiche de la session ouverte (Échap pour fermer).', isTextDisplayOnly: true }
-    return { text: await cardText($) }
-  })
-
-
-  on('command.run', { command: 'sessions' }, async ($, e) => {
-    await update($, search, () => e.args.trim())
-    const opened = await $.ui.open({ id: LIST, title: 'Sessions', focus: true, closeOnEscape: true })
-    if (opened.isPlaced) return { text: 'Liste des sessions ouverte (Échap pour fermer).', isTextDisplayOnly: true }
-    return { text: await listText($, e.args) }
-  })
 
   // /role seul : la fiche du rôle en place, à modifier, ou le choix d'un rôle s'il n'y en a pas.
   // /role <nom> : ce rôle, ou créer sa fiche.
@@ -771,18 +668,11 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: ROLE_PANE }, async ($, e) => {
     const current = await read($, view)
+    if (current === 'stack' || current.startsWith('file:')) return stackView($, e, current)
+    if (current === 'memory') return memoryView($, e)
     return S.fiche && current !== 'role' ? ficheView($, e) : rolePicker($, e, ROLE_PANE)
   })
 
-  on('ui.render', { component: 'Pane', requestId: CARD }, async ($, e) => {
-    const current = await read($, view)
-    if (current === 'role') return rolePicker($, e, CARD)
-    if (current === 'stack' || current.startsWith('file:')) return stackView($, e, current)
-    if (current === 'memory') return memoryView($, e)
-    return cardPane($, e)
-  })
-
-  on('ui.render', { component: 'Pane', requestId: LIST }, async ($, e) => listPane($, e))
 
 
   // Maj + chiffre depuis l'invite, même quand elle n'est pas vide : le bouton de ce chiffre dans le bandeau.

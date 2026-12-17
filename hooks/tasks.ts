@@ -223,7 +223,6 @@ export async function todoTool($: any, e: any): Promise<string> {
 // Un message de la personne entre dans la liste comme demande s'il demande quelque chose.
 export async function personSays($: any, text: string) {
   T.turnRequest = undefined
-  T.personTurnAt = await $.clock.now()
   const seen = await readTasks($)
   if (seen.unseen) {
     seen.unseen = undefined

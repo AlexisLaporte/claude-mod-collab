@@ -4,7 +4,7 @@ import { S } from './state'
 // La mémoire automatique de Claude Code (projects/<dossier>/memory/) : son index,
 // MEMORY.md, est relu à chaque session ; un fichier de mémoire se lit en entier
 // à chaque ouverture. Trop lourds, ils coûtent à chaque tour : la ligne sous
-// l'invite le signale, /me ▸ mémoire montre le détail.
+// l'invite le signale, /role ▸ mémoire montre le détail.
 
 // L'index : une ligne courte par mémoire ; au-delà, il est devenu un contenu.
 const INDEX_MAX_CHARS = 8000
@@ -31,20 +31,28 @@ async function filesOf($: any, dir: string): Promise<MemoryFile[]> {
   return out.sort((a, b) => b.size - a.size)
 }
 
-// Ce qui est trop lourd dans la mémoire de la session ; la ligne sous l'invite le montre.
-export async function checkMemory($: any, files: { path: string; kind: string; content: string }[]) {
+// Le dossier de mémoire de la session, connu au premier tour (prompt.context) ; ensuite remesuré
+// sur le disque, au tour et à la minute : un nettoyage fait ailleurs éteint l'alerte.
+export async function checkMemory($: any, files: { path: string; kind: string }[]) {
+  S.memoryDir = memoryDir(files) ?? S.memoryDir
+  await measureMemory($)
+}
+
+// Ce qui est trop lourd dans la mémoire de la session, d'après les fichiers sur le disque ;
+// la ligne sous l'invite le montre. Claude Code n'a relu l'index qu'au démarrage de la session.
+export async function measureMemory($: any) {
   const problems: string[] = []
-  const dir = memoryDir(files)
-  if (dir) {
-    const index = files.find(one => one.path === `${dir}/MEMORY.md`)!
-    const lines = index.content.split('\n').length
-    if (index.content.length > INDEX_MAX_CHARS || lines > INDEX_MAX_LINES) {
-      problems.push(`index ${Math.round(index.content.length / 1000)} k car., ${lines} lignes`)
+  const dir = S.memoryDir
+  if (dir && (await $.fs.exists(`${dir}/MEMORY.md`))) {
+    const index: string = await $.fs.read(`${dir}/MEMORY.md`)
+    const lines = index.split('\n').length
+    if (index.length > INDEX_MAX_CHARS || lines > INDEX_MAX_LINES) {
+      problems.push(`index ${Math.round(index.length / 1000)} k car., ${lines} lignes`)
     }
     const heavy = (await filesOf($, dir)).filter(one => one.name !== 'MEMORY.md' && one.size > FILE_MAX_BYTES).length
     if (heavy) problems.push(`${heavy} fichier(s) de plus de 10 Ko`)
   }
-  const next = problems.length ? `mémoire lourde : ${problems.join(', ')} (/me ▸ mémoire)` : undefined
+  const next = problems.length ? `mémoire lourde : ${problems.join(', ')} (/role ▸ mémoire)` : undefined
   if (next === S.memoryWarn) return
   S.memoryWarn = next
   $.ui.invalidate('ui.render')

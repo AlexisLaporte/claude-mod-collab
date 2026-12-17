@@ -1,10 +1,9 @@
 import { archivedOf } from './cards'
 import { findDirGroup, groupOfRole } from './groups'
-import { entries, entryPath, isAlive, who, writeEntry } from './registry'
+import { entries, isAlive, who } from './registry'
 import { S } from './state'
 import type { Entry } from './state'
 import { terminal } from './terminal'
-import { writeAtomic } from './util'
 
 // ---------- Ouvrir, aller, fermer ----------
 
@@ -18,11 +17,6 @@ function quoted(text: string) {
 
 function resumeCommand(entry: Entry) {
   return `claude --resume ${entry.sid}`
-}
-
-// Une session ouverte : le mod ne passe pas son onglet au premier plan, il dit où la trouver.
-function whereIs(entry: Entry) {
-  return entry.isBackground ? `« ${who(entry)} » tourne en arrière-plan : ${attachCommand(entry)}` : `« ${who(entry)} » est ouverte, dans son onglet.`
 }
 
 // Rouvre des sessions fermées : en onglets dans la fenêtre où tournait la
@@ -80,45 +74,6 @@ async function reopenTabs($: any, list: Entry[]): Promise<string> {
     return `Échec de l'ouverture (${err?.message ?? err}). À la main : ${list.map(one => `cd ${one.cwd} && ${resumeCommand(one)}`).join(' ; ')}`
   }
   return host ? `Rouvert dans la fenêtre de « ${who(host)} » : ${list.map(who).join(', ')}.` : `Rouvert dans une nouvelle fenêtre : ${list.map(who).join(', ')}.`
-}
-
-async function members($: any, group: string): Promise<Entry[]> {
-  return (await entries($))
-    .filter(one => one.group === group)
-    .sort((a, b) => (a.term?.order ?? 99) - (b.term?.order ?? 99))
-}
-
-export async function openGroup($: any, group: string) {
-  const now = await $.clock.now()
-  const all = await members($, group)
-  if (!all.length) return `Pas de groupe « ${group} ».`
-  const closed = all.filter(one => !isAlive(one, now))
-  if (closed.length) return reopen($, closed)
-  return `Groupe « ${group} » : toutes ses sessions sont ouvertes.`
-}
-
-// Ouverte : où la trouver. Fermée ou perdue : rouverte.
-export async function goTo($: any, entry: Entry) {
-  const now = await $.clock.now()
-  return isAlive(entry, now) ? whereIs(entry) : reopen($, [entry])
-}
-
-// Ferme les onglets du groupe (cette session en dernier) ; refuse si un autre membre travaille.
-export async function closeGroup($: any, isForced: boolean) {
-  if (!S.group) return 'Cette session n\'a pas de groupe (ni par son rôle, ni par son dossier).'
-  const now = await $.clock.now()
-  const alive = (await members($, S.group)).filter(one => isAlive(one, now) && one.sid !== S.sid)
-  const busy = alive.filter(one => one.busy)
-  if (busy.length && !isForced) {
-    return `Refusé : au travail dans « ${S.group} » : ${busy.map(who).join(', ')}. Appuie de nouveau pour fermer quand même.`
-  }
-  for (const one of alive) {
-    await writeAtomic($, entryPath(one.sid), JSON.stringify({ ...one, closedAt: now }))
-    if (one.term) await terminal($, 'close', one.term.place).catch(() => undefined)
-  }
-  await writeEntry($, now)
-  if (S.term) void terminal($, 'close', S.term.place).catch(() => undefined)
-  return `Groupe « ${S.group} » fermé.`
 }
 
 export async function isStopping($: any): Promise<boolean> {

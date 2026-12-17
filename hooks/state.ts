@@ -67,6 +67,8 @@ export const S: {
   tickStep?: string
   // La mémoire trop lourde, telle que la ligne sous l'invite la signale (memory.ts).
   memoryWarn?: string
+  // Le dossier de la mémoire automatique de la session (memory.ts).
+  memoryDir?: string
   // forkLeft : la conversation n'a pas encore dit si elle est une branche ; l'identifiant quitté ('' si aucun).
   forkLeft?: string
   // L'identité relue au démarrage (ou après un rechargement du mod).
