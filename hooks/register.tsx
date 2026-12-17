@@ -1,13 +1,13 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
-import { findRolesDir, focusGroup, roleLabel, roles, rolesOf } from './cards'
+import { findRolesDir, focusGroup, roleLabel, roles, rolesOf, titleOf } from './cards'
 import { refreshDirectory, searchRoles } from './directory'
 import { findDirGroup } from './groups'
 import { loadIdentity, setGroup, setName, syncGroup } from './identity'
 import { MAIL_HEAD, WAKE, sendMail, threshold, wakeOf } from './mail'
 import { closeGroup, goTo, isStopping, openGroup } from './open'
 import { entries, isAlive, stateOf, waitingList, who, writeEntry } from './registry'
-import { archiveRole, chooseRole, currentRoleText, ficheText, readRole, refreshFiche, rolesText, takeRole } from './roles'
+import { archiveRole, chooseRole, currentRoleText, ficheText, readRole, refreshFiche, rolesText, saveFiche, takeRole } from './roles'
 import { G, ROLE_TOOL, S, T, TASK_TOOL, TODO_TOOL, WRITE_TOOL } from './state'
 import type { Entry } from './state'
 import { statusRow } from './status'
@@ -52,6 +52,11 @@ const view = atom({ plugin: 'session', key: 'view' } as const, 'card', { shape: 
 const search = atom({ plugin: 'session', key: 'search' } as const, '', { shape: 'search-1' })
 // Le choix du rôle montre tous les groupes, et non le seul groupe de la session.
 const everyRole = atom({ plugin: 'session', key: 'everyRole' } as const, false, { shape: 'every-role-1' })
+// Les fichiers d'instructions envoyés au dernier tour, dans l'ordre (prompt.context) : la pile que /role montre.
+let injected: { path: string; kind: string; content: string; parent?: string }[] = []
+
+// La fiche telle que la personne la modifie dans /role ; '' : pas encore touchée.
+const ficheDraft = atom({ plugin: 'session', key: 'ficheDraft' } as const, '', { shape: 'fiche-draft-1' })
 
 // ---------- Panneaux ----------
 
@@ -60,6 +65,7 @@ async function closePane($: any, id: string) {
   await update($, filter, () => '')
   await update($, view, () => 'card')
   await update($, everyRole, () => false)
+  await update($, ficheDraft, () => '')
 }
 
 async function pickRole($: any, pane: string, name: string) {
@@ -131,6 +137,79 @@ async function rolePicker($: any, e: any, pane: string) {
         </Button>
       )}
       {isNew && <Text color="warning">Entrée : créer la fiche « {typed.trim()} »{focus ?? S.dirGroup ? ` dans le groupe « ${focus ?? S.dirGroup} »` : ''}</Text>}
+      {pane === ROLE_PANE && (
+        <Button key="role:stack" plain onPress={() => update($, view, () => 'stack')}>
+          <Text dimColor>▸ consignes injectées : {stackSummary()}</Text>
+        </Button>
+      )}
+    </Box>
+  )
+}
+
+async function saveDraft($: any, text: string) {
+  const done = await saveFiche($, text).catch((err: any) => `Fiche non enregistrée : ${err?.message ?? err}`)
+  await closePane($, ROLE_PANE)
+  $.ui.toast(done)
+}
+
+// La fiche du rôle en place, modifiable : Entrée l'enregistre, Échap ferme sans rien changer.
+async function ficheEditor($: any, e: any) {
+  const { Box, Text, Input, Button } = $.ui.resolve(e)
+  const fiche = S.fiche!
+  const draft = await read($, ficheDraft)
+  const text = draft || fiche.text
+  const rows = Math.max(3, Math.min(text.split('\n').length + 1, (e.viewport?.rows ?? 24) - 9))
+  return (
+    <Box flexDirection="column">
+      <Text dimColor>{titleOf(fiche)} · {fiche.group ? `groupe ${fiche.group}` : 'transverse'} · {fiche.path}</Text>
+      <Button key="fiche:other" plain onPress={() => update($, view, () => 'role')}>
+        <Text dimColor>▸ changer de rôle</Text>
+      </Button>
+      <Button key="fiche:stack" plain onPress={() => update($, view, () => 'stack')}>
+        <Text dimColor>▸ consignes injectées : {stackSummary()}</Text>
+      </Button>
+      <Input key="fiche" rows={rows} value={text} autoFocus submitLabel="enregistrer"
+        onInput={(value: string) => void update($, ficheDraft, () => value)}
+        onSubmit={(value: string) => void saveDraft($, value)} />
+      <Text dimColor>Entrée : enregistrer · Échap : fermer sans enregistrer</Text>
+    </Box>
+  )
+}
+
+function stackSummary() {
+  if (!injected.length) return 'connues au prochain tour'
+  const chars = injected.reduce((sum, one) => sum + one.content.length, 0)
+  return `${injected.length} fichiers, ${Math.round(chars / 1000)} k caractères`
+}
+
+// La pile des fichiers d'instructions envoyés au dernier tour ; un fichier choisi se lit en entier.
+async function stackView($: any, e: any, current: string) {
+  const { Box, Text, Button } = $.ui.resolve(e)
+  const rows = Math.max(5, (e.viewport?.rows ?? 24) - 6)
+  const back = (to: string, label: string) => (
+    <Button key={`stack:back:${to}`} plain onPress={() => update($, view, () => to)}><Text dimColor>◂ {label}</Text></Button>
+  )
+  const open = current.startsWith('file:') ? injected.find(one => one.path === current.slice(5)) : undefined
+  if (open) {
+    const lines = open.content.split('\n')
+    return (
+      <Box flexDirection="column">
+        <Text dimColor>{open.kind} · {open.path}{open.parent ? ` · importé par ${open.parent}` : ''} · {open.content.length} car.</Text>
+        <Text>{lines.slice(0, rows).join('\n')}</Text>
+        {lines.length > rows && <Text dimColor>… {lines.length - rows} lignes de plus</Text>}
+        {back('stack', 'la pile')}
+      </Box>
+    )
+  }
+  return (
+    <Box flexDirection="column">
+      <Text dimColor>Envoyés au dernier tour, dans l'ordre : {stackSummary()}</Text>
+      {injected.slice(0, rows).map(one => (
+        <Button key={`stack:${one.path}`} plain onPress={() => update($, view, () => `file:${one.path}`)}>
+          {one.path.replace(S.home, '~')}<Text dimColor> · {one.kind}{one.parent ? ' · importé' : ''} · {Math.round(one.content.length / 100) / 10} k</Text>
+        </Button>
+      ))}
+      {back('card', S.fiche ? 'la fiche' : 'le choix du rôle')}
     </Box>
   )
 }
@@ -253,10 +332,24 @@ function checkParams(e: any, tool: string, own: string[]) {
   if (unknown.length) throw new Error(`Paramètre inconnu pour l'outil ${tool} : ${unknown.join(', ')}. Ses paramètres : ${own.join(', ')}.`)
 }
 
+// Un battement à la fois. Suspendu plus de BEAT_STUCK_MS (un appel qui attendrait
+// la fin d'un tour), il est signalé une fois : la session paraîtrait fermée au registre.
+const BEAT_STUCK_MS = 60000
 let isBeating = false
+let beatSince = 0
+let isStuckTold = false
 async function beat($: any) {
-  if (isBeating) return
+  const now = await $.clock.now()
+  if (isBeating) {
+    if (now - beatSince > BEAT_STUCK_MS && !isStuckTold) {
+      isStuckTold = true
+      await tickFailed($, new Error(`battement suspendu depuis ${Math.round((now - beatSince) / 1000)} s : la session paraît fermée au registre`))
+    }
+    return
+  }
   isBeating = true
+  isStuckTold = false
+  beatSince = now
   await tick($).catch((err: any) => tickFailed($, err)).finally(() => { isBeating = false })
 }
 let lastTickError = ''
@@ -471,9 +564,10 @@ export const register: Register = on => {
     if (S.fiche) added.push({ path: S.fiche.path, kind: 'user', content: ficheText() })
     if (G.directory) added.push({ path: G.directory.path, kind: 'user', content: G.directory.text })
     if (T.tasksText) added.push({ path: tasksPath(taskOwner()).replace(/\.json$/, '.md'), kind: 'user', content: T.tasksText })
-    if (!added.length) return out
-    const files = (out.instructionFiles ?? e.instructionFiles ?? []).filter((one: any) => !added.some(mine => mine.path === one.path))
-    return { ...out, instructionFiles: [...files, ...added] }
+    const below: readonly any[] = out.instructionFiles ?? e.instructionFiles ?? []
+    const files = [...below.filter((one: any) => !added.some(mine => mine.path === one.path)), ...added]
+    injected = files.map((one: any) => ({ path: one.path, kind: one.kind, content: one.content, parent: one.parent }))
+    return added.length ? { ...out, instructionFiles: files } : out
   })
 
   // Au travail : un tour de la session elle-même (pas d'un sous-agent) est en cours.
@@ -587,16 +681,17 @@ export const register: Register = on => {
     return { text: await listText($, e.args) }
   })
 
-  // /role seul : le rôle en place s'il y en a un, sinon le choix en panneau.
+  // /role seul : la fiche du rôle en place, à modifier, ou le choix d'un rôle s'il n'y en a pas.
   // /role <nom> : ce rôle, ou créer sa fiche.
   on('command.run', { command: 'role' }, async ($, e) => {
     await refreshFiche($)
     const asked = e.args.trim()
-    if (!asked && S.fiche) return { text: currentRoleText(), isTextDisplayOnly: true }
     if (!asked) {
-      const opened = await $.ui.open({ id: ROLE_PANE, title: 'Rôle de cette session', focus: true, closeOnEscape: true })
-      if (opened.isPlaced) return { text: 'Choisis ou tape un rôle (Échap pour fermer).', isTextDisplayOnly: true }
-      return { text: S.fiche ? `Rôle « ${S.fiche.name} » (${S.fiche.path}) :\n\n${S.fiche.text}` : `Pas de rôle.\n\n${await rolesText($)}` }
+      await update($, ficheDraft, () => '')
+      await update($, view, () => 'card')
+      const opened = await $.ui.open({ id: ROLE_PANE, title: S.fiche ? `Rôle « ${S.fiche.name} »` : 'Rôle de cette session', focus: true, closeOnEscape: true })
+      if (opened.isPlaced) return { text: S.fiche ? 'Fiche du rôle ouverte (Entrée : enregistrer, Échap : fermer).' : 'Choisis ou tape un rôle (Échap pour fermer).', isTextDisplayOnly: true }
+      return { text: S.fiche ? currentRoleText() : `Pas de rôle.\n\n${await rolesText($)}`, isTextDisplayOnly: true }
     }
     const text = await chooseRole($, asked)
     return S.fiche && key(S.fiche.name) === key(asked) ? { text, context: [ficheText()] } : { text }
@@ -632,7 +727,11 @@ export const register: Register = on => {
     return { suggestions: [...out.suggestions, ...mine] }
   })
 
-  on('ui.render', { component: 'Pane', requestId: ROLE_PANE }, async ($, e) => rolePicker($, e, ROLE_PANE))
+  on('ui.render', { component: 'Pane', requestId: ROLE_PANE }, async ($, e) => {
+    const current = await read($, view)
+    if (current === 'stack' || current.startsWith('file:')) return stackView($, e, current)
+    return S.fiche && current !== 'role' ? ficheEditor($, e) : rolePicker($, e, ROLE_PANE)
+  })
 
   on('ui.render', { component: 'Pane', requestId: CARD }, async ($, e) => {
     const current = await read($, view)

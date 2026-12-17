@@ -28,12 +28,29 @@ function whereIs(entry: Entry) {
 // Rouvre des sessions fermées : en onglets dans la fenêtre où tournait la
 // première, si elle est encore ouverte, sinon dans une fenêtre vivante de son
 // groupe, sinon dans une nouvelle fenêtre.
+// Un processus Claude Code tient encore cette conversation, même si son inscription
+// la dit fermée (battement arrêté) : la rouvrir en ferait un doublon.
+const RECENT_WRITE_MS = 120000
+
+async function isHeld($: any, entry: Entry): Promise<boolean> {
+  const out = await $.process.run(['pgrep', '-f', `claude.*${entry.sid}`])
+  if (out.exitCode === 0) return true
+  if (!entry.transcript || !(await $.fs.exists(entry.transcript))) return false
+  return (await $.clock.now()) - (await $.fs.stat(entry.transcript)).mtimeMs < RECENT_WRITE_MS
+}
+
 export async function reopen($: any, asked: Entry[]): Promise<string> {
   const list: Entry[] = []
   const refused: string[] = []
-  for (const one of asked) ((await archivedOf($, one)) ? refused.push(who(one)) : list.push(one))
-  const note = refused.length ? ` Non rouvertes, rôle archivé : ${refused.join(', ')}.` : ''
-  if (!list.length) return refused.length ? `Rien à rouvrir.${note}` : 'Rien à rouvrir.'
+  const held: string[] = []
+  for (const one of asked) {
+    if (await archivedOf($, one)) refused.push(who(one))
+    else if (await isHeld($, one)) held.push(who(one))
+    else list.push(one)
+  }
+  const note = (refused.length ? ` Non rouvertes, rôle archivé : ${refused.join(', ')}.` : '') +
+    (held.length ? ` Non rouvertes, encore tenues par un processus Claude Code (le mod de cette session ne bat plus : elle lira son courrier quand il reprendra) : ${held.join(', ')}.` : '')
+  if (!list.length) return `Rien à rouvrir.${note}`
   return (await reopenTabs($, list)) + note
 }
 

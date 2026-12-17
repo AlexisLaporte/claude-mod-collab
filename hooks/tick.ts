@@ -30,7 +30,8 @@ export async function tick($: any) {
   }
   if (S.pendingName && !S.busy && (!S.renameAt || now - S.renameAt > RENAME_MS)) {
     S.renameAt = now
-    await $.command.run({ command: 'rename', args: S.pendingName }).catch((err: any) => $.ui.toast(`session : /rename refusé (${String(err)})`))
+    // Sans attendre : /rename attend la fin du tour en cours, et le battement ne doit jamais s'arrêter.
+    void $.command.run({ command: 'rename', args: S.pendingName }).catch((err: any) => $.ui.toast(`session : /rename refusé (${String(err)})`))
   }
   if (now - S.termAt > TERM_MS) {
     S.term = await where($).catch(() => S.term)

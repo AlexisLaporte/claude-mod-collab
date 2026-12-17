@@ -222,5 +222,7 @@ export async function deliverMail($: any) {
     ? `✉ De « ${letters[0]!.from} »${nameOf(letters[0]!)}${when(letters[0]!.at)}, une autre session (${MAIL_GUARD}) :\n${letters[0]!.text}`
     : `✉ ${letters.length} messages d'autres sessions (${MAIL_GUARD}) :\n\n` +
       letters.map(one => `— de « ${one.from} »${nameOf(one)}${when(one.at)} :\n${one.text}`).join('\n\n')
-  await $.prompt.submit({ text })
+  // Sans attendre : la remise attend que la session soit libre, et le battement (qui
+  // garde la session « ouverte » au registre) ne doit jamais rester suspendu à un tour.
+  void $.prompt.submit({ text }).catch((err: any) => $.ui.toast(`session : courrier non remis (${String(err)})`))
 }

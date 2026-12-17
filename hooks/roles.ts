@@ -54,6 +54,16 @@ function extraText(fiche: Fiche) {
   return fiche.extra ? `\n\n## Sur ce poste (groupe « ${fiche.group} »)\n${fiche.extra}` : ''
 }
 
+// Enregistre la fiche du rôle, modifiée par la personne dans /role ; la session la relit à son prochain tour.
+export async function saveFiche($: any, text: string): Promise<string> {
+  if (!S.fiche) throw new Error('Pas de rôle : pas de fiche à enregistrer.')
+  if (!text.trim()) throw new Error('Fiche vide : rien n\'est enregistré.')
+  if (text === S.fiche.text) return 'Fiche inchangée.'
+  await $.fs.write(S.fiche.path, text.endsWith('\n') ? text : `${text}\n`)
+  await refreshFiche($)
+  return `Fiche « ${S.fiche.name} » enregistrée : la session la relit à son prochain tour.`
+}
+
 // Relit la fiche du rôle ; si elle a changé, la redemande au moteur.
 export async function refreshFiche($: any) {
   if (!S.rolesDir) S.rolesDir = await findRolesDir($)
