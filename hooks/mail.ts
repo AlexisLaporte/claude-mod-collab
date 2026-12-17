@@ -72,7 +72,7 @@ async function findTarget($: any, to: string): Promise<Entry> {
   // nom, libre et changeant. Pour un rôle : la session ouverte d'abord, puis la plus récente.
   const bySid = asked.length >= 8 ? all.filter(one => one.sid.startsWith(asked)) : []
   const found = bySid.length ? bySid : all.filter(one => one.role && key(one.role) === wanted)
-  if (!found.length) throw new Error(`Aucune session du rôle « ${asked} » (ni de cet identifiant). Les rôles : outil ${ROLE_TOOL}, paramètre « search » ; les sessions : /sessions.`)
+  if (!found.length) throw new Error(`Aucune session du rôle « ${asked} » (ni de cet identifiant). Les rôles : outil ${ROLE_TOOL}, paramètre « search ».`)
   const now = await $.clock.now()
   return found.sort((a, b) => Number(isAlive(b, now)) - Number(isAlive(a, now)) || b.at - a.at)[0]!
 }

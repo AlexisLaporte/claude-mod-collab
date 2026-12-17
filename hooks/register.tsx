@@ -342,7 +342,7 @@ export const register: Register = on => {
     await $.tool.register({
       name: 'send',
       isDeferred: false,
-      description: 'Écrit à une autre session Claude Code de ce poste, désignée par son rôle (l\'identifiant de sa fiche, celui de l\'annuaire), ou, pour une session sans rôle, par son identifiant (ses 8 premiers caractères, /sessions), même fermée : '
+      description: 'Écrit à une autre session Claude Code de ce poste, désignée par son rôle (l\'identifiant de sa fiche, celui de l\'annuaire), ou, pour une session sans rôle, par son identifiant (ses 8 premiers caractères, que montre son /role), même fermée : '
         + 'le message attend dans sa boîte et elle le lit comme un tour dès qu\'elle est ouverte et libre. wake rouvre une session fermée pour qu\'elle le lise tout de suite : "tab" dans un onglet de la fenêtre de son groupe' + (WAKE.isBackgroundOn ? ', "background" en arrière-plan sans fenêtre (une tâche ponctuelle : compte rendu, brouillon)' : '') + ' ; au-delà de ' + WAKE.maxOpen + ' sessions ouvertes ou sous ' + WAKE.minFreeGb + ' Go de mémoire libre, le réveil est remis à plus tard et part seul dès que le poste repasse sous ces seuils. Réveillée, elle se referme seule après 30 min sans activité si personne ne la reprend : ne réveille que pour un travail qui ne peut pas attendre. '
         + 'Écris le message nu, sans en-tête « X → Y » ni signature : le mod dit qui l\'envoie. La destinataire répond avec cet outil. '
         + 'À préférer à SendMessage dès que la destinataire peut être fermée.',
