@@ -16,8 +16,18 @@ import { CHUNK, argAfter, lastTitle, launchArgs, readJson, writeAtomic } from '.
 async function forkParent($: any, path: string): Promise<string | undefined | null> {
   if (!path || !(await $.fs.exists(path))) return null
   const head: string = await $.fs.read(path, { offset: 0, length: Math.min(CHUNK, (await $.fs.stat(path)).size) })
-  const origin = head.match(/"forkedFrom":\{"sessionId":"([0-9a-f-]{36})"/)?.[1]
+  const origin = head.match(/"forkedFrom":\{"sessionId":"([0-9a-f-]{36})"/)?.[1] ?? derivedFrom(head)
   return origin ?? (head.includes('"parentUuid"') ? undefined : null)
+}
+
+// Une branche ouverte par le service d'arrière-plan (processus de réserve, « claude bg-spare »)
+// n'écrit pas forkedFrom, seulement sa lignée : la dernière conversation de la liste est la mère,
+// si elle en est une branche. Une session lancée par une autre (« subprocess ») n'hérite de rien.
+function derivedFrom(head: string): string | undefined {
+  const line = head.split('\n').find(one => one.includes('"type":"derived-from"'))
+  if (!line) return undefined
+  const last: { id: string; via: string } | undefined = (JSON.parse(line).sessions ?? []).at(-1)
+  return last && (last.via === 'fork' || last.via === 'branch') ? last.id : undefined
 }
 
 // Une branche garde le rôle de sa conversation d'origine, même si celle-ci tourne encore :
