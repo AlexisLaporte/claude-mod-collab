@@ -7,17 +7,17 @@ import { loadIdentity, setGroup, setName, syncGroup } from './identity'
 import { MAIL_HEAD, WAKE, sendMail, threshold, wakeOf } from './mail'
 import { closeGroup, goTo, isStopping, openGroup } from './open'
 import { entries, isAlive, stateOf, waitingList, who, writeEntry } from './registry'
-import { archiveRole, chooseRole, currentRoleText, ficheText, readRole, refreshFiche, rolesText, saveFiche, takeRole } from './roles'
+import { archiveRole, chooseRole, currentRoleText, ficheText, readRole, refreshFiche, rolesText, takeRole } from './roles'
 import { G, ROLE_TOOL, S, T, TASK_TOOL, TODO_TOOL, WRITE_TOOL } from './state'
 import type { Entry } from './state'
 import { statusRow } from './status'
-import { MINE_SHOWN, bandAct, personSays, refreshTasks, signalWaiting, taskOwner, taskTool, tasksPath, todoTool, turnEnds } from './tasks'
+import { MINE_SHOWN, answerTask, bandAct, personSays, refreshTasks, signalWaiting, taskOwner, taskTool, tasksPath, todoTool, turnEnds } from './tasks'
 import { where } from './terminal'
 import { cardText, grouped, listText } from './texts'
 import { tick } from './tick'
 import { clip, cut, hhmm, key, launchArgs, plain } from './util'
 
-// Au-delà, le bandeau montre une réponse réduite, avec « 0. Voir tout ».
+// Au-delà, le bandeau montre une réponse réduite, avec « 8. Voir tout ».
 const BAND_MAX = 1200
 
 // Mod « session » : chaque session Claude Code a un nom, un rôle et un groupe,
@@ -55,8 +55,6 @@ const everyRole = atom({ plugin: 'session', key: 'everyRole' } as const, false, 
 // Les fichiers d'instructions envoyés au dernier tour, dans l'ordre (prompt.context) : la pile que /role montre.
 let injected: { path: string; kind: string; content: string; parent?: string }[] = []
 
-// La fiche telle que la personne la modifie dans /role ; '' : pas encore touchée.
-const ficheDraft = atom({ plugin: 'session', key: 'ficheDraft' } as const, '', { shape: 'fiche-draft-1' })
 
 // ---------- Panneaux ----------
 
@@ -65,7 +63,6 @@ async function closePane($: any, id: string) {
   await update($, filter, () => '')
   await update($, view, () => 'card')
   await update($, everyRole, () => false)
-  await update($, ficheDraft, () => '')
 }
 
 async function pickRole($: any, pane: string, name: string) {
@@ -146,32 +143,25 @@ async function rolePicker($: any, e: any, pane: string) {
   )
 }
 
-async function saveDraft($: any, text: string) {
-  const done = await saveFiche($, text).catch((err: any) => `Fiche non enregistrée : ${err?.message ?? err}`)
-  await closePane($, ROLE_PANE)
-  $.ui.toast(done)
+// Ouvre la fiche dans l'éditeur du bureau, détaché ; la session la relit dès qu'elle est enregistrée.
+async function editFiche($: any) {
+  const out = await $.process.run(['setsid', '-f', 'xdg-open', S.fiche!.path])
+  $.ui.toast(out.exitCode === 0 ? `Fiche ouverte dans l'éditeur : la session la relit dès qu'elle est enregistrée.` : `Ouverture refusée : ${out.stderr.trim()}`)
 }
 
-// La fiche du rôle en place, modifiable : Entrée l'enregistre, Échap ferme sans rien changer.
-async function ficheEditor($: any, e: any) {
-  const { Box, Text, Input, Button } = $.ui.resolve(e)
+// La fiche du rôle en place, en pleine largeur, et ce qu'on peut en faire.
+async function ficheView($: any, e: any) {
+  const { Box, Text, Button } = $.ui.resolve(e)
   const fiche = S.fiche!
-  const draft = await read($, ficheDraft)
-  const text = draft || fiche.text
-  const rows = Math.max(3, Math.min(text.split('\n').length + 1, (e.viewport?.rows ?? 24) - 9))
   return (
     <Box flexDirection="column">
       <Text dimColor>{titleOf(fiche)} · {fiche.group ? `groupe ${fiche.group}` : 'transverse'} · {fiche.path}</Text>
-      <Button key="fiche:other" plain onPress={() => update($, view, () => 'role')}>
-        <Text dimColor>▸ changer de rôle</Text>
-      </Button>
-      <Button key="fiche:stack" plain onPress={() => update($, view, () => 'stack')}>
-        <Text dimColor>▸ consignes injectées : {stackSummary()}</Text>
-      </Button>
-      <Input key="fiche" rows={rows} value={text} autoFocus submitLabel="enregistrer"
-        onInput={(value: string) => void update($, ficheDraft, () => value)}
-        onSubmit={(value: string) => void saveDraft($, value)} />
-      <Text dimColor>Entrée : enregistrer · Échap : fermer sans enregistrer</Text>
+      <Box gap={2}>
+        <Button key="fiche:edit" plain autoFocus onPress={() => editFiche($)}>✎ modifier</Button>
+        <Button key="fiche:other" plain onPress={() => update($, view, () => 'role')}><Text dimColor>▸ changer de rôle</Text></Button>
+        <Button key="fiche:stack" plain onPress={() => update($, view, () => 'stack')}><Text dimColor>▸ consignes injectées : {stackSummary()}</Text></Button>
+      </Box>
+      <Text>{fiche.text}</Text>
     </Box>
   )
 }
@@ -491,6 +481,15 @@ export const register: Register = on => {
     // Un tour de la personne : la session réveillée est reprise, elle reste ouverte.
     if (!S.isMailTurn) S.wokenAt = undefined
     const kind = (e as any).origin?.kind
+    // « 0. Autre réponse » : le message tapé répond à la question du bandeau, ce n'est pas une nouvelle demande.
+    const typed = String((e as any).text ?? '').trim()
+    if (T.otherFor !== undefined && (kind === 'composer' || kind === 'bridge') && !(e as any).command && typed && !typed.startsWith('/')) {
+      const id = T.otherFor
+      T.otherFor = undefined
+      const said = await answerTask($, id, typed)
+      $.ui.invalidate('ui.render')
+      if (said) return next({ ...e, text: `La personne a répondu sur ta tâche, depuis le bandeau :\n${said}` } as any)
+    }
     T.isPersonTurn = (kind === 'composer' || kind === 'bridge') && !S.isMailTurn && !(e as any).isMeta && !(e as any).command
     if (T.isPersonTurn && !S.isOneShot) await personSays($, String((e as any).text ?? '')).catch(err => $.ui.toast(`session, tâches : ${err?.message ?? err}`))
     await refreshFiche($).catch(() => undefined)
@@ -636,13 +635,14 @@ export const register: Register = on => {
     const { Box, Text, Button, Input } = $.ui.resolve(e)
     const choices = task ? (task.status === 'to_you' ? (task.options ?? []) : ['Lu']) : []
     const act = (answer: string | undefined) => () => void bandAct($, task!.id, answer).catch(err => $.ui.toast(err.message))
-    // Le texte en entier ; réduit (0. Voir tout) seulement s'il est long.
+    // Le texte en entier ; réduit (8. Voir tout) seulement s'il est long.
     const asked = task ? (task.description ?? task.subject) : ''
     // Une demande recouverte montre la réponse que la personne n'a pas vue, sinon ce qu'en dit la session.
     const said = task ? (task.status === 'to_read' && task.answer ? task.answer : task.result ?? '') : ''
     const isLong = !!task && (plain(asked).length > BAND_MAX / 2 || plain(said).length > BAND_MAX)
     const isFull = !!task && T.bandFullId === task.id
     const toggleFull = (id: number) => { T.bandFullId = T.bandFullId === id ? undefined : id; $.ui.invalidate('ui.render') }
+    const toggleOther = (id: number) => { T.otherFor = T.otherFor === id ? undefined : id; $.ui.invalidate('ui.render') }
     return (
       <Box flexDirection="column">
         {T.mine.slice(0, MINE_SHOWN).map(one => (
@@ -651,7 +651,7 @@ export const register: Register = on => {
         {T.mine.length > MINE_SHOWN && <Text dimColor>  +{T.mine.length - MINE_SHOWN} à faire</Text>}
         {task && (
           <Box flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1}>
-            <Text dimColor wrap="truncate-end">{T.band.length > 1 ? `${T.bandAt + 1}/${T.band.length} t'attendent · ` : 'T\'attend · '}chiffre (invite vide) ou Maj+chiffre : choisir · ctrl+↑ : y entrer (← → Entrée, Échap pour revenir)</Text>
+            <Text dimColor wrap="truncate-end">{T.band.length > 1 ? `${T.bandAt + 1}/${T.band.length} t'attendent · ` : 'T\'attend · '}chiffre (invite vide) ou Maj+chiffre : choisir · 0 : autre réponse, tapée dans l'invite</Text>
             {task.isRequest
               ? <Text><Text bold>Ta demande</Text><Text dimColor> ({hhmm(task.createdAt)})</Text> : {isFull ? plain(asked) : cut(plain(asked), BAND_MAX / 2)}</Text>
               : <Text bold>{clip(task.subject, 300)}</Text>}
@@ -661,9 +661,11 @@ export const register: Register = on => {
                 <Button key={`band:${task.id}:${at}`} hotkey={String(at + 1)} label={`${at + 1}. ${label}`}
                   onPress={act(task.status === 'to_read' ? undefined : label)} />
               ))}
-              {isLong && <Button key="band:full" hotkey="0" label={isFull ? '0. Réduire' : '0. Voir tout'} onPress={() => toggleFull(task.id)} />}
+              <Button key="band:other" hotkey="0" label={T.otherFor === task.id ? '0. Annuler la réponse libre' : '0. Autre réponse'} onPress={() => toggleOther(task.id)} />
+              {isLong && <Button key="band:full" hotkey="8" label={isFull ? '8. Réduire' : '8. Voir tout'} onPress={() => toggleFull(task.id)} />}
               {T.band.length > 1 && <Button key="band:next" hotkey="9" label="9. Suivante" onPress={() => { T.bandAt = (T.bandAt + 1) % T.band.length; $.ui.invalidate('ui.render') }} />}
             </Box>
+            {T.otherFor === task.id && <Text color="warning">Ton prochain message dans l'invite part comme réponse à cette question (0 : annuler).</Text>}
             <Input key={`band:other:${task.id}`} label="Autre réponse" placeholder="texte libre, envoyé à la session (Entrée)"
               onSubmit={(value: string) => { if (value.trim()) void bandAct($, task.id, value.trim()).catch(err => $.ui.toast(err.message)) }} />
           </Box>
@@ -696,10 +698,9 @@ export const register: Register = on => {
     await refreshFiche($)
     const asked = e.args.trim()
     if (!asked) {
-      await update($, ficheDraft, () => '')
       await update($, view, () => 'card')
       const opened = await $.ui.open({ id: ROLE_PANE, title: S.fiche ? `Rôle « ${S.fiche.name} »` : 'Rôle de cette session', focus: true, closeOnEscape: true })
-      if (opened.isPlaced) return { text: S.fiche ? 'Fiche du rôle ouverte (Entrée : enregistrer, Échap : fermer).' : 'Choisis ou tape un rôle (Échap pour fermer).', isTextDisplayOnly: true }
+      if (opened.isPlaced) return { text: S.fiche ? 'Fiche du rôle ouverte (Échap pour fermer).' : 'Choisis ou tape un rôle (Échap pour fermer).', isTextDisplayOnly: true }
       return { text: S.fiche ? currentRoleText() : `Pas de rôle.\n\n${await rolesText($)}`, isTextDisplayOnly: true }
     }
     const text = await chooseRole($, asked)
@@ -739,7 +740,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: ROLE_PANE }, async ($, e) => {
     const current = await read($, view)
     if (current === 'stack' || current.startsWith('file:')) return stackView($, e, current)
-    return S.fiche && current !== 'role' ? ficheEditor($, e) : rolePicker($, e, ROLE_PANE)
+    return S.fiche && current !== 'role' ? ficheView($, e) : rolePicker($, e, ROLE_PANE)
   })
 
   on('ui.render', { component: 'Pane', requestId: CARD }, async ($, e) => {
@@ -758,6 +759,11 @@ export const register: Register = on => {
     const digit = /^[0-9]$/.test(e.key) ? Number(e.key) : undefined
     if (!task || !e.shift || digit === undefined) return (next as any)(e)
     if (digit === 0) {
+      T.otherFor = T.otherFor === task.id ? undefined : task.id
+      $.ui.invalidate('ui.render')
+      return {}
+    }
+    if (digit === 8) {
       T.bandFullId = T.bandFullId === task.id ? undefined : task.id
       $.ui.invalidate('ui.render')
       return {}

@@ -292,7 +292,7 @@ export async function signalWaiting($: any) {
 
 // Le geste de la personne sur une tâche : la fermer (answer absent) ou lui
 // répondre ; rend la ligne à transmettre à la session, s'il y en a une.
-async function answerTask($: any, id: number, answer: string | undefined): Promise<string | undefined> {
+export async function answerTask($: any, id: number, answer: string | undefined): Promise<string | undefined> {
   const list = await readTasks($)
   const task = list.tasks.find(one => one.id === id)
   if (!task) throw new Error(`La tâche #${id} n'est plus dans la liste.`)
