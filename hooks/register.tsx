@@ -15,7 +15,7 @@ import { MINE_SHOWN, answerTask, bandAct, personSays, refreshTasks, signalWaitin
 import { where } from './terminal'
 import { cardText, grouped, listText } from './texts'
 import { tick } from './tick'
-import { checkMemory } from './memory'
+import { checkMemory, memoryDir, memoryReport, type MemoryReport } from './memory'
 import { clip, cut, hhmm, key, launchArgs, plain } from './util'
 
 // Au-delà, le bandeau montre une réponse réduite, avec « 8. Voir tout ».
@@ -119,7 +119,7 @@ async function rolePicker($: any, e: any, pane: string) {
   return (
     <Box flexDirection="column">
       <Text dimColor>{S.fiche ? `Rôle actuel : ${roleLabel(S.fiche)}` : 'Pas de rôle'}{S.rolesDir ? ` · ${S.rolesDir}` : ' · aucun dossier .claude/roles'}</Text>
-      <Input key="role" label="Rôle : " placeholder="filtrer, ou nom d'un nouveau rôle" autoFocus submitLabel={isNew ? 'créer' : 'prendre'}
+      <Input key="role" label="Rôle" placeholder="filtrer, ou nom d'un nouveau rôle" autoFocus submitLabel={isNew ? 'créer' : 'prendre'}
         value={typed}
         onInput={(value: string) => void update($, filter, () => value)}
         onSubmit={(value: string) => void pickRole($, pane, exact ? exact.name : shown.length === 1 && !isNew ? shown[0]!.name : value)} />
@@ -136,9 +136,12 @@ async function rolePicker($: any, e: any, pane: string) {
       )}
       {isNew && <Text color="warning">Entrée : créer la fiche « {typed.trim()} »{focus ?? S.dirGroup ? ` dans le groupe « ${focus ?? S.dirGroup} »` : ''}</Text>}
       {pane === ROLE_PANE && (
-        <Button key="role:stack" plain onPress={() => update($, view, () => 'stack')}>
-          <Text dimColor>▸ consignes injectées : {stackSummary()}</Text>
-        </Button>
+        <Box gap={2}>
+          <Button key="role:stack" plain onPress={() => update($, view, () => 'stack')}>
+            <Text dimColor>▸ consignes injectées : {stackSummary()}</Text>
+          </Button>
+          <Button key="role:memory" plain onPress={() => openMemory($)}><Text dimColor>▸ mémoire</Text></Button>
+        </Box>
       )}
     </Box>
   )
@@ -174,6 +177,7 @@ async function ficheView($: any, e: any) {
         <Button key="fiche:edit" plain autoFocus onPress={() => editFile($, S.fiche!.path)}>✎ modifier</Button>
         <Button key="fiche:other" plain onPress={() => update($, view, () => 'role')}><Text dimColor>▸ changer de rôle</Text></Button>
         <Button key="fiche:stack" plain onPress={() => update($, view, () => 'stack')}><Text dimColor>▸ consignes injectées : {stackSummary()}</Text></Button>
+        <Button key="fiche:memory" plain onPress={() => openMemory($)}><Text dimColor>▸ mémoire</Text></Button>
       </Box>
       <Text>{fiche.text}</Text>
     </Box>
@@ -219,6 +223,62 @@ async function stackView($: any, e: any, current: string) {
   )
 }
 
+// La mémoire de la session, lue par drift-lint à l'ouverture de la vue (pas à chaque dessin).
+let memory: MemoryReport | { error: string } | undefined
+
+async function openMemory($: any) {
+  const dir = memoryDir(injected)
+  try {
+    memory = dir ? await memoryReport($, dir) : { error: injected.length ? 'Pas de mémoire chargée pour cette session (aucun MEMORY.md).' : 'Connue au prochain tour.' }
+  } catch (err) {
+    memory = { error: String((err as Error).message ?? err) }
+  }
+  await update($, view, () => 'memory')
+  $.ui.invalidate('ui.render')
+}
+
+const LEVEL = { error: '✗', warn: '⚠' } as const
+
+// Les fichiers de mémoire, du plus lourd au plus léger, et ce que drift-lint y relève ;
+// un fichier s'ouvre dans l'éditeur. Le nettoyage guidé : skill session:memory.
+async function memoryView($: any, e: any) {
+  const { Box, Text, Button } = $.ui.resolve(e)
+  const room = Math.max(6, (e.viewport?.rows ?? 24) - 8)
+  const back = (
+    <Box gap={2}>
+      <Button key="memory:refresh" plain onPress={() => openMemory($)}><Text dimColor>↻ relire</Text></Button>
+      <Button key="memory:back" plain onPress={() => update($, view, () => 'card')}><Text dimColor>◂ {S.fiche ? 'la fiche' : 'le choix du rôle'}</Text></Button>
+    </Box>
+  )
+  if (!memory || 'error' in memory) return <Box flexDirection="column"><Text>{memory?.error ?? 'Pas encore lue.'}</Text>{back}</Box>
+  const total = memory.files.reduce((sum, one) => sum + one.size, 0)
+  const index = memory.files.find(one => one.name === 'MEMORY.md')
+  const findings = memory.findings.slice(0, Math.ceil(room / 2))
+  return (
+    <Box flexDirection="column">
+      <Text dimColor>{memory.dir.replace(S.home, '~')} · {memory.files.length} fichiers, {Math.round(total / 1024)} Ko · index {index ? Math.round(index.size / 100) / 10 : 0} k, relu à chaque session</Text>
+      {S.memoryWarn && <Text color="warning">⚠ {S.memoryWarn}</Text>}
+      {memory.findings.length ? (
+        <Box flexDirection="column">
+          <Text bold>drift-lint : {memory.findings.length} signalement(s)</Text>
+          {findings.map((one, i) => (
+            <Text key={`finding:${i}`} wrap="truncate-end"><Text color={one.level === 'error' ? 'error' : 'warning'}>{LEVEL[one.level]} {one.category}</Text> {one.file} : {one.message}</Text>
+          ))}
+          {memory.findings.length > findings.length && <Text dimColor>… {memory.findings.length - findings.length} autres : drift-lint memory {memory.dir}</Text>}
+        </Box>
+      ) : <Text color="success">✓ drift-lint : rien à signaler</Text>}
+      <Text bold>Fichiers (✎ ouvre dans l'éditeur)</Text>
+      {memory.files.slice(0, room - findings.length).map(one => (
+        <Button key={`memory:${one.name}`} plain onPress={() => editFile($, one.path)}>
+          {one.name}<Text dimColor> · {Math.round(one.size / 100) / 10} k</Text>
+        </Button>
+      ))}
+      <Text dimColor>Nettoyer avec l'agent : /session:memory</Text>
+      {back}
+    </Box>
+  )
+}
+
 async function groupPicker($: any, e: any) {
   const { Box, Text, Input, Button } = $.ui.resolve(e)
   const typed = await read($, filter)
@@ -230,7 +290,7 @@ async function groupPicker($: any, e: any) {
   return (
     <Box flexDirection="column">
       <Text dimColor>{S.group ? `Groupe actuel : ${S.group}` : 'Pas de groupe'} · le groupe s'applique à toute la fenêtre</Text>
-      <Input key="group" label="Groupe : " placeholder="filtrer, ou nom d'un nouveau groupe" autoFocus submitLabel={isNew ? 'créer' : 'rejoindre'}
+      <Input key="group" label="Groupe" placeholder="filtrer, ou nom d'un nouveau groupe" autoFocus submitLabel={isNew ? 'créer' : 'rejoindre'}
         value={typed}
         onInput={(value: string) => void update($, filter, () => value)}
         onSubmit={(value: string) => void pickGroup($, shown.length === 1 && !isNew ? shown[0]! : value)} />
@@ -757,6 +817,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: ROLE_PANE }, async ($, e) => {
     const current = await read($, view)
     if (current === 'stack' || current.startsWith('file:')) return stackView($, e, current)
+    if (current === 'memory') return memoryView($, e)
     return S.fiche && current !== 'role' ? ficheView($, e) : rolePicker($, e, ROLE_PANE)
   })
 

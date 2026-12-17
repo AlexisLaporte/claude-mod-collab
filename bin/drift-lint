@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+"""drift-lint — détecte la dérive de ce qu'un agent lit, sans LLM (0 token).
+
+Deux cibles, un même métier : ce qui a été écrit une fois et que plus personne
+ne relit. Un chemin renommé, un lien cassé, un index qui ne liste plus la
+réalité, un chantier « pending » depuis six mois.
+
+  docs    CLAUDE.md et docs/ — la doc versionnée d'un dépôt
+  memory  les silos de mémoire d'agent (~/.claude*/projects/*/memory/)
+
+Usage :
+  drift-lint                    les deux cibles, sur le contexte courant
+  drift-lint docs [CHEMIN]      un CLAUDE.md, ou un dépôt
+  drift-lint memory [CHEMIN]    un silo (défaut : celui du dépôt courant)
+  drift-lint memory --all       tous les silos de tous les profils
+  drift-lint memory --github    vérifie en plus l'état des issues citées (lent)
+  drift-lint --json             sortie machine
+
+Il signale, il ne corrige pas : le jugement — quel fait garde sa valeur —
+reste humain. Là où aucune heuristique ne tranche, il sort deux catégories
+plutôt que d'en taire une.
+Code retour 1 si au moins une ERREUR (pour hook ou CI).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+# ─────────────────────────────── seuils ───────────────────────────────
+CLAUDE_MD_MAX_LINES = 200      # au-delà, extraire vers docs/
+INDEX_MAX_BYTES = 8000         # un index de mémoire est relu à CHAQUE session (même seuil que l'alerte du mod)
+MEMORY_MAX_BYTES = 10000       # au-delà, c'est un journal : payé entier à l'ouverture
+STALE_DAYS = 120               # doc versionnée : ancienneté avant alerte
+FROZEN_DAYS = 60               # mémoire `project` « ouverte » mais immobile
+
+VALID_TYPES = {"user", "feedback", "project", "reference"}
+
+INLINE_CODE = re.compile(r"`([^`\n]+)`")
+MD_LINK = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+# Seuls /data et /mnt sont des chemins de CE poste. /opt et /srv désignent des
+# box distantes : les tester localement produisait 41 % de faux positifs.
+ABS_PATH = re.compile(r"`(/(?:data|mnt)/[^`\s]{3,})`")
+ISSUE = re.compile(r"\b([\w.-]+/[\w.-]+)#(\d+)\b")
+INDEX_ENTRY = re.compile(r"^- \[([^\]]+)\]\(([^)]+)\)(?: — (.*))?$")
+OPEN_MARKER = re.compile(r"\bPENDING\b|\bTODO\b|\*\*Reste\b|\bReste à faire\b|\bà faire\b", re.I)
+# Un chemin peut être cité DANS une mise en garde ("ce chemin n'existe plus").
+WARNING_CONTEXT = re.compile(
+    r"n'existe plus|obsolète|déprécié|supprimé|retiré|ancien|ex-|PAS `?/", re.I)
+
+
+# ─────────────────────────────── cœur ───────────────────────────────
+@dataclass
+class Finding:
+    level: str          # "error" | "warn"
+    category: str
+    file: str
+    message: str
+
+
+def git_age_days(path: str, root: str) -> int | None:
+    """Ancienneté du dernier commit touchant ce fichier, ou None hors git."""
+    try:
+        out = subprocess.run(["git", "-C", root, "log", "-1", "--format=%ct", "--", path],
+                             capture_output=True, text=True, timeout=5)
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return None
+    ts = out.stdout.strip()
+    return (int(time.time()) - int(ts)) // 86400 if ts else None
+
+
+def repo_root(start: str) -> str:
+    d = os.path.abspath(start if os.path.isdir(start) else os.path.dirname(start))
+    while d != "/":
+        if os.path.isdir(os.path.join(d, ".git")):
+            return d
+        d = os.path.dirname(d)
+    return os.path.abspath(start if os.path.isdir(start) else os.path.dirname(start))
+
+
+def check_index_sync(declared: set[str], actual: set[str], index_name: str,
+                     label_missing: str, label_extra: str) -> list[Finding]:
+    """Une liste déclarée face à la réalité du disque.
+
+    Les deux cibles ont un index qui prétend énumérer un répertoire : la section
+    « ## Docs » de CLAUDE.md, et MEMORY.md pour un silo. Les deux dérivent de la
+    même façon — un fichier ajouté sans être listé, un listé qui n'existe plus.
+    """
+    out = []
+    missing = sorted(actual - declared)
+    if missing:
+        out.append(Finding("warn", "index", index_name, f"{len(missing)} {label_missing} : {', '.join(missing)}"))
+    for name in sorted(declared - actual):
+        out.append(Finding("error", "index", index_name, f"{label_extra} : {name}"))
+    return out
+
+
+# ─────────────────────── cible : docs (CLAUDE.md + docs/) ───────────────────────
+def _strip_anchor(c: str) -> str:
+    return re.sub(r":\d+(?::\d+)?$", "", c.strip().split("#", 1)[0]).rstrip("/")
+
+
+def _internal_path_broken(c: str, md_dir: str, root: str) -> bool:
+    """Chemin clairement INTERNE au dépôt et disparu.
+
+    Conservateur à dessein : exige un `/`, rien d'absolu ni d'URL, et un premier
+    segment qui est un vrai dossier — sinon un domaine, une route ou une
+    énumération « a/b/c » produirait du bruit.
+    """
+    c = c.strip()
+    if not c or "://" in c or c[0] in "#@/~" or c.startswith(("http", "mailto:")):
+        return False
+    if any(ch in c for ch in " <>*${}|?…\"'"):
+        return False
+    base = _strip_anchor(c)
+    if "/" not in base or ":" in base or "=" in base:
+        return False
+    first = base.split("/", 1)[0]
+    anchor = next((d for d in (md_dir, root) if os.path.isdir(os.path.join(d, first))), None)
+    return anchor is not None and not os.path.exists(os.path.join(anchor, base))
+
+
+def _link_broken(target: str, md_dir: str, root: str) -> bool:
+    base = _strip_anchor(target)
+    if not base or "://" in target or target[0] in "#@/" or target.startswith(("http", "mailto:")):
+        return False
+    return not any(os.path.exists(os.path.join(d, base)) for d in (md_dir, root))
+
+
+def lint_docs(target: Path) -> list[Finding]:
+    root = repo_root(str(target))
+    files: list[str] = []
+    if target.is_file():
+        files = [str(target)]
+    else:
+        claude = target / "CLAUDE.md"
+        if claude.is_file():
+            files.append(str(claude))
+        docs = target / "docs"
+        if docs.is_dir():
+            files += sorted(str(p) for p in docs.glob("*.md"))
+    if not files:
+        return []
+
+    out: list[Finding] = []
+    for path in files:
+        rel = os.path.relpath(path, root)
+        md_dir = os.path.dirname(path)
+        text = Path(path).read_text(encoding="utf-8")
+
+        for c in dict.fromkeys(m.group(1).strip() for m in INLINE_CODE.finditer(text)):
+            if _internal_path_broken(c, md_dir, root):
+                out.append(Finding("warn", "chemin mort", rel, f"`{c}`"))
+        for m in MD_LINK.finditer(text):
+            t = m.group(1).strip()
+            if _link_broken(t, md_dir, root):
+                out.append(Finding("error", "lien cassé", rel, f"({t})"))
+
+        if os.path.basename(path) == "CLAUDE.md":
+            n = len(text.splitlines())
+            if n > CLAUDE_MD_MAX_LINES:
+                out.append(Finding("warn", "volume", rel,
+                                   f"{n} lignes > {CLAUDE_MD_MAX_LINES} — extraire vers docs/"))
+        age = git_age_days(rel, root)
+        if age is not None and age > STALE_DAYS:
+            out.append(Finding("warn", "ancienneté", rel,
+                               f"dernier commit il y a {age} j (> {STALE_DAYS})"))
+
+    claude = next((f for f in files if os.path.basename(f) == "CLAUDE.md"), None)
+    if claude:
+        docs_dir = os.path.join(os.path.dirname(claude), "docs")
+        if os.path.isdir(docs_dir):
+            text = Path(claude).read_text(encoding="utf-8")
+            m = re.search(r"^##+\s+Docs\b(.*?)(?=^\#{1,2}\s|\Z)", text, re.S | re.M)
+            declared = {os.path.basename(x)
+                        for x in re.findall(r"([A-Za-z0-9_./-]+\.md)", m.group(1))} if m else set()
+            actual = {p.name for p in Path(docs_dir).glob("*.md")}
+            out += check_index_sync(declared, actual, os.path.relpath(claude, root),
+                                    "absent de la section « ## Docs »",
+                                    "listé dans « ## Docs » mais inexistant")
+    return out
+
+
+# ─────────────────────── cible : memory (silos) ───────────────────────
+@dataclass
+class Memory:
+    path: Path
+    text: str
+    name: str | None
+    type: str | None
+
+    @property
+    def size(self) -> int:
+        return len(self.text.encode())
+
+    @property
+    def sections(self) -> int:
+        return len(re.findall(r"^## ", self.text, re.M))
+
+
+@dataclass
+class Silo:
+    path: Path
+    index: str
+    memories: dict[str, Memory] = field(default_factory=dict)
+
+    @classmethod
+    def load(cls, path: Path) -> "Silo":
+        index_file = path / "MEMORY.md"
+        if not index_file.exists():
+            raise FileNotFoundError(f"pas de MEMORY.md dans {path}")
+        silo = cls(path=path, index=index_file.read_text())
+        for f in sorted(path.glob("*.md")):
+            if f.name == "MEMORY.md":
+                continue
+            text = f.read_text()
+            name = re.search(r"^name:\s*(.+)$", text, re.M)
+            typ = re.search(r"^\s*type:\s*(\S+)\s*$", text, re.M)
+            silo.memories[f.name] = Memory(f, text,
+                                           name.group(1).strip() if name else None,
+                                           typ.group(1).strip() if typ else None)
+        return silo
+
+    @property
+    def slugs(self) -> dict[str, str]:
+        return {m.name: fn for fn, m in self.memories.items() if m.name}
+
+
+def _check_frontmatter(silo: Silo) -> list[Finding]:
+    out = []
+    for fn, mem in silo.memories.items():
+        if not mem.name:
+            out.append(Finding("error", "frontmatter", fn, "pas de champ `name:`"))
+        if mem.type is not None and mem.type not in VALID_TYPES:
+            out.append(Finding("error", "frontmatter", fn, f"type invalide : {mem.type}"))
+    return out
+
+
+def _check_index(silo: Silo) -> list[Finding]:
+    out, linked = [], set()
+    size = len(silo.index.encode())
+    if size > INDEX_MAX_BYTES:
+        out.append(Finding("warn", "index", "MEMORY.md",
+                           f"{size} octets (~{size // 4} tokens) relus à chaque session, "
+                           f"seuil {INDEX_MAX_BYTES}"))
+    if not re.search(r"^## ", silo.index, re.M) and len(silo.memories) > 25:
+        out.append(Finding("warn", "index", "MEMORY.md",
+                           f"{len(silo.memories)} entrées sans aucune section"))
+    for line in silo.index.splitlines():
+        m = INDEX_ENTRY.match(line)
+        if not m:
+            continue
+        linked.add(m.group(2))
+    return out + check_index_sync(linked, set(silo.memories), "MEMORY.md",
+                                  "absent de l'index", "listé dans l'index mais inexistant")
+
+
+def _check_dead_paths(silo: Silo) -> list[Finding]:
+    out = []
+    for fn, mem in silo.memories.items():
+        for raw in dict.fromkeys(ABS_PATH.findall(mem.text)):
+            path = raw.rstrip("/.,;:")
+            if any(ch in path for ch in "*<${"):
+                continue
+            if Path(path).exists():
+                continue
+            # Aucune heuristique ne distingue à coup sûr la mise en garde du fait
+            # périmé : on sépare les deux catégories plutôt que d'en taire une.
+            cited = [l for l in mem.text.splitlines() if raw in l]
+            assumed = any(WARNING_CONTEXT.search(l) for l in cited)
+            out.append(Finding("warn" if assumed else "error",
+                               "chemin mort (peut-être assumé)" if assumed else "chemin mort",
+                               fn, path))
+    return out
+
+
+def _check_volume(silo: Silo) -> list[Finding]:
+    out = []
+    for fn, mem in sorted(silo.memories.items(), key=lambda kv: -kv[1].size):
+        if mem.size > MEMORY_MAX_BYTES:
+            detail = f"{mem.sections} sections" if mem.sections else "aucune section"
+            out.append(Finding("warn", "volume", fn,
+                               f"{mem.size} octets (~{mem.size // 4} tokens à l'ouverture), {detail}"))
+    return out
+
+
+def _check_frozen(silo: Silo) -> list[Finding]:
+    out, now = [], time.time()
+    for fn, mem in silo.memories.items():
+        if mem.type != "project":
+            continue
+        marker = OPEN_MARKER.search(mem.text)
+        if not marker:
+            continue
+        age = (now - mem.path.stat().st_mtime) / 86400
+        if age > FROZEN_DAYS:
+            out.append(Finding("warn", "chantier figé", fn,
+                               f"« {marker.group(0)} » mais pas touché depuis {int(age)} jours"))
+    return out
+
+
+def _check_issues(silo: Silo) -> list[Finding]:
+    """Issues citées comme ouvertes alors qu'elles sont fermées. Nécessite gh."""
+    out, seen = [], {}
+    for fn, mem in silo.memories.items():
+        for repo, num in dict.fromkeys(ISSUE.findall(mem.text)):
+            if repo.count("/") != 1:
+                continue
+            if (repo, num) not in seen:
+                try:
+                    r = subprocess.run(["gh", "issue", "view", num, "-R", repo,
+                                        "--json", "state", "-q", ".state"],
+                                       capture_output=True, text=True, timeout=25)
+                    seen[(repo, num)] = r.stdout.strip() if r.returncode == 0 else None
+                except (subprocess.TimeoutExpired, FileNotFoundError):
+                    seen[(repo, num)] = None
+            if seen[(repo, num)] == "CLOSED":
+                out.append(Finding("warn", "issue close", fn, f"{repo}#{num} est fermée"))
+    return out
+
+
+MEMORY_CHECKS = [_check_frontmatter, _check_index,
+                 _check_dead_paths, _check_volume, _check_frozen]
+
+
+def lint_memory(path: Path, with_github: bool = False) -> list[Finding]:
+    silo = Silo.load(path)
+    out = [f for check in MEMORY_CHECKS for f in check(silo)]
+    return out + (_check_issues(silo) if with_github else [])
+
+
+def discover_silos() -> list[Path]:
+    """Silos réels : un symlink est un alias, pas un silo de plus."""
+    out: list[Path] = []
+    for profile in sorted(Path.home().glob(".claude*")):
+        if not (profile / "projects").is_dir():
+            continue
+        for memory in sorted((profile / "projects").glob("*/memory")):
+            if memory.is_symlink() or not (memory / "MEMORY.md").exists():
+                continue
+            resolved = memory.resolve()
+            if resolved not in out:
+                out.append(resolved)
+    return out
+
+
+def current_silo() -> Path:
+    """Le silo du contexte courant : dérivé du dépôt git, sinon du cwd."""
+    root = Path(repo_root(os.getcwd()))
+    config = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
+    return (config / "projects" / str(root).replace("/", "-") / "memory").resolve()
+
+
+# ─────────────────────────────── rapport ───────────────────────────────
+def report(label: str, findings: list[Finding]) -> None:
+    if not findings:
+        print(f"\n\033[32m✓\033[0m {label} — rien à signaler")
+        return
+    errors = sum(1 for f in findings if f.level == "error")
+    print(f"\n\033[1m{label}\033[0m — {len(findings)} signalement(s), dont {errors} erreur(s)")
+    by_cat: dict[str, list[Finding]] = {}
+    for f in findings:
+        by_cat.setdefault(f.category, []).append(f)
+    for cat, items in sorted(by_cat.items(), key=lambda kv: -len(kv[1])):
+        mark = "\033[31m✗\033[0m" if any(i.level == "error" for i in items) else "\033[33m⚠\033[0m"
+        print(f"  {mark} {cat} ({len(items)})")
+        for f in items[:12]:
+            print(f"      {f.file}: {f.message}")
+        if len(items) > 12:
+            print(f"      … et {len(items) - 12} de plus")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("target", nargs="?", choices=["docs", "memory"],
+                    help="cible (défaut : les deux)")
+    ap.add_argument("path", nargs="?", help="chemin à contrôler")
+    ap.add_argument("--all", action="store_true", help="memory : tous les silos")
+    ap.add_argument("--github", action="store_true", help="memory : état des issues citées")
+    ap.add_argument("--json", action="store_true", help="sortie machine")
+    args = ap.parse_args()
+
+    results: dict[str, list[Finding]] = {}
+
+    if args.target in (None, "docs"):
+        path = Path(args.path).expanduser().resolve() if args.path else Path.cwd()
+        findings = lint_docs(path)
+        if findings or args.target == "docs":
+            results[f"docs:{path}"] = findings
+
+    if args.target in (None, "memory"):
+        if args.all:
+            silos = discover_silos()
+        elif args.path and args.target == "memory":
+            silos = [Path(args.path).expanduser().resolve()]
+        else:
+            silos = [current_silo()]
+        for silo in silos:
+            try:
+                results[f"memory:{silo}"] = lint_memory(silo, args.github)
+            except FileNotFoundError as e:
+                if not args.all and args.target == "memory":
+                    print(f"erreur : {e}", file=sys.stderr)
+                    return 2
+
+    if args.json:
+        print(json.dumps({k: [vars(f) for f in v] for k, v in results.items()},
+                         ensure_ascii=False, indent=2))
+    else:
+        for key, findings in results.items():
+            kind, path = key.split(":", 1)
+            label = Path(path).parent.name if kind == "memory" else os.path.relpath(path)
+            report(f"[{kind}] {label}", findings)
+        total = sum(len(v) for v in results.values())
+        if len(results) > 1:
+            print(f"\n\033[1m{total} signalement(s) sur {len(results)} cible(s)\033[0m")
+
+    return 1 if any(f.level == "error" for v in results.values() for f in v) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
