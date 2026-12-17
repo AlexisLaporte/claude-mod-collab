@@ -264,6 +264,32 @@ async function memoryView($: any, e: any) {
   )
 }
 
+// Un appel d'un outil du mod : son résultat, ou son refus avec la raison.
+async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'role') {
+  try {
+    if (tool === 'send') {
+      checkParams(e, WRITE_TOOL, ['to', 'message', 'wake'])
+      return { result: await sendMail($, String(e.to ?? ''), String(e.message ?? ''), wakeOf(e.wake)) }
+    }
+    if (tool === 'task') {
+      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result'])
+      return { result: await todoTool($, e) }
+    }
+    if (tool === 'ask') {
+      checkParams(e, ASK_TOOL, ['action', 'id', 'subject', 'text', 'options'])
+      return { result: await taskTool($, e) }
+    }
+    checkParams(e, ROLE_TOOL, ['name', 'search', 'read', 'archive', 'unarchive'])
+    if (e.search !== undefined) return { result: await searchRoles($, String(e.search)) }
+    if (e.read !== undefined) return { result: await readRole($, String(e.read)) }
+    if (e.archive !== undefined) return { result: await archiveRole($, String(e.archive), true) }
+    if (e.unarchive !== undefined) return { result: await archiveRole($, String(e.unarchive), false) }
+    return { result: await takeRole($, String(e.name ?? '')) }
+  } catch (err: any) {
+    return { deny: err?.message ?? String(err) }
+  }
+}
+
 // ---------- Hooks ----------
 
 // Les clés que l'appel d'un outil porte à côté de ses paramètres (ToolCallInput).
@@ -482,44 +508,17 @@ export const register: Register = on => {
     return out
   })
 
-  on('tool.run', { tool: 'mcp__collab__send' as any }, async ($, e: any) => {
-    try {
-      checkParams(e, WRITE_TOOL, ['to', 'message', 'wake'])
-      return { result: await sendMail($, String(e.to ?? ''), String(e.message ?? ''), wakeOf(e.wake)) }
-    } catch (err: any) {
-      return { deny: err?.message ?? String(err) }
-    }
-  })
-
-  on('tool.run', { tool: 'mcp__collab__task' as any }, async ($, e: any) => {
-    try {
-      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result'])
-      return { result: await todoTool($, e) }
-    } catch (err: any) {
-      return { deny: err?.message ?? String(err) }
-    }
-  })
-  on('tool.run', { tool: 'mcp__collab__ask' as any }, async ($, e: any) => {
-    try {
-      checkParams(e, ASK_TOOL, ['action', 'id', 'subject', 'text', 'options'])
-      return { result: await taskTool($, e) }
-    } catch (err: any) {
-      return { deny: err?.message ?? String(err) }
-    }
-  })
-
-  on('tool.run', { tool: 'mcp__collab__role' as any }, async ($, e: any) => {
-    try {
-      checkParams(e, ROLE_TOOL, ['name', 'search', 'read', 'archive', 'unarchive'])
-      if (e.search !== undefined) return { result: await searchRoles($, String(e.search)) }
-      if (e.read !== undefined) return { result: await readRole($, String(e.read)) }
-      if (e.archive !== undefined) return { result: await archiveRole($, String(e.archive), true) }
-      if (e.unarchive !== undefined) return { result: await archiveRole($, String(e.unarchive), false) }
-      return { result: await takeRole($, String(e.name ?? '')) }
-    } catch (err: any) {
-      return { deny: err?.message ?? String(err) }
-    }
-  })
+  // Les outils du mod, sous son nom. Les sessions ouvertes avant le renommage du 17/12/2026
+  // (« session » → « collab ») gardent l'ancien nom jusqu'à leur redémarrage : leurs appels
+  // arrivent en mcp__session__*. Ce second nom part quand plus aucune ne tourne sous l'ancien.
+  on('tool.run', { tool: 'mcp__collab__send' as any }, async ($, e: any) => runTool($, e, 'send'))
+  on('tool.run', { tool: 'mcp__session__send' as any }, async ($, e: any) => runTool($, e, 'send'))
+  on('tool.run', { tool: 'mcp__collab__task' as any }, async ($, e: any) => runTool($, e, 'task'))
+  on('tool.run', { tool: 'mcp__session__task' as any }, async ($, e: any) => runTool($, e, 'task'))
+  on('tool.run', { tool: 'mcp__collab__ask' as any }, async ($, e: any) => runTool($, e, 'ask'))
+  on('tool.run', { tool: 'mcp__session__ask' as any }, async ($, e: any) => runTool($, e, 'ask'))
+  on('tool.run', { tool: 'mcp__collab__role' as any }, async ($, e: any) => runTool($, e, 'role'))
+  on('tool.run', { tool: 'mcp__session__role' as any }, async ($, e: any) => runTool($, e, 'role'))
 
   on('prompt.context', async ($, e, next) => {
     const out = await next(e)
