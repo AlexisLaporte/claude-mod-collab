@@ -13,7 +13,8 @@ export function key(name: string) {
 // en pleine écriture laisse l'ancien contenu, jamais un fichier vide ou tronqué
 // (le registre et les lettres sont lus par toutes les sessions).
 export async function writeAtomic($: any, path: string, text: string) {
-  const temp = `${path}.tmp-${S.sid.slice(0, 8) || 'x'}`
+  // Propre au processus : deux processus peuvent tenir la même conversation (un réveil en double).
+  const temp = `${path}.tmp-${S.pid ?? (S.sid.slice(0, 8) || 'x')}`
   await $.fs.write(temp, text)
   const moved = await $.process.run(['mv', '-f', temp, path])
   if (moved.exitCode !== 0) throw new Error(`${path} : écriture refusée (${moved.stderr.trim()})`)
