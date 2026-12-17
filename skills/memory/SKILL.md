@@ -7,7 +7,7 @@ argument-hint: "[lint | faits…]"
 
 # /session:memory — entretenir et écrire la mémoire locale
 
-La vue `/role` ▸ mémoire montre les fichiers, leur poids et ce que drift-lint relève ; la ligne sous l'invite avertit quand l'index dépasse 8 000 caractères ou 120 lignes, ou qu'un fichier dépasse 10 Ko.
+La vue `/me` ▸ mémoire montre les fichiers, leur poids et ce que drift-lint relève ; la ligne sous l'invite avertit quand l'index dépasse 8 000 caractères ou 120 lignes, ou qu'un fichier dépasse 10 Ko.
 
 La mémoire vit dans `~/.claude*/projects/<silo>/memory/`, indexée par `MEMORY.md`. Le silo est dérivé du **dépôt git** courant : tous les sous-dossiers d'un dépôt partagent une mémoire, deux dépôts n'en partagent aucune, et il n'y a **pas** de cumul hiérarchique comme pour les CLAUDE.md.
 

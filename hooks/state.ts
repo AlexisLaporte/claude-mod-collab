@@ -50,9 +50,9 @@ export type Status = { role?: string; group?: string; warn?: string; memory?: st
 // Les outils du mod.
 export const WRITE_TOOL = 'send'
 export const ROLE_TOOL = 'role'
-export const TASK_TOOL = 'ask'
+export const ASK_TOOL = 'ask'
 // Les tâches propres de la session (la liste native de Claude Code reste coupée).
-export const TODO_TOOL = 'task'
+export const TASK_TOOL = 'task'
 
 // pendingName : le nom à donner par /rename, lancé par la minuterie (d'un
 // hook de commande, /rename attendrait la fin du tour qui le lance).

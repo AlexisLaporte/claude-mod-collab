@@ -105,12 +105,12 @@ export async function goTo($: any, entry: Entry) {
 
 // Ferme les onglets du groupe (cette session en dernier) ; refuse si un autre membre travaille.
 export async function closeGroup($: any, isForced: boolean) {
-  if (!S.group) return 'Cette session n\'a pas de groupe : /me pour lui en donner un.'
+  if (!S.group) return 'Cette session n\'a pas de groupe (ni par son rôle, ni par son dossier).'
   const now = await $.clock.now()
   const alive = (await members($, S.group)).filter(one => isAlive(one, now) && one.sid !== S.sid)
   const busy = alive.filter(one => one.busy)
   if (busy.length && !isForced) {
-    return `Refusé : au travail dans « ${S.group} » : ${busy.map(who).join(', ')}. /group close --force pour fermer quand même.`
+    return `Refusé : au travail dans « ${S.group} » : ${busy.map(who).join(', ')}. Appuie de nouveau pour fermer quand même.`
   }
   for (const one of alive) {
     await writeAtomic($, entryPath(one.sid), JSON.stringify({ ...one, closedAt: now }))

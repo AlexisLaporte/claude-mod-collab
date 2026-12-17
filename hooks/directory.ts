@@ -1,7 +1,7 @@
 import { archivedRoles, focusGroup, roles } from './cards'
 import { loadGroups, supervisorOf } from './groups'
 import { entries, isAlive } from './registry'
-import { G, ROLE_TOOL, S, TASK_TOOL, WRITE_TOOL } from './state'
+import { G, ROLE_TOOL, S, ASK_TOOL, WRITE_TOOL } from './state'
 import type { Directory, Entry, Role } from './state'
 import { key } from './util'
 
@@ -78,7 +78,7 @@ function teamRules(boss: string | undefined, reports: number): string {
     'Tu déroules ton plan jusqu\'au bout, sans redemander une permission déjà accordée.',
     `Chaque message que tu envoies interrompt la session qui le reçoit : pas d'accusé de réception ni de remerciement. Tu écris avec l'outil ${WRITE_TOOL} pour transmettre, demander, ou dire que c'est fini ou bloqué.`,
     'Ton dernier message commence par la décision attendue. Il se lit seul, sans renvoi à un autre échange, sans jargon.',
-    `Une question à la personne n'est posée qu'une fois, par la session qui a fait le travail : dans le bandeau (outil ${TASK_TOOL}), AskUserQuestion seulement si tu ne peux plus avancer sans sa réponse. Avant d'en poser une, regarde ce qui l'attend déjà (${TASK_TOOL}, list).`,
+    `Une question à la personne n'est posée qu'une fois, par la session qui a fait le travail : dans le bandeau (outil ${ASK_TOOL}), AskUserQuestion seulement si tu ne peux plus avancer sans sa réponse. Avant d'en poser une, regarde ce qui l'attend déjà (${ASK_TOOL}, list).`,
     'Tes sous-agents partagent ton dossier temporaire : chaque script temporaire prend un nom unique (mktemp), et tu vérifies toi-même sur le disque ce qu\'un sous-agent annonce.',
   ]
   if (boss) {

@@ -117,7 +117,7 @@ async function createRole($: any, name: string) {
 export async function chooseRole($: any, asked: string): Promise<string> {
   const name = asked.trim()
   if (!name) return ''
-  const role = (await findRole($, name))?.name
+  const role = (await findRole($, name, true))?.name
   if (!role && (await archivedNamed($, name))) return `Le rôle « ${name} » est archivé : rien n'est changé.`
   if (role) {
     const twin = await twinOf($, role, true)

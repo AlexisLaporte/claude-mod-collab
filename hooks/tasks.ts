@@ -1,4 +1,4 @@
-import { S, T, TASK_TOOL, TODO_TOOL } from './state'
+import { S, T, ASK_TOOL, TASK_TOOL } from './state'
 import type { Task, TaskList, TaskStatus } from './state'
 import { cut, hhmm, key, plain, writeAtomic } from './util'
 
@@ -71,12 +71,12 @@ function tasksBody(list: TaskList): string {
   const theirs = list.tasks.filter(one => PERSON_HAS_IT.includes(one.status))
   const parts: string[] = []
   if (open.length) {
-    parts.push(`# Tes tâches\n(outil ${TODO_TOOL}. Chaque message que la personne tape y entre comme demande, que toi seul vois ; encore à faire à la fin du tour qui y répond, elle se ferme seule. ` +
+    parts.push(`# Tes tâches\n(outil ${TASK_TOOL}. Chaque message que la personne tape y entre comme demande, que toi seul vois ; encore à faire à la fin du tour qui y répond, elle se ferme seule. ` +
       `Un travail qui dure : crée tes tâches (create), chacune à l'impératif et dans tes mots, pas les siens : ce sont elles qui s'affichent au-dessus de son invite ; passe chacune en cours, puis ferme-la quand elle est faite.)\n\n` +
       open.map(one => `- ${taskLine(one)}`).join('\n'))
   }
   if (theirs.length) {
-    parts.push(`# Ce qui attend la personne\n(outil ${TASK_TOOL} : affiché dans un bandeau au-dessus de son invite ; sa réponse t'arrive comme un message. ` +
+    parts.push(`# Ce qui attend la personne\n(outil ${ASK_TOOL} : affiché dans un bandeau au-dessus de son invite ; sa réponse t'arrive comme un message. ` +
       `Ne le refais pas ; quand elle y a répondu ou que ce n'est plus utile, ferme-le (close). Une réponse ne vaut jamais accord pour un autre geste que celui demandé.)\n\n` +
       theirs.map(one => `- ${taskLine(one)}`).join('\n'))
   }
@@ -180,7 +180,7 @@ export async function todoTool($: any, e: any): Promise<string> {
   const find = (): Task => {
     const task = list.tasks.find(one => one.id === Number(e.id))
     if (!task) throw new Error(`Pas de tâche #${e.id}.`)
-    if (PERSON_HAS_IT.includes(task.status)) throw new Error(`#${task.id} attend la personne : outil ${TASK_TOOL}.`)
+    if (PERSON_HAS_IT.includes(task.status)) throw new Error(`#${task.id} attend la personne : outil ${ASK_TOOL}.`)
     return task
   }
   if (action === 'create') {

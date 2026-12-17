@@ -1,5 +1,5 @@
 import { groupOfRole, loadGroups } from './groups'
-import { S } from './state'
+import { G, S } from './state'
 import type { Entry, Fiche, Role } from './state'
 import { findUp, isFiche, key, kindOf } from './util'
 
@@ -73,12 +73,14 @@ async function cardsIn($: any, dirs: string[]): Promise<Role[]> {
 // Les fiches des rôles ; leur groupe vient des fichiers de groupe. Relues au plus tous
 // les ROLES_CACHE_MS (une centaine de fichiers dans une dizaine de dossiers) ; isFresh force.
 const ROLES_CACHE_MS = 30000
-let rolesCache = { at: 0, list: [] as Role[] }
+// La liste dépend des dossiers lus : connus plus tard au démarrage, ils la renouvellent.
+let rolesCache = { at: 0, dirs: '', list: [] as Role[] }
 
 export async function roles($: any, isFresh = false): Promise<Role[]> {
   const now = await $.clock.now()
-  if (!isFresh && now - rolesCache.at < ROLES_CACHE_MS) return rolesCache.list
-  rolesCache = { at: now, list: await cardsIn($, await cardDirs($, false)) }
+  const dirs = `${S.rolesDir}|${G.groupsDir}`
+  if (!isFresh && dirs === rolesCache.dirs && now - rolesCache.at < ROLES_CACHE_MS) return rolesCache.list
+  rolesCache = { at: now, dirs, list: await cardsIn($, await cardDirs($, false)) }
   return rolesCache.list
 }
 

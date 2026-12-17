@@ -4,7 +4,7 @@ import { S } from './state'
 // La mémoire automatique de Claude Code (projects/<dossier>/memory/) : son index,
 // MEMORY.md, est relu à chaque session ; un fichier de mémoire se lit en entier
 // à chaque ouverture. Trop lourds, ils coûtent à chaque tour : la ligne sous
-// l'invite le signale, /role ▸ mémoire montre le détail.
+// l'invite le signale, /me ▸ mémoire montre le détail.
 
 // L'index : une ligne courte par mémoire ; au-delà, il est devenu un contenu.
 const INDEX_MAX_CHARS = 8000
@@ -44,7 +44,7 @@ export async function checkMemory($: any, files: { path: string; kind: string; c
     const heavy = (await filesOf($, dir)).filter(one => one.name !== 'MEMORY.md' && one.size > FILE_MAX_BYTES).length
     if (heavy) problems.push(`${heavy} fichier(s) de plus de 10 Ko`)
   }
-  const next = problems.length ? `mémoire lourde : ${problems.join(', ')} (/role ▸ mémoire)` : undefined
+  const next = problems.length ? `mémoire lourde : ${problems.join(', ')} (/me ▸ mémoire)` : undefined
   if (next === S.memoryWarn) return
   S.memoryWarn = next
   $.ui.invalidate('ui.render')

@@ -1,14 +1,14 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
-import { findRolesDir, focusGroup, roleLabel, roles, rolesOf, titleOf } from './cards'
+import { findRolesDir, focusGroup, isTransverse, roleLabel, roles, rolesOf, titleOf } from './cards'
 import { refreshDirectory, searchRoles } from './directory'
 import { findDirGroup } from './groups'
-import { loadIdentity, setGroup, setName, syncGroup } from './identity'
+import { groupOf, loadIdentity, setName, syncGroup } from './identity'
 import { MAIL_HEAD, WAKE, sendMail, threshold, wakeOf } from './mail'
 import { closeGroup, goTo, isStopping, openGroup } from './open'
 import { entries, isAlive, stateOf, waitingList, who, writeEntry } from './registry'
 import { archiveRole, chooseRole, currentRoleText, ficheText, readRole, refreshFiche, rolesText, takeRole } from './roles'
-import { G, ROLE_TOOL, S, T, TASK_TOOL, TODO_TOOL, WRITE_TOOL } from './state'
+import { G, ROLE_TOOL, S, T, ASK_TOOL, TASK_TOOL, WRITE_TOOL } from './state'
 import type { Entry } from './state'
 import { statusRow, showStatus } from './status'
 import { MINE_SHOWN, answerTask, bandAct, personSays, refreshTasks, signalWaiting, taskOwner, taskTool, tasksPath, todoTool, turnEnds } from './tasks'
@@ -31,15 +31,15 @@ const BAND_MAX = 1200
 // - Le groupe : celui dont le fichier (~/.claude/groups/<groupe>.md) nomme son
 //   rôle, avec l'arbre de supervision et ce que le poste ajoute à chaque fiche ;
 //   sans rôle groupé, celui du dossier (« .claude/session.json », { "group": "<nom>" },
-//   cherché en remontant), sinon celui de sa fenêtre, nommée ; un onglet ouvert dedans le rejoint.
+//   cherché en remontant) ; aucun pour un rôle transverse. La fenêtre n'en donne pas.
 // Le terminal n'est connu que par un adaptateur, un exécutable externe
 // (SESSION_TERMINAL, sinon terminals/default, le terminal du poste, qui passe à
 // terminals/kitty dans kitty) : il dit où tourne la session et sait ouvrir un onglet
 // ou le fermer. Sans lui, le mod
 // marche sans fenêtres : pas de groupe automatique, la commande de reprise à la place.
 // Registre commun : ~/.local/state/claude-pool/sessions/<id>.json.
-// /me : voir et modifier les trois (/session est une commande de Claude Code). /sessions : chercher, aller à une
-// session ouverte, rouvrir une session ou un groupe fermé.
+// /me : la session (nom, rôle, groupe, consignes reçues, mémoire ; /session est une commande de Claude Code).
+// /role : les fiches. /sessions : chercher, aller à une session ouverte, rouvrir une session ou un groupe, fermer le groupe.
 // Ce fichier branche les hooks et dessine les panneaux (seul à lire et écrire les
 // atomes) ; le reste vit dans un module par responsabilité : state, util, terminal,
 // groups, cards, directory, roles, tasks, registry, mail, identity, status, tick, open, texts.
@@ -72,18 +72,6 @@ async function pickRole($: any, pane: string, name: string) {
   if (text) $.ui.toast(text.split('\n')[0])
 }
 
-async function pickGroup($: any, name: string) {
-  const clean = name.trim()
-  if (!clean) return
-  await closePane($, CARD)
-  $.ui.toast(await setGroup($, clean))
-}
-
-async function leaveGroup($: any) {
-  await closePane($, CARD)
-  $.ui.toast(await setGroup($, undefined))
-}
-
 async function rename($: any, name: string) {
   await setName($, name)
   $.ui.toast(`Nom : ${name.trim()}`)
@@ -99,6 +87,15 @@ async function pickGroupRow($: any, group: string) {
   await $.ui.close({ id: LIST })
   await update($, search, () => '')
   $.ui.toast(await openGroup($, group))
+}
+
+// Fermer les onglets du groupe : refusé si un membre travaille ; un second appui ferme quand même.
+let isCloseArmed = false
+async function closeMyGroup($: any) {
+  const text = await closeGroup($, isCloseArmed)
+  isCloseArmed = text.startsWith('Refusé')
+  $.ui.toast(text)
+  $.ui.invalidate('ui.render')
 }
 
 // Le choix d'un rôle, dans le panneau /role ou dans /me : les fiches du groupe
@@ -135,14 +132,6 @@ async function rolePicker($: any, e: any, pane: string) {
         </Button>
       )}
       {isNew && <Text color="warning">Entrée : créer la fiche « {typed.trim()} »{focus ?? S.dirGroup ? ` dans le groupe « ${focus ?? S.dirGroup} »` : ''}</Text>}
-      {pane === ROLE_PANE && (
-        <Box gap={2}>
-          <Button key="role:stack" plain onPress={() => update($, view, () => 'stack')}>
-            <Text dimColor>▸ consignes injectées : {stackSummary()}</Text>
-          </Button>
-          <Button key="role:memory" plain onPress={() => openMemory($)}><Text dimColor>▸ mémoire</Text></Button>
-        </Box>
-      )}
     </Box>
   )
 }
@@ -176,8 +165,6 @@ async function ficheView($: any, e: any) {
       <Box gap={2}>
         <Button key="fiche:edit" plain autoFocus onPress={() => editFile($, S.fiche!.path)}>✎ modifier</Button>
         <Button key="fiche:other" plain onPress={() => update($, view, () => 'role')}><Text dimColor>▸ changer de rôle</Text></Button>
-        <Button key="fiche:stack" plain onPress={() => update($, view, () => 'stack')}><Text dimColor>▸ consignes injectées : {stackSummary()}</Text></Button>
-        <Button key="fiche:memory" plain onPress={() => openMemory($)}><Text dimColor>▸ mémoire</Text></Button>
       </Box>
       <Text>{fiche.text}</Text>
     </Box>
@@ -218,7 +205,7 @@ async function stackView($: any, e: any, current: string) {
           {one.path.replace(S.home, '~')}<Text dimColor> · {one.kind}{one.parent ? ' · importé' : ''} · {Math.round(one.content.length / 100) / 10} k</Text>
         </Button>
       ))}
-      {back('card', S.fiche ? 'la fiche' : 'le choix du rôle')}
+      {back('card', 'la session')}
     </Box>
   )
 }
@@ -247,7 +234,7 @@ async function memoryView($: any, e: any) {
   const back = (
     <Box gap={2}>
       <Button key="memory:refresh" plain onPress={() => openMemory($)}><Text dimColor>↻ relire</Text></Button>
-      <Button key="memory:back" plain onPress={() => update($, view, () => 'card')}><Text dimColor>◂ {S.fiche ? 'la fiche' : 'le choix du rôle'}</Text></Button>
+      <Button key="memory:back" plain onPress={() => update($, view, () => 'card')}><Text dimColor>◂ la session</Text></Button>
     </Box>
   )
   if (!memory || 'error' in memory) return <Box flexDirection="column"><Text>{memory?.error ?? 'Pas encore lue.'}</Text>{back}</Box>
@@ -279,46 +266,21 @@ async function memoryView($: any, e: any) {
   )
 }
 
-async function groupPicker($: any, e: any) {
-  const { Box, Text, Input, Button } = $.ui.resolve(e)
-  const typed = await read($, filter)
-  const now = await $.clock.now()
-  const all = await entries($)
-  const groups = [...new Set(all.map(one => one.group).filter((one): one is string => !!one))].sort((a, b) => a.localeCompare(b, 'fr'))
-  const shown = groups.filter(one => key(one).includes(key(typed)))
-  const isNew = typed.trim() && !groups.some(one => key(one) === key(typed.trim()))
-  return (
-    <Box flexDirection="column">
-      <Text dimColor>{S.group ? `Groupe actuel : ${S.group}` : 'Pas de groupe'} · le groupe s'applique à toute la fenêtre</Text>
-      <Input key="group" label="Groupe" placeholder="filtrer, ou nom d'un nouveau groupe" autoFocus submitLabel={isNew ? 'créer' : 'rejoindre'}
-        value={typed}
-        onInput={(value: string) => void update($, filter, () => value)}
-        onSubmit={(value: string) => void pickGroup($, shown.length === 1 && !isNew ? shown[0]! : value)} />
-      {shown.map(one => {
-        const alive = all.filter(entry => entry.group === one && isAlive(entry, now)).length
-        return (
-          <Button key={`group:${one}`} plain onPress={() => pickGroup($, one)}>
-            {one}<Text dimColor> · {alive} ouverte(s){S.group === one ? ' (actuel)' : ''}</Text>
-          </Button>
-        )
-      })}
-      {S.group && <Button key="group:-" plain onPress={() => leaveGroup($)}>(aucun groupe)<Text dimColor> · sortir la fenêtre de « {S.group} »</Text></Button>}
-      {isNew && <Text color="warning">Entrée : créer le groupe « {typed.trim()} »</Text>}
-    </Box>
-  )
-}
-
 async function cardPane($: any, e: any) {
   const { Box, Text, Input, Button } = $.ui.resolve(e)
   return (
     <Box flexDirection="column">
-      <Input key="name" label="Nom : " value={S.name ?? ''} placeholder="nom de la session" autoFocus submitLabel="renommer"
+      <Input key="name" label="Nom" value={S.name ?? ''} placeholder="nom de la session" autoFocus submitLabel="renommer"
         onSubmit={(value: string) => void rename($, value)} />
       <Button key="to-role" plain onPress={() => update($, view, () => 'role')}>
-        Rôle : {S.fiche?.name ?? S.role ?? '(aucun)'}<Text dimColor>  ▸ changer</Text>
+        Rôle : {S.fiche ? titleOf(S.fiche) : S.role ?? '(aucun)'}<Text dimColor>  ▸ changer (la fiche : /role)</Text>
       </Button>
-      <Button key="to-group" plain onPress={() => update($, view, () => 'group')}>
-        Groupe : {S.group ?? '(aucun)'}<Text dimColor>  ▸ changer</Text>
+      <Text>Groupe : {S.group ?? '(aucun)'}<Text dimColor>{S.group ? (S.fiche?.group ? '  (celui du rôle)' : '  (celui du dossier)') : isTransverse() ? '  (rôle transverse)' : ''}</Text></Text>
+      <Button key="to-stack" plain onPress={() => update($, view, () => 'stack')}>
+        Consignes reçues : {stackSummary()}<Text dimColor>  ▸ voir</Text>
+      </Button>
+      <Button key="to-memory" plain onPress={() => openMemory($)}>
+        Mémoire{S.memoryWarn ? <Text color="warning"> : {S.memoryWarn}</Text> : ''}<Text dimColor>  ▸ voir</Text>
       </Button>
       <Text dimColor>Profil {S.profile} · {S.cwd}{S.term ? ` · onglet ${S.term.order + 1}` : ''} · id {S.sid.slice(0, 8)}</Text>
       <Text dimColor>/sessions : toutes les sessions · Échap : fermer</Text>
@@ -375,12 +337,17 @@ async function listPane($: any, e: any) {
   }
   return (
     <Box flexDirection="column">
-      <Input key="search" label="Chercher : " placeholder="nom, rôle, groupe ou dossier" autoFocus value={typed}
+      <Input key="search" label="Chercher" placeholder="nom, rôle, groupe ou dossier" autoFocus value={typed}
         onInput={(value: string) => void update($, search, () => value)}
         onSubmit={() => void (first && pickSession($, first))} />
       {rows}
       {hidden > 0 && <Text dimColor>… {hidden} autres : tape pour filtrer</Text>}
-      <Text dimColor>{cut('', '↑↓ choisir · Entrée : aller (rouvrir si fermée) · Échap : fermer')}</Text>
+      {S.group && (
+        <Button key="close-group" plain onPress={() => closeMyGroup($)}>
+          <Text dimColor>✕ {isCloseArmed ? `fermer quand même les onglets de « ${S.group} »` : `fermer les onglets de « ${S.group} » (cette session en dernier)`}</Text>
+        </Button>
+      )}
+      <Text dimColor>{cut('', '↑↓ choisir · Entrée : aller (rouvrir si fermée), sur un groupe : rouvrir ses sessions fermées · Échap : fermer')}</Text>
     </Box>
   )
 }
@@ -460,12 +427,11 @@ export const register: Register = on => {
     WAKE.isBackgroundOn = background === 'on'
     await loadIdentity($)
     S.isStarted = true
-    S.group = S.dirGroup ?? S.group
-    await $.command.register({ name: 'me', description: 'Cette session : nom, rôle, groupe (voir, modifier)' })
-    await $.command.register({ name: 'sessions', description: 'Toutes les sessions : chercher, rouvrir', argumentHint: '[recherche]' })
-    await $.command.register({ name: 'role', description: 'Le rôle de cette session : /role <nom>, ou /role pour choisir', argumentHint: '<nom>' })
-    await $.command.register({ name: 'group', description: 'Le groupe de cette fenêtre : /group <nom> | open <nom> | close [--force] | - (aucun)', argumentHint: '[<nom> | open <nom> | close | -]' })
-    // Les noms des outils (WRITE_TOOL, ROLE_TOOL, TODO_TOOL, TASK_TOOL de state.ts) sont écrits ici en
+    S.group = groupOf()
+    await $.command.register({ name: 'me', description: 'Cette session : nom, rôle, groupe, consignes reçues, mémoire' })
+    await $.command.register({ name: 'sessions', description: 'Toutes les sessions : chercher, aller à, rouvrir ; ouvrir ou fermer un groupe', argumentHint: '[recherche]' })
+    await $.command.register({ name: 'role', description: 'Les fiches de rôle : /role <nom> pour en prendre une, /role pour lire et modifier la sienne', argumentHint: '<nom>' })
+    // Les noms des outils (WRITE_TOOL, ROLE_TOOL, TASK_TOOL, ASK_TOOL de state.ts) sont écrits ici en
     // toutes lettres : le contrôle du mod veut lire dans ce fichier ce que $.tool.register déclare.
     await $.tool.register({
       name: 'send',
@@ -510,7 +476,7 @@ export const register: Register = on => {
       description: 'Tes tâches, remises sous tes yeux à chaque tour ; celles que tu crées s\'affichent au-dessus de l\'invite de la personne, ses messages non. '
         + 'Chaque message qu\'elle tape y entre comme demande, et se ferme seul à la fin du tour qui y répond s\'il est encore à faire. '
         + 'Un travail qui dure : découpe-le en tâches (create), à l\'impératif et dans tes mots, passe chacune en cours puis faite (completed) ; dropped si tu y renonces. '
-        + 'Ce que tu attends de la personne : l\'outil ' + TASK_TOOL + ', pas celui-ci. create, update, list, get.',
+        + 'Ce que tu attends de la personne : l\'outil ' + ASK_TOOL + ', pas celui-ci. create, update, list, get.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -528,7 +494,7 @@ export const register: Register = on => {
       isDeferred: false,
       description: 'Ce que tu veux de la personne sans t\'arrêter : une question qui peut attendre (ask, avec les 2 ou 3 réponses que tu proposes, la recommandée d\'abord), '
         + 'ou ce qu\'elle doit lire et n\'a sans doute pas vu (tell). Affiché dans un bandeau au-dessus de son invite jusqu\'à ce qu\'elle y réponde ; sa réponse t\'arrive comme un message. '
-        + 'Urgent, ou tu ne peux plus avancer sans elle : AskUserQuestion. Tes propres tâches : l\'outil ' + TODO_TOOL + '. '
+        + 'Urgent, ou tu ne peux plus avancer sans elle : AskUserQuestion. Tes propres tâches : l\'outil ' + TASK_TOOL + '. '
         + 'Pour une autre session : l\'outil ' + WRITE_TOOL + '. close : retirer ce qui n\'a plus lieu d\'être ; list : ce qui l\'attend.',
       inputSchema: {
         type: 'object',
@@ -612,7 +578,7 @@ export const register: Register = on => {
 
   on('tool.run', { tool: 'mcp__session__task' as any }, async ($, e: any) => {
     try {
-      checkParams(e, TODO_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result'])
+      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result'])
       return { result: await todoTool($, e) }
     } catch (err: any) {
       return { deny: err?.message ?? String(err) }
@@ -620,7 +586,7 @@ export const register: Register = on => {
   })
   on('tool.run', { tool: 'mcp__session__ask' as any }, async ($, e: any) => {
     try {
-      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'text', 'options'])
+      checkParams(e, ASK_TOOL, ['action', 'id', 'subject', 'text', 'options'])
       return { result: await taskTool($, e) }
     } catch (err: any) {
       return { deny: err?.message ?? String(err) }
@@ -725,13 +691,14 @@ export const register: Register = on => {
     const toggleOther = (id: number) => { T.otherFor = T.otherFor === id ? undefined : id; $.ui.invalidate('ui.render') }
     return (
       <Box flexDirection="column">
+        {T.mine.length > 0 && <Text dimColor>Ce que la session fait</Text>}
         {T.mine.slice(0, MINE_SHOWN).map(one => (
           <Text key={`mine:${one.id}`} dimColor wrap="truncate-end">{one.status === 'in_progress' ? '◐' : '○'} {clip(one.subject, 150)}</Text>
         ))}
         {T.mine.length > MINE_SHOWN && <Text dimColor>  +{T.mine.length - MINE_SHOWN} à faire</Text>}
         {task && (
           <Box flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1}>
-            <Text dimColor wrap="truncate-end">{T.band.length > 1 ? `${T.bandAt + 1}/${T.band.length} t'attendent · ` : 'T\'attend · '}chiffre (invite vide) ou Maj+chiffre : choisir · 0 : autre réponse, tapée dans l'invite</Text>
+            <Text dimColor wrap="truncate-end"><Text bold color="warning">{T.band.length > 1 ? `T'attend (${T.bandAt + 1}/${T.band.length})` : 'T\'attend'}</Text> · chiffre (invite vide) ou Maj+chiffre : choisir · 0 : autre réponse, tapée dans l'invite</Text>
             {task.isRequest
               ? <Text><Text bold>Ta demande</Text><Text dimColor> ({hhmm(task.createdAt)})</Text> : {isFull ? plain(asked) : cut(plain(asked), BAND_MAX / 2)}</Text>
               : <Text bold>{clip(task.subject, 300)}</Text>}
@@ -787,30 +754,15 @@ export const register: Register = on => {
     return S.fiche && key(S.fiche.name) === key(asked) ? { text, context: [ficheText()] } : { text }
   })
 
-  on('command.run', { command: 'group' }, async ($, e) => {
-    const [word = '', ...rest] = e.args.trim().split(/\s+/)
-    const arg = rest.join(' ')
-    S.term = await where($).catch(() => undefined)
-    S.termAt = await $.clock.now()
-    await syncGroup($)
-    if (!word) return { text: S.group ? `Groupe « ${S.group} » :\n\n${await listText($, S.group)}` : 'Pas de groupe : /group <nom> nomme cette fenêtre.' }
-    if (word === 'open') return { text: arg ? await openGroup($, arg) : 'Lequel ? /group open <nom>' }
-    if (word === 'close') return { text: await closeGroup($, arg === '--force') }
-    if (word === '-') return { text: await setGroup($, undefined) }
-    return { text: await setGroup($, e.args.trim()) }
-  })
-
-  // « /role h… », « /group open h… » : les noms connus, espaces compris.
+  // « /role h… » : les noms connus, espaces compris.
   on('prompt.autocomplete', async ($, e, next) => {
     const out = await next(e)
     const before = e.text.slice(0, e.cursor)
-    const found = /^\/(role|group open|group) (.*)$/.exec(before)
+    const found = /^\/role (.*)$/.exec(before)
     if (!found) return out
-    const typed = found[2] ?? ''
-    const all = found[1] === 'role' ? await roles($) : []
-    const options: { name: string; description: string }[] = found[1] === 'role'
-      ? rolesOf(all, focusGroup(all)).map(one => ({ name: one.name, description: one.group ? `rôle · ${one.group}` : 'rôle transverse' }))
-      : [...new Set((await entries($)).map(one => one.group).filter((one): one is string => !!one))].map(name => ({ name, description: 'groupe' }))
+    const typed = found[1] ?? ''
+    const all = await roles($)
+    const options = rolesOf(all, focusGroup(all)).map(one => ({ name: one.name, description: one.group ? `rôle · ${one.group}` : 'rôle transverse' }))
     const mine = options
       .filter(one => key(one.name).startsWith(key(typed)) && key(one.name) !== key(typed))
       .map(one => ({ text: one.name.slice(typed.length - e.token.length), label: one.name, description: one.description }))
@@ -819,15 +771,14 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: ROLE_PANE }, async ($, e) => {
     const current = await read($, view)
-    if (current === 'stack' || current.startsWith('file:')) return stackView($, e, current)
-    if (current === 'memory') return memoryView($, e)
     return S.fiche && current !== 'role' ? ficheView($, e) : rolePicker($, e, ROLE_PANE)
   })
 
   on('ui.render', { component: 'Pane', requestId: CARD }, async ($, e) => {
     const current = await read($, view)
     if (current === 'role') return rolePicker($, e, CARD)
-    if (current === 'group') return groupPicker($, e)
+    if (current === 'stack' || current.startsWith('file:')) return stackView($, e, current)
+    if (current === 'memory') return memoryView($, e)
     return cardPane($, e)
   })
 
