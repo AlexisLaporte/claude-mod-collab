@@ -69,19 +69,7 @@ The card is sent to the model as an instruction file: present at start, on `--re
 
 ## Terminal
 
-The mod knows no terminal: it runs an adapter, a small program with three commands (`where` the session runs, `open` tabs to reopen closed sessions, `close` a woken session's tab), documented at the top of [`terminals/kitty`](terminals/kitty). The default one, [`terminals/default`](terminals/default), uses the machine's default terminal (`xdg-terminal-exec`, else `x-terminal-emulator`, else `$TERMINAL`; Terminal.app on macOS): a reopened session gets a window of its own, and closing it stops its `claude` process. Inside [kitty](https://sw.kovidgoyal.net/kitty/) with remote control enabled (`allow_remote_control`, `listen_on`), it hands over to [`terminals/kitty`](terminals/kitty), which opens tabs in the group's window. `SESSION_TERMINAL` names another adapter, and an empty `SESSION_TERMINAL` runs the mod without any: closed sessions then read their mail when the person reopens them.
-
-## After a reboot
-
-`bin/restore` reopens the sessions that were open when the machine shut down, window by window as they were (a window may hold several groups), tabs in their order; a session whose window is unknown joins those of its group (`--dry-run` lists them). A session lost earlier, by a crash, is left alone. To run it at login, put this in `~/.config/autostart/claude-sessions-restore.desktop`:
-
-```
-[Desktop Entry]
-Type=Application
-Name=Claude Code sessions
-Exec=/path/to/claude-mod-collab/bin/restore
-X-GNOME-Autostart-Delay=20
-```
+The mod knows no terminal: it runs an adapter, a small program with three commands (`where` the session runs, `open` tabs to reopen closed sessions, `close` a woken session's tab), documented at the top of [`terminals/kitty`](terminals/kitty). The default one, [`terminals/default`](terminals/default), uses the machine's default terminal (`xdg-terminal-exec`, else `x-terminal-emulator`, else `$TERMINAL`; Terminal.app on macOS): a reopened session gets a window of its own, and closing it stops its `claude` process. Inside [kitty](https://sw.kovidgoyal.net/kitty/) with remote control enabled (`allow_remote_control`, `listen_on`), or when kitty is the default terminal, it hands over to [`terminals/kitty`](terminals/kitty), which opens tabs in the group's window. `SESSION_TERMINAL` names another adapter, and an empty `SESSION_TERMINAL` runs the mod without any: closed sessions then read their mail when the person reopens them.
 
 ## State
 
