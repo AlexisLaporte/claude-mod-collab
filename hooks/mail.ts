@@ -55,7 +55,7 @@ export function inboxDir(sid: string) {
 }
 
 // La boîte d'un rôle qu'aucune session n'a encore tenu : la première qui le prend la relève.
-function roleInboxDir(role: string) {
+export function roleInboxDir(role: string) {
   return `${S.base}/inbox/role-${encodeURIComponent(key(role))}`
 }
 
