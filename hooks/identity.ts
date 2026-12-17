@@ -62,7 +62,8 @@ export async function loadIdentity($: any, isAdopted = false, left?: string) {
   S.name = (await lastTitle($, S.transcript, 16 * CHUNK)) ?? argAfter(args, ['-n', '--name']) ?? mine?.name
   S.role = mine?.role ?? (await readJson($, `${S.home}/.local/state/fiche-role/sessions/${S.sid}.json`))?.role
   if (S.role) return
-  const resumed = argAfter(args, ['-r', '--resume'])
+  // --resume prend un identifiant ou le chemin du transcript (claude --fork-session, service d'arrière-plan).
+  const resumed = argAfter(args, ['-r', '--resume'])?.replace(/^.*\//, '').replace(/\.jsonl$/, '')
   if (resumed && resumed !== S.sid) {
     const parent = await readEntry($, resumed)
     S.role = parent?.role

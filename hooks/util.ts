@@ -43,12 +43,12 @@ export async function lastTitle($: any, path: string, depth: number): Promise<st
   return undefined
 }
 
+// Les arguments de lancement du processus Claude Code de la session (S.pid).
 export async function launchArgs($: any): Promise<string[]> {
-  try {
-    return (await $.fs.read('/proc/self/cmdline')).split('\u0000')
-  } catch {
-    return []
-  }
+  if (!S.pid) throw new Error('processus de la session inconnu : arguments de lancement illisibles')
+  const out = await $.process.run(['cat', `/proc/${S.pid}/cmdline`])
+  if (out.exitCode !== 0) throw new Error(`/proc/${S.pid}/cmdline : ${out.stderr.trim()}`)
+  return out.stdout.split('\u0000')
 }
 
 export function argAfter(args: string[], flags: string[]) {
