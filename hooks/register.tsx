@@ -565,8 +565,11 @@ export const register: Register = on => {
       $.ui.invalidate('ui.render')
       if (said) return next({ ...e, text: `La personne a répondu sur ta tâche, depuis le bandeau :\n${said}` } as any)
     }
-    T.isPersonTurn = (kind === 'composer' || kind === 'bridge') && !S.isMailTurn && !(e as any).isMeta && !(e as any).command
-    if (T.isPersonTurn && !S.isOneShot) await personSays($, String((e as any).text ?? '')).catch(err => $.ui.toast(`session, tâches : ${err?.message ?? err}`))
+    // Une fois tapé par la personne, le tour reste le sien jusqu'à sa fin, même si une
+    // notification (tâche de fond, sous-agent) s'insère ensuite : ses demandes s'y ferment.
+    const isPerson = (kind === 'composer' || kind === 'bridge') && !S.isMailTurn && !(e as any).isMeta && !(e as any).command
+    T.isPersonTurn = T.isPersonTurn || isPerson
+    if (isPerson && !S.isOneShot) await personSays($, String((e as any).text ?? '')).catch(err => $.ui.toast(`session, tâches : ${err?.message ?? err}`))
     await refreshFiche($).catch(() => undefined)
     return next(e)
   })
@@ -674,7 +677,7 @@ export const register: Register = on => {
       S.lastTurnAt = await $.clock.now()
       await writeEntry($).catch(() => undefined)
       if (!S.isOneShot && e.reason !== 'aborted') {
-        await turnEnds($, String(out.text ?? '')).catch(() => undefined)
+        await turnEnds($, String(out.text ?? '')).catch(err => $.ui.toast(`session, tâches : ${err?.message ?? err}`))
         await signalWaiting($).catch(err => $.ui.toast(`session, SESSION_WAITING_CMD : ${err?.message ?? err}`))
       }
       T.isPersonTurn = false
