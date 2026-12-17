@@ -1,5 +1,5 @@
 {
-  "name": "claude-mod-session",
+  "name": "claude-mod-collab",
   "owner": { "name": "Alexis Laporte" },
-  "plugins": [{ "name": "session", "source": "./" }]
+  "plugins": [{ "name": "collab", "source": "./" }]
 }

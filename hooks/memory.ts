@@ -9,7 +9,7 @@ import { S } from './state'
 // L'index : une ligne courte par mémoire ; au-delà, il est devenu un contenu.
 const INDEX_MAX_CHARS = 8000
 const INDEX_MAX_LINES = 120
-// Un fichier de mémoire au-delà : un journal, à scinder ou dégraisser (skill session:memory).
+// Un fichier de mémoire au-delà : un journal, à scinder ou dégraisser (skill collab:memory).
 const FILE_MAX_BYTES = 10 * 1024
 
 export type MemoryFile = { name: string; path: string; size: number }

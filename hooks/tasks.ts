@@ -29,7 +29,7 @@ const PERSON_HAS_IT: TaskStatus[] = ['to_you', 'to_read']
 // Juste après un rechargement du mod, son état n'est pas encore relu : la liste
 // d'une session sans rôle serait prise pour la sienne, d'où l'erreur.
 export function taskOwner(role: string | undefined = S.role): string {
-  if (!S.base || !S.sid || !S.isStarted) throw new Error('Le mod session redémarre : réessaie dans quelques secondes.')
+  if (!S.base || !S.sid || !S.isStarted) throw new Error('Le mod collab redémarre : réessaie dans quelques secondes.')
   return role ? `role-${key(role)}` : `sid-${S.sid}`
 }
 

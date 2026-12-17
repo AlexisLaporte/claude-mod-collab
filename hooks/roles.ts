@@ -109,7 +109,7 @@ async function createRole($: any, name: string) {
   await $.prompt.submit({
     text: `Rédige avec moi la fiche de rôle « ${name} » de cette session, d'après ${model}${examplesText(examplesFor(await roles($), name, groupName))}. ` +
       `Pose-moi d'abord tes questions (rôle, périmètre, hors périmètre, superviseur, accords), puis montre-moi le texte. ` +
-      `Après mon accord seulement, écris-le dans « ${dir}/${name}.md » : le mod session donne alors ce rôle à la session tout seul.${tree}`,
+      `Après mon accord seulement, écris-le dans « ${dir}/${name}.md » : le mod collab donne alors ce rôle à la session tout seul.${tree}`,
   })
 }
 

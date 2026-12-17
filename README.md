@@ -1,4 +1,4 @@
-# claude-mod-session
+# claude-mod-collab
 
 A [Claude Code](https://claude.com/claude-code) mod for people who run many long-lived sessions side by side. Each session gets a **role** (a role card) and the **group** of that role, separate from its free name, and sessions can write to each other by role.
 
@@ -20,7 +20,7 @@ The interface text is in French.
 - A tool for the model, `send`, sends a message to another session by role (its card's id) or, for a session with no role, by its id (first 8 characters), never by its name, which is free and changes; even a closed one: the message waits in its mailbox and is read as a turn when the session is open and free, under a one-line header that names the sender (its role, the address to reply to, and its session name) and says the message is not the person's approval for an irreversible or outward step. It can also wake a closed session: `wake: "tab"` reopens it in a tab of its group's window, `wake: "background"` resumes it in the background (`claude --bg`), with no window, for a one-off task. Above 35 open sessions or under 4 GB of free memory (`SESSION_WAKE_MAX_OPEN` and `SESSION_WAKE_MIN_FREE_GB` set other limits for the machine), the wake is deferred: it goes out by itself once the machine is back under those limits, one session at a time and at most one a minute across the machine. A wake never reopens a conversation a Claude Code process still holds (its command line names it, or its transcript was written in the last two minutes), even when its registry entry looks closed. A woken session closes (or stops) by itself after 30 minutes without activity unless the person takes it over.
 
 `SESSION_WAKE_BACKGROUND=off` turns off waking a session in the background, without a window: `send` then only offers `wake: "tab"`, and a background wake that was put off for later opens a tab instead.
-- Memory (Claude Code's automatic memory, `projects/<folder>/memory/`). The line under the prompt warns when it is heavy: its `MEMORY.md` index, read at every session, over 8,000 characters or 120 lines, or a memory file over 10 KB. `/role` ▸ mémoire lists its files from the heaviest, each opening in the desktop editor, with what `drift-lint` finds in them: dead paths, memories missing from the index, files grown into logs, projects that say « pending » for months, broken frontmatter. The `/session:memory` skill guides the agent through cleaning it, then writing to it (pointers to the durable knowledge, personal preferences). `bin/drift-lint` (Python 3, no dependency) also checks a repository's `CLAUDE.md` and `docs/`: `drift-lint docs [path]`, `drift-lint memory [--all]`.
+- Memory (Claude Code's automatic memory, `projects/<folder>/memory/`). The line under the prompt warns when it is heavy: its `MEMORY.md` index, read at every session, over 8,000 characters or 120 lines, or a memory file over 10 KB. `/role` ▸ mémoire lists its files from the heaviest, each opening in the desktop editor, with what `drift-lint` finds in them: dead paths, memories missing from the index, files grown into logs, projects that say « pending » for months, broken frontmatter. The `/collab:memory` skill guides the agent through cleaning it, then writing to it (pointers to the durable knowledge, personal preferences). `bin/drift-lint` (Python 3, no dependency) also checks a repository's `CLAUDE.md` and `docs/`: `drift-lint docs [path]`, `drift-lint memory [--all]`.
 - A session with no role gets a reminder above the prompt. A warning shows when two live sessions hold the same role.
 
 ## Role cards
@@ -79,7 +79,7 @@ The mod knows no terminal: it runs an adapter, a small program with three comman
 [Desktop Entry]
 Type=Application
 Name=Claude Code sessions
-Exec=/path/to/claude-mod-session/bin/restore
+Exec=/path/to/claude-mod-collab/bin/restore
 X-GNOME-Autostart-Delay=20
 ```
 
@@ -90,10 +90,10 @@ Everything is kept under `~/.local/state/claude-pool/`: one entry per session, o
 ## Install
 
 ```
-claude plugin install session --marketplace AlexisLaporte/claude-mod-session
+claude plugin install collab --marketplace AlexisLaporte/claude-mod-collab
 ```
 
-Or from a clone: `claude --plugin-dir /path/to/claude-mod-session`, or set `CLAUDE_CODE_PLUGIN_DIRS` to that path.
+Or from a clone: `claude --plugin-dir /path/to/claude-mod-collab`, or set `CLAUDE_CODE_PLUGIN_DIRS` to that path.
 
 ## License
 

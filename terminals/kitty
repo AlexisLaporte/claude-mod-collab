@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Adaptateur de terminal du mod « session », pour kitty.
+"""Adaptateur de terminal du mod « collab », pour kitty.
 
 Le mod n'appelle que ce script : il ne connaît pas kitty. Le contrat, commun à
 tout adaptateur (variable SESSION_TERMINAL pour en donner un autre) :

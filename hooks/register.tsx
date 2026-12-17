@@ -19,7 +19,7 @@ import { clip, cut, hhmm, key, launchArgs, plain } from './util'
 // Au-delà, le bandeau montre une réponse réduite, avec « 8. Voir tout ».
 const BAND_MAX = 1200
 
-// Mod « session » : chaque session Claude Code a un nom, un rôle et un groupe,
+// Mod « collab » : chaque session Claude Code a un nom, un rôle et un groupe,
 // attachés à son identifiant (ils survivent à la reprise et au résumé).
 // - Le nom : celui de /rename, par lequel les autres sessions la trouvent.
 // - Le rôle : sa fiche « <rôle>.md », dans un dossier « .claude/roles » (ceux
@@ -43,20 +43,20 @@ const BAND_MAX = 1200
 
 const BEAT_MS = 5000
 const ROLE_PANE = 'role'
-const filter = atom({ plugin: 'session', key: 'filter' } as const, '', { shape: 'filter-1' })
-const view = atom({ plugin: 'session', key: 'view' } as const, 'card', { shape: 'view-1' })
+const filter = atom({ plugin: 'collab', key: 'filter' } as const, '', { shape: 'filter-1' })
+const view = atom({ plugin: 'collab', key: 'view' } as const, 'card', { shape: 'view-1' })
 // Le choix du rôle montre tous les groupes, et non le seul groupe de la session.
 // L'heure du premier message de la personne dans le tour en cours (0 : le tour n'est pas le sien).
 // Dans l'état de session et non dans le module : une nouvelle version du mod, chargée en plein
 // tour, ne doit pas lui faire oublier que le tour est celui de la personne.
-const personTurn = atom({ plugin: 'session', key: 'personTurn' } as const, 0, { shape: 'person-turn-1' })
-const everyRole = atom({ plugin: 'session', key: 'everyRole' } as const, false, { shape: 'every-role-1' })
+const personTurn = atom({ plugin: 'collab', key: 'personTurn' } as const, 0, { shape: 'person-turn-1' })
+const everyRole = atom({ plugin: 'collab', key: 'everyRole' } as const, false, { shape: 'every-role-1' })
 // Les fichiers d'instructions envoyés au dernier tour, dans l'ordre (prompt.context) : la pile que /role montre.
 // Gardés aussi dans l'état de session (stack), relus au rechargement du mod : sans quoi une
 // nouvelle version laisse la pile vide jusqu'au tour suivant.
 type Injected = { path: string; kind: string; content: string; parent?: string }
 let injected: Injected[] = []
-const stack = atom({ plugin: 'session', key: 'stack' } as const, [] as Injected[], { shape: 'stack-1' })
+const stack = atom({ plugin: 'collab', key: 'stack' } as const, [] as Injected[], { shape: 'stack-1' })
 
 
 // ---------- Panneaux ----------
@@ -225,7 +225,7 @@ async function openMemory($: any) {
 const LEVEL = { error: '✗', warn: '⚠' } as const
 
 // Les fichiers de mémoire, du plus lourd au plus léger, et ce que drift-lint y relève ;
-// un fichier s'ouvre dans l'éditeur. Le nettoyage guidé : skill session:memory.
+// un fichier s'ouvre dans l'éditeur. Le nettoyage guidé : skill collab:memory.
 async function memoryView($: any, e: any) {
   const { Box, Text, Button } = $.ui.resolve(e)
   const room = Math.max(6, (e.viewport?.rows ?? 24) - 8)
@@ -258,7 +258,7 @@ async function memoryView($: any, e: any) {
           {one.name}<Text dimColor> · {Math.round(one.size / 100) / 10} k</Text>
         </Button>
       ))}
-      <Text dimColor>Nettoyer avec l'agent : /session:memory</Text>
+      <Text dimColor>Nettoyer avec l'agent : /collab:memory</Text>
       {back}
     </Box>
   )
