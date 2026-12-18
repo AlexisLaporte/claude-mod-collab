@@ -285,6 +285,29 @@ export async function turnEnds($: any, answer: string) {
   await refreshTasks($)
 }
 
+// Le début d'un tour : une demande tapée pendant le tour d'avant (mise en file, prompt.submit
+// est passé alors) a pu être fermée par la fin de ce tour-là, avec sa réponse à lui. Si ce tour-ci
+// part de son texte, elle est à lui : elle repasse à faire, et sa fin lui donnera sa vraie réponse.
+export async function turnTakes($: any, text: string): Promise<boolean> {
+  const first = text.trim().split('\n')[0] ?? ''
+  if (text.trim().length < REQUEST_MIN) return false
+  const subject = first.length > 120 ? `${first.slice(0, 119)}…` : first
+  const now = await $.clock.now()
+  const list = await readTasks($)
+  const task = [...list.tasks].reverse().find(one => one.isRequest && one.subject === subject &&
+    (one.status === 'completed' || one.status === 'to_read') && now - one.createdAt < REQUEST_TAKEN_MS)
+  if (!task) return false
+  task.status = 'pending'
+  task.answer = undefined
+  task.updatedAt = now
+  if (list.unseen) list.unseen = list.unseen.filter(id => id !== task.id)
+  await writeTasks($, list)
+  await refreshTasks($)
+  return true
+}
+// Au-delà, un texte identique est une nouvelle demande, pas celle mise en file.
+const REQUEST_TAKEN_MS = 15 * 60 * 1000
+
 // Un tour fini alors qu'une question attend la personne : la commande du poste
 // (SESSION_WAITING_CMD, par exemple la cloche de l'onglet kitty) le lui signale.
 export async function signalWaiting($: any) {

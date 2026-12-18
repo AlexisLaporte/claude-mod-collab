@@ -11,7 +11,7 @@ import { machineName, writeEntry } from './registry'
 import { archiveRole, chooseRole, currentRoleText, ficheText, readRole, readRoleTasks, refreshFiche, rolesText, takeRole } from './roles'
 import { G, ROLE_TOOL, S, T, ASK_TOOL, TASK_TOOL, WRITE_TOOL, type Task } from './state'
 import { statusRow, showStatus } from './status'
-import { MINE_SHOWN, answerTask, bandAct, personSays, refreshTasks, signalWaiting, taskOwner, taskTool, tasksPath, todoTool, turnEnds } from './tasks'
+import { MINE_SHOWN, answerTask, bandAct, personSays, refreshTasks, signalWaiting, taskOwner, taskTool, tasksPath, todoTool, turnEnds, turnTakes } from './tasks'
 import { where } from './terminal'
 import { tick } from './tick'
 import { checkMemory, memoryDir, memoryReport, type MemoryReport } from './memory'
@@ -101,11 +101,40 @@ function bandControls($: any, e: any, task: Task, isBig: boolean, isInputShown: 
         onPress={() => void bandAnswer($, task.id, task.status === 'to_you' ? NO_ANSWER : undefined)} />
     </Box>,
     isOther && isInputShown && <Text key="band:hint" color="warning">{isBig
-      ? 'Écris ta réponse ici, puis Entrée ; Tab pour aller aux boutons, Échap pour fermer.'
+      ? 'Écris ta réponse ici, puis Entrée ; Maj+chiffre pour un bouton, Échap pour fermer.'
       : 'Écris ta réponse dans ce champ, puis Entrée (0. Annuler : fermer le champ).'}</Text>,
     isOther && isInputShown && <Input key={`band:other:${task.id}`} autoFocus label="Autre réponse" placeholder="texte libre, envoyé à la session (Entrée)"
       onSubmit={(value: string) => { if (value.trim()) void bandAnswer($, task.id, value.trim()) }} />,
   ]
+}
+
+// Maj + chiffre : le bouton de ce chiffre, dans le bandeau ou dans le panneau en grand (isBig), où
+// 8 referme. Mêmes touches que les boutons : Maj+9 écarte (Maj est voulu, pas une faute de frappe).
+async function bandKey($: any, e: any, next: any, isBig: boolean) {
+  const task = T.band[T.bandAt]
+  const digit = /^[0-9]$/.test(e.key) ? Number(e.key) : undefined
+  if (!task || !e.shift || digit === undefined) return next(e)
+  if (digit === 0) {
+    if (!isBig) await openOther($, task.id)
+    return {}
+  }
+  if (digit === 8) {
+    await (isBig ? $.ui.close({ id: BAND_PANE }) : openBandBig($))
+    return {}
+  }
+  if (digit === 7) {
+    if (T.band.length > 1) bandNext($)
+    return {}
+  }
+  if (digit === 9) {
+    await bandAnswer($, task.id, task.status === 'to_you' ? NO_ANSWER : undefined)
+    return {}
+  }
+  const choices = task.status === 'to_you' ? (task.options ?? []) : ['Lu']
+  const label = choices[digit - 1]
+  if (label === undefined) return next(e)
+  await bandAnswer($, task.id, task.status === 'to_read' ? undefined : label)
+  return {}
 }
 
 // Le compteur du bandeau : « T'attend », et la place de la tâche montrée s'il y en a plusieurs.
@@ -667,6 +696,11 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       S.busy = true
       await writeEntry($).catch(() => undefined)
+      // Un tour qui part d'une demande mise en file pendant le précédent est un tour de la personne.
+      if (e.text && !S.isMailTurn && (await turnTakes($, e.text).catch(() => false)) && !(await read($, personTurn))) {
+        const now = await $.clock.now()
+        await update($, personTurn, () => now)
+      }
     }
     return next(e)
   })
@@ -790,32 +824,8 @@ export const register: Register = on => {
 
 
 
-  // Maj + chiffre depuis l'invite, même quand elle n'est pas vide : le bouton de ce chiffre dans le bandeau.
-  // Mêmes touches que les boutons : Maj+9 écarte, comme « 9. Écarter » (Maj est voulu, pas une faute de frappe).
-  on('ui.key', { component: 'Prompt' } as any, async ($, e: any, next) => {
-    const task = T.band[T.bandAt]
-    const digit = /^[0-9]$/.test(e.key) ? Number(e.key) : undefined
-    if (!task || !e.shift || digit === undefined) return (next as any)(e)
-    if (digit === 0) {
-      await openOther($, task.id)
-      return {}
-    }
-    if (digit === 8) {
-      await openBandBig($)
-      return {}
-    }
-    const choices = task.status === 'to_you' ? (task.options ?? []) : ['Lu']
-    if (digit === 7 && T.band.length > 1) {
-      bandNext($)
-      return {}
-    }
-    if (digit === 9) {
-      await bandAnswer($, task.id, task.status === 'to_you' ? NO_ANSWER : undefined)
-      return {}
-    }
-    const label = choices[digit - 1]
-    if (label === undefined) return (next as any)(e)
-    await bandAnswer($, task.id, task.status === 'to_read' ? undefined : label)
-    return {}
-  })
+  // Maj + chiffre, depuis l'invite (même quand elle n'est pas vide) ou depuis le panneau en grand
+  // (même quand le curseur est dans le champ de réponse) : le bouton de ce chiffre.
+  on('ui.key', { component: 'Prompt' } as any, async ($, e: any, next) => bandKey($, e, next, false))
+  on('ui.key', { component: 'Pane', requestId: BAND_PANE } as any, async ($, e: any, next) => bandKey($, e, next, true))
 }
