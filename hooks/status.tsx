@@ -1,4 +1,4 @@
-import { titleOf } from './cards'
+import { archivedNamed, titleOf } from './cards'
 import { twinOf, who } from './registry'
 import { L, S } from './state'
 import type { Status } from './state'
@@ -7,7 +7,7 @@ import { key } from './util'
 // ---------- Ligne sous l'invite ----------
 
 // La ligne sous l'invite : le rôle et le groupe de la session, et une alerte
-// (fiche introuvable, rôle tenu par une autre session). Les sessions qui
+// (rôle archivé, fiche introuvable, rôle tenu par une autre session). Les sessions qui
 // attendent la personne sont signalées par les titres d'onglets du terminal.
 export async function showStatus($: any) {
   const next: Status = { group: S.group }
@@ -16,7 +16,7 @@ export async function showStatus($: any) {
     next.role = key(title) === key(S.fiche.name) ? title : `${title} (${S.fiche.name})`
     const twin = await twinOf($, S.fiche.name)
     if (twin) next.warn = `aussi tenu par « ${who(twin)} »`
-  } else if (S.role) next.warn = `rôle « ${S.role} » : fiche introuvable`
+  } else if (S.role) next.warn = (await archivedNamed($, S.role)) ? `rôle « ${S.role} » archivé` : `rôle « ${S.role} » : fiche introuvable`
   if (S.memoryWarn) next.memory = S.memoryWarn
   if (JSON.stringify(next) === JSON.stringify(L.status)) return
   L.status = next
