@@ -1,4 +1,4 @@
-import { ARCHIVE_DIR, archivedNamed, findRole, findRolesDir, focusGroup, readFiche, roleLabel, roles, rolesOf } from './cards'
+import { ARCHIVE_DIR, archivedNamed, findRole, findRolesDir, focusGroup, isTransverse, readFiche, roleLabel, roles, rolesOf } from './cards'
 import { loadGroups } from './groups'
 import { entries, isAlive, twinOf, who, writeEntry } from './registry'
 import { G, ROLE_TOOL, S } from './state'
@@ -67,6 +67,9 @@ export async function refreshFiche($: any) {
   const isChanged = next?.path !== S.fiche?.path || next?.mtimeMs !== S.fiche?.mtimeMs ||
     next?.extra !== S.fiche?.extra || next?.group !== S.fiche?.group
   S.fiche = next
+  // Un rôle rangé dans un groupe (ou qui en sort) change de groupe sans attendre une reprise
+  // de la session : même règle que groupOf (identity.ts), sans quoi l'annuaire reste vide.
+  if (isChanged) S.group = isTransverse() ? undefined : (S.fiche?.group || undefined) ?? S.dirGroup
   if (isChanged) $.ui.invalidate('prompt.context')
 }
 
