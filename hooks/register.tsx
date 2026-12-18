@@ -43,6 +43,17 @@ const BAND_LETTERS: readonly string[] = ['a', 'e', 'c']
 
 // La lettre de Maj+A, Maj+E ou Maj+C, sous ses deux formes : la majuscule (« A »), ou la minuscule
 // avec Maj (« a », shift).
+// Le chiffre de Maj+chiffre. En AZERTY, la rangée des chiffres tape & é " ' ( - è _ ç à sans Maj, et le
+// terminal peut annoncer Maj+& au lieu de Maj+1 : avec Maj, ces caractères valent leur chiffre.
+const AZERTY_DIGITS = '&é"\'(-è_çà'
+
+function shiftedDigit(e: any): number | undefined {
+  if (typeof e.key !== 'string') return undefined
+  if (/^[0-9]$/.test(e.key)) return Number(e.key)
+  const at = e.shift ? AZERTY_DIGITS.indexOf(e.key) : -1
+  return at >= 0 ? (at + 1) % 10 : undefined
+}
+
 function bandLetter(e: any): BandLetter | undefined {
   if (e.ctrl || e.meta || typeof e.key !== 'string' || e.key.length !== 1) return undefined
   const lower = e.key.toLowerCase()
@@ -399,7 +410,7 @@ async function bandKey($: any, e: any, next: any, site: KeySite) {
     paneMove($, e.key === 'up' ? -1 : 1)
     return {}
   }
-  const digit = /^[0-9]$/.test(e.key) ? Number(e.key) : undefined
+  const digit = shiftedDigit(e)
   if (!e.shift || digit === undefined) return next(e)
   // Le cadre masqué (C. Annuler) : Maj+chiffre ne presse pas un bouton qu'on ne voit pas.
   if (!isBig && T.isBandHidden) return next(e)
