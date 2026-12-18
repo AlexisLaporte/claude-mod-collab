@@ -599,6 +599,9 @@ export const register: Register = on => {
     )
   })
 
+// « 9. Écarter » sur une question : ce que reçoit la session qui l'a posée.
+const NO_ANSWER = 'pas de réponse : la personne a écarté la question. Ne la repose pas ; avance sans, ou laisse tomber ce qui en dépendait.'
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
     const isRoleless = !S.fiche && !!S.rolesDir
@@ -624,7 +627,7 @@ export const register: Register = on => {
         {T.mine.length > MINE_SHOWN && <Text dimColor>  +{T.mine.length - MINE_SHOWN} à faire</Text>}
         {task && (
           <Box flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1}>
-            <Text dimColor wrap="truncate-end"><Text bold color="warning">{T.band.length > 1 ? `T'attend (${T.bandAt + 1}/${T.band.length})` : 'T\'attend'}</Text> · chiffre (invite vide) ou Maj+chiffre : choisir · 0 : autre réponse, tapée dans l'invite</Text>
+            <Text dimColor wrap="truncate-end"><Text bold color="warning">{T.band.length > 1 ? `T'attend (${T.bandAt + 1}/${T.band.length})` : 'T\'attend'}</Text> · chiffre (invite vide) ou Maj+chiffre : choisir · 0 : autre réponse, tapée dans l'invite · 9 : écarter</Text>
             {task.isRequest
               ? <Text><Text bold>Ta demande</Text><Text dimColor> ({hhmm(task.createdAt)})</Text> : {isFull ? plain(asked) : cut(plain(asked), BAND_MAX / 2)}</Text>
               : <Text bold>{clip(task.subject, 300)}</Text>}
@@ -636,7 +639,10 @@ export const register: Register = on => {
               ))}
               <Button key="band:other" hotkey="0" label={T.otherFor === task.id ? '0. Annuler la réponse libre' : '0. Autre réponse'} onPress={() => toggleOther(task.id)} />
               {isLong && <Button key="band:full" hotkey="8" label={isFull ? '8. Réduire' : '8. Voir tout'} onPress={() => toggleFull(task.id)} />}
-              {T.band.length > 1 && <Button key="band:next" hotkey="9" label="9. Suivante" onPress={() => { T.bandAt = (T.bandAt + 1) % T.band.length; $.ui.invalidate('ui.render') }} />}
+              {T.band.length > 1 && <Button key="band:next" hotkey="7" label="7. Suivante" onPress={() => { T.bandAt = (T.bandAt + 1) % T.band.length; $.ui.invalidate('ui.render') }} />}
+              {/* Toujours là : la personne peut ne pas répondre ; la session l'apprend et ne repose pas la question. */}
+              <Button key="band:drop" hotkey="9" label="9. Écarter"
+                onPress={act(task.status === 'to_you' ? NO_ANSWER : undefined)} />
             </Box>
             {T.otherFor === task.id && <Text color="warning">Ton prochain message dans l'invite part comme réponse à cette question (0 : annuler).</Text>}
             <Input key={`band:other:${task.id}`} label="Autre réponse" placeholder="texte libre, envoyé à la session (Entrée)"
