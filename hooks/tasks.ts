@@ -343,3 +343,18 @@ export async function bandAct($: any, id: number, answer: string | undefined) {
   if (said) $.clock.after(100, () => void $.prompt.submit({ text: `La personne a répondu sur ta tâche, depuis le bandeau :\n${said}` })
     .catch((err: any) => $.ui.toast(`Réponse non transmise : ${err?.message ?? err}`)))
 }
+
+// Depuis la vue d'ensemble : le commentaire de la personne sur une tâche de la session, gardé
+// dans ses notes et envoyé à la session comme le fait bandAct ; la tâche reste ouverte.
+export async function commentTask($: any, id: number, text: string) {
+  const list = await readTasks($)
+  const task = list.tasks.find(one => one.id === id)
+  if (!task) throw new Error(`La tâche #${id} n'est plus dans la liste.`)
+  const now = await $.clock.now()
+  task.notes = [...(task.notes ?? []), { at: now, text }]
+  task.updatedAt = now
+  await writeTasks($, list)
+  await refreshTasks($)
+  $.clock.after(100, () => void $.prompt.submit({ text: `La personne commente ta tâche #${id} « ${task.subject} » : ${text}` })
+    .catch((err: any) => $.ui.toast(`Commentaire non transmis : ${err?.message ?? err}`)))
+}

@@ -11,17 +11,29 @@ import { machineName, writeEntry } from './registry'
 import { archiveRole, chooseRole, currentRoleText, ficheText, readRole, readRoleTasks, refreshFiche, rolesText, takeRole } from './roles'
 import { G, ROLE_TOOL, S, T, ASK_TOOL, TASK_TOOL, WRITE_TOOL, type Task } from './state'
 import { statusRow, showStatus } from './status'
-import { MINE_SHOWN, answerTask, bandAct, personSays, refreshTasks, signalWaiting, taskOwner, taskTool, tasksPath, todoTool, turnEnds, turnTakes } from './tasks'
+import { MINE_SHOWN, bandAct, commentTask, personSays, refreshTasks, signalWaiting, taskOwner, taskTool, tasksPath, todoTool, turnEnds, turnTakes } from './tasks'
 import { where } from './terminal'
 import { tick } from './tick'
 import { checkMemory, memoryDir, memoryReport, type MemoryReport } from './memory'
 import { clip, cutLines, hhmm, key, launchArgs, plain } from './util'
 
 // Le bandeau est compact : le début du texte, sur deux lignes environ, en un paragraphe ;
-// « 8. En grand » ouvre le panneau BAND_PANE, qui montre la même tâche en entier.
+// « 8. En grand », ou la touche universelle, ouvre le panneau BAND_PANE, la vue d'ensemble :
+// ce qui attend la personne et les tâches de la session, chacun avec son champ.
 const BAND_LINES = 2
 const BAND_MAX = 280
 const BAND_PANE = 'band'
+
+// La touche universelle ouvre ou ferme la vue d'ensemble, depuis l'invite (même non vide), le
+// bandeau ou la vue elle-même. Ctrl+Espace là où le terminal la distingue d'Espace (kitty) ;
+// ctrl+x g partout : un enchaînement que Claude Code ne lie pas, livré entier au hook ui.key.
+// Espace seul reste à la dictée et à la saisie.
+const OVERVIEW_KEYS = 'ctrl+espace ou ctrl+x g'
+
+function isOverviewKey(e: any) {
+  if (e.key === 'ctrl+x g') return true
+  return !!e.ctrl && !e.shift && !e.meta && (e.key === 'space' || e.key === ' ')
+}
 
 // « 9. Écarter » sur une question : ce que reçoit la session qui l'a posée.
 const NO_ANSWER = 'pas de réponse : la personne a écarté la question. Ne la repose pas ; avance sans, ou laisse tomber ce qui en dépendait.'
@@ -55,6 +67,56 @@ async function isBandBig($: any) {
   return (await $.ui.panes()).some((pane: any) => pane.id === BAND_PANE)
 }
 
+// ---------- Vue d'ensemble ----------
+// Ses éléments, dans l'ordre : ce qui attend la personne (T.band), puis les tâches de la session
+// (T.mine). L'élément choisi s'ouvre en place, en entier, avec son champ : la réponse libre d'une
+// question, le commentaire d'une tâche.
+type PaneItem = { key: string; task: Task; isBand: boolean }
+
+// L'élément choisi (« band:<id> », « mine:<id> ») ; absent ou disparu : la tâche du bandeau, sinon le premier.
+let paneAt: string | undefined
+// Change à chaque commentaire envoyé : le champ revient vide.
+let commentRound = 0
+
+function paneItems(): PaneItem[] {
+  return [
+    ...T.band.map(task => ({ key: `band:${task.id}`, task, isBand: true })),
+    ...T.mine.map(task => ({ key: `mine:${task.id}`, task, isBand: false })),
+  ]
+}
+
+function paneCurrent(items: PaneItem[]): PaneItem | undefined {
+  const shown = T.band[T.bandAt]
+  return items.find(one => one.key === paneAt) ?? items.find(one => !!shown && one.key === `band:${shown.id}`) ?? items[0]
+}
+
+function inputKey(item: PaneItem) {
+  return item.isBand ? `band:other:${item.task.id}` : `pane:comment:${item.task.id}:${commentRound}`
+}
+
+// Le curseur dans le champ de l'élément choisi, une fois la vue redessinée.
+function focusPane($: any) {
+  const item = paneCurrent(paneItems())
+  if (!item) return
+  $.clock.after(0, () => void Promise.resolve($.ui.focus({ requestId: BAND_PANE, key: inputKey(item) })).catch(() => undefined))
+}
+
+function paneSelect($: any, item: PaneItem) {
+  paneAt = item.key
+  if (item.isBand) T.bandAt = Math.max(0, T.band.findIndex(one => one.id === item.task.id))
+  $.ui.invalidate('ui.render')
+  focusPane($)
+}
+
+// Flèche haut ou bas : l'élément d'avant ou d'après.
+function paneMove($: any, step: number) {
+  const items = paneItems()
+  const current = paneCurrent(items)
+  if (!current) return
+  const next = items[items.indexOf(current) + step]
+  if (next) paneSelect($, next)
+}
+
 // « 0. Autre réponse » : ouvre (ou referme) le champ et y place le curseur, dans le panneau
 // s'il est ouvert, sinon dans le bandeau ; la réponse s'écrit là, jamais dans l'invite,
 // qui reste aux demandes de la personne.
@@ -69,13 +131,31 @@ async function openOther($: any, id: number) {
   if (moved?.deny) $.ui.toast(`Champ « Autre réponse » ouvert dans ${isBig ? 'le panneau' : 'le bandeau'} : ctrl+x tab pour y aller.`)
 }
 
-// « 8. En grand » : la tâche du bandeau en entier, dans un panneau en surimpression.
+// La vue d'ensemble, dans un panneau ordinaire (à côté de la conversation en plein écran, sinon
+// au-dessus de l'invite), et non posée sur toute la fenêtre (placement "full") : là, Claude Code
+// ne lève plus ui.key, et ni les flèches, ni Maj+chiffre, ni la touche universelle n'y marcheraient.
 async function openBandBig($: any) {
-  const opened = await $.ui.open({ id: BAND_PANE, title: 'T\'attend', focus: true, closeOnEscape: true, placement: 'full' })
-  if (!opened.isPlaced) $.ui.toast(`Vue en grand pas encore affichée : ${opened.reason}`)
+  paneAt = undefined
+  const opened = await $.ui.open({ id: BAND_PANE, title: 'Vue d\'ensemble', focus: true, closeOnEscape: true, rows: 60, columns: 120 })
+  if (!opened.isPlaced) {
+    $.ui.toast(`Vue d'ensemble pas encore affichée : ${opened.reason}`)
+    return
+  }
+  $.clock.after(300, () => void paneUnfocused($))
 }
 
-// Répondre, écarter ou « Lu » : la réponse part à la session, et le panneau se ferme.
+// Du texte dans l'invite, ou le bandeau qui a le clavier : Claude Code ouvre la vue sans le lui donner.
+async function paneUnfocused($: any) {
+  const pane = (await $.ui.panes()).find((one: any) => one.id === BAND_PANE)
+  if (pane && !pane.isFocused) $.ui.toast('Vue d\'ensemble ouverte sans le clavier : ctrl+x tab pour y aller.')
+}
+
+async function toggleOverview($: any) {
+  await ((await isBandBig($)) ? $.ui.close({ id: BAND_PANE }) : openBandBig($))
+}
+
+// Répondre, écarter ou « Lu » : la réponse part à la session. La vue passe à la suivante,
+// et se ferme une fois plus rien en attente.
 async function bandAnswer($: any, id: number, answer: string | undefined) {
   try {
     await bandAct($, id, answer)
@@ -83,20 +163,41 @@ async function bandAnswer($: any, id: number, answer: string | undefined) {
     $.ui.toast(err?.message ?? String(err))
     return
   }
-  await $.ui.close({ id: BAND_PANE })
+  if (!T.band.length) {
+    await $.ui.close({ id: BAND_PANE })
+    return
+  }
+  if (!(await isBandBig($))) return
+  paneAt = undefined
+  focusPane($)
+}
+
+// Le commentaire sur une tâche de la session : il part à la session, la tâche reste ouverte.
+async function paneComment($: any, id: number, text: string) {
+  try {
+    await commentTask($, id, text)
+  } catch (err: any) {
+    $.ui.toast(err?.message ?? String(err))
+    return
+  }
+  commentRound++
+  $.ui.invalidate('ui.render')
+  $.ui.toast(`Commentaire envoyé à la session (#${id}).`)
+  focusPane($)
 }
 
 function bandNext($: any) {
   T.bandAt = (T.bandAt + 1) % T.band.length
+  paneAt = undefined
   $.ui.invalidate('ui.render')
 }
 
 // Les boutons de réponse et de navigation, puis le champ « Autre réponse » s'il est ouvert :
-// les mêmes dans le bandeau et dans le panneau (isBig), où 8 referme.
+// les mêmes dans le bandeau et dans la vue d'ensemble (isBig), où 8 referme.
 function bandControls($: any, e: any, task: Task, isBig: boolean, isInputShown: boolean) {
   const { Box, Text, Button, Input } = $.ui.resolve(e)
   const choices = task.status === 'to_you' ? (task.options ?? []) : ['Lu']
-  // En grand, le champ est toujours là et prend le curseur : on y écrit directement.
+  // Dans la vue, le champ est toujours là et prend le curseur : on y écrit directement.
   const isOther = T.otherFor === task.id || isBig
   return [
     <Box key="band:buttons" flexWrap="wrap">
@@ -111,21 +212,34 @@ function bandControls($: any, e: any, task: Task, isBig: boolean, isInputShown: 
       {/* Toujours là : la personne peut ne pas répondre ; la session l'apprend et ne repose pas la question. */}
       <Button key="band:drop" hotkey="9" label="9. Écarter"
         onPress={() => void bandAnswer($, task.id, task.status === 'to_you' ? NO_ANSWER : undefined)} />
+      {!isBig && <Text key="band:overview" dimColor> {OVERVIEW_KEYS} : vue d'ensemble</Text>}
     </Box>,
-    isOther && isInputShown && <Text key="band:hint" color="warning">{isBig
-      ? 'Écris ta réponse ici, puis Entrée ; Maj+chiffre pour un bouton, Échap pour fermer.'
-      : 'Écris ta réponse dans ce champ, puis Entrée (0. Annuler : fermer le champ).'}</Text>,
-    isOther && isInputShown && <Input key={`band:other:${task.id}`} autoFocus label="Autre réponse" placeholder="texte libre, envoyé à la session (Entrée)"
+    isOther && isInputShown && !isBig && <Text key="band:hint" color="warning">Écris ta réponse dans ce champ, puis Entrée (0. Annuler : fermer le champ).</Text>,
+    isOther && isInputShown && <Input key={`band:other:${task.id}`} autoFocus label={isBig ? 'Réponse' : 'Autre réponse'} placeholder="texte libre, envoyé à la session (Entrée)"
       onSubmit={(value: string) => { if (value.trim()) void bandAnswer($, task.id, value.trim()) }} />,
   ]
 }
 
-// Maj + chiffre : le bouton de ce chiffre, dans le bandeau ou dans le panneau en grand (isBig), où
-// 8 referme. Mêmes touches que les boutons : Maj+9 écarte (Maj est voulu, pas une faute de frappe).
+// Les touches du bandeau et de la vue d'ensemble (isBig), avant tout le reste :
+// - la touche universelle ouvre ou ferme la vue ;
+// - dans la vue, haut et bas changent d'élément ;
+// - Maj + chiffre presse le bouton de ce chiffre de la question choisie, où 8 referme la vue.
+//   Mêmes touches que les boutons : Maj+9 écarte (Maj est voulu, pas une faute de frappe).
 async function bandKey($: any, e: any, next: any, isBig: boolean) {
-  const task = T.band[T.bandAt]
+  if (isOverviewKey(e)) {
+    await (isBig ? $.ui.close({ id: BAND_PANE }) : toggleOverview($))
+    return {}
+  }
+  if (isBig && !e.shift && !e.ctrl && !e.meta && (e.key === 'up' || e.key === 'down')) {
+    paneMove($, e.key === 'up' ? -1 : 1)
+    return {}
+  }
   const digit = /^[0-9]$/.test(e.key) ? Number(e.key) : undefined
-  if (!task || !e.shift || digit === undefined) return next(e)
+  if (!e.shift || digit === undefined) return next(e)
+  // Dans la vue, une tâche de la session choisie : Maj+chiffre s'écrit dans son commentaire.
+  if (isBig && !paneCurrent(paneItems())?.isBand) return next(e)
+  const task = T.band[T.bandAt]
+  if (!task) return next(e)
   if (digit === 0) {
     if (!isBig) await openOther($, task.id)
     return {}
@@ -135,7 +249,11 @@ async function bandKey($: any, e: any, next: any, isBig: boolean) {
     return {}
   }
   if (digit === 7) {
-    if (T.band.length > 1) bandNext($)
+    const following = T.band[(T.bandAt + 1) % T.band.length]
+    if (T.band.length > 1 && following) {
+      if (isBig) paneSelect($, { key: `band:${following.id}`, task: following, isBand: true })
+      else bandNext($)
+    }
     return {}
   }
   if (digit === 9) {
@@ -154,24 +272,73 @@ function bandHead() {
   return T.band.length > 1 ? `T'attend · ${T.bandAt + 1}/${T.band.length}` : 'T\'attend'
 }
 
-// Le panneau « En grand » : la tâche du bandeau en entier, paragraphes gardés, et les mêmes boutons.
-// Le bandeau vidé, il se ferme.
+// Une ligne de la vue d'ensemble : un clic la choisit. Une tâche de la session porte, sur une
+// ligne en dessous, sa description ou son résultat.
+function paneRow($: any, e: any, item: PaneItem, isOn: boolean) {
+  const { Box, Text, Button } = $.ui.resolve(e)
+  const { task } = item
+  const mark = item.isBand ? (task.status === 'to_you' ? '?' : '✎') : task.status === 'in_progress' ? '◐' : '○'
+  const subject = item.isBand && task.isRequest ? `Ta demande (${hhmm(task.createdAt)}) : ${bandText(task).asked}` : task.subject
+  const more = item.isBand ? '' : [task.description, task.result].filter(Boolean).map(one => plain(one!).replace(/\s*\n+\s*/g, ' ')).join(' · ')
+  return (
+    <Box key={`pane:row:${item.key}`} flexDirection="column">
+      <Button key={`pane:item:${item.key}`} plain onPress={() => paneSelect($, item)}>
+        <Text color={isOn ? 'warning' : undefined}>{isOn ? '▸' : ' '} {mark} #{task.id} </Text><Text bold={isOn}>{clip(plain(subject).replace(/\s*\n+\s*/g, ' '), 160)}</Text>
+      </Button>
+      {more && !isOn ? <Text dimColor wrap="truncate-end">     {more}</Text> : null}
+    </Box>
+  )
+}
+
+// L'élément choisi, en entier, sous sa ligne : une question avec ses boutons et le champ de
+// réponse ; une tâche de la session avec sa description, son résultat et le champ de commentaire.
+function paneDetail($: any, e: any, item: PaneItem) {
+  const { Box, Text, Input } = $.ui.resolve(e)
+  const { task } = item
+  if (item.isBand) {
+    const { asked, said, saidLabel } = bandText(task)
+    return (
+      <Box key={`pane:detail:${item.key}`} flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1}>
+        {task.isRequest ? <Text>{plain(asked)}</Text> : null}
+        {said ? <Text><Text bold>{saidLabel}</Text> : {plain(said)}</Text> : null}
+        {bandControls($, e, task, true, true)}
+      </Box>
+    )
+  }
+  return (
+    <Box key={`pane:detail:${item.key}`} flexDirection="column" borderStyle="round" paddingX={1}>
+      <Text dimColor>{task.status === 'in_progress' ? 'En cours' : 'À faire'}</Text>
+      {task.description ? <Text>{plain(task.description)}</Text> : null}
+      {task.result ? <Text><Text bold>Où elle en est</Text> : {plain(task.result)}</Text> : null}
+      <Input key={inputKey(item)} autoFocus label="Commentaire" placeholder="envoyé à la session (Entrée) ; la tâche reste ouverte"
+        onSubmit={(value: string) => { if (value.trim()) void paneComment($, task.id, value.trim()) }} />
+    </Box>
+  )
+}
+
+// La vue d'ensemble : ce qui attend la personne, puis ce que la session fait ; l'élément
+// choisi s'ouvre en place.
 async function bandPane($: any, e: any) {
   const { Box, Text } = $.ui.resolve(e)
-  const task = T.band[T.bandAt]
-  if (!task) {
-    $.clock.after(0, () => void $.ui.close({ id: BAND_PANE }))
-    return <Text dimColor>Plus rien ne t'attend.</Text>
-  }
-  const { asked, said, saidLabel } = bandText(task)
+  const items = paneItems()
+  const current = paneCurrent(items)
+  const show = (item: PaneItem) => [
+    paneRow($, e, item, item === current),
+    item === current && paneDetail($, e, item),
+  ]
+  const band = items.filter(one => one.isBand)
+  const mine = items.filter(one => !one.isBand)
   return (
     <Box flexDirection="column">
-      <Text bold color="warning">{bandHead()}</Text>
-      {task.isRequest
-        ? <Text><Text bold>Ta demande</Text><Text dimColor> ({hhmm(task.createdAt)})</Text> : {plain(asked)}</Text>
-        : <Text bold>{task.subject}</Text>}
-      {said && <Box marginTop={1}><Text><Text bold>{saidLabel}</Text> : {plain(said)}</Text></Box>}
-      <Box marginTop={1} flexDirection="column">{bandControls($, e, task, true, true)}</Box>
+      {band.length
+        ? <Text bold color="warning">T'attend ({band.length})</Text>
+        : <Text bold color="success">Rien ne t'attend.</Text>}
+      {band.flatMap(show)}
+      <Box marginTop={1}><Text bold>Ce que la session fait</Text></Box>
+      {mine.length ? mine.flatMap(show) : <Text dimColor>Aucune tâche ouverte.</Text>}
+      <Box marginTop={1}>
+        <Text dimColor>↑↓ choisir · Entrée envoie · Maj+chiffre : bouton de la question · Échap ou {OVERVIEW_KEYS} : fermer</Text>
+      </Box>
     </Box>
   )
 }
@@ -532,6 +699,7 @@ export const register: Register = on => {
     S.isStarted = true
     S.group = groupOf()
     await $.command.register({ name: 'role', description: 'Cette session et son rôle : la fiche, le groupe, les consignes reçues, la mémoire ; /role <nom> pour prendre un rôle', argumentHint: '<nom>' })
+    await $.command.register({ name: 'attend', description: 'Vue d\'ensemble : ce qui t\'attend et les tâches de la session, chacun avec un champ pour répondre ou commenter (aussi ctrl+espace, ctrl+x g)' })
     // Les noms des outils (WRITE_TOOL, ROLE_TOOL, TASK_TOOL, ASK_TOOL de state.ts) sont écrits ici en
     // toutes lettres : le contrôle du mod veut lire dans ce fichier ce que $.tool.register déclare.
     await $.tool.register({
@@ -762,7 +930,7 @@ export const register: Register = on => {
   })
 
   // Le bandeau, compact : « T'attend » et le sujet sur une ligne, le début du texte sur deux,
-  // puis les boutons sur une ; « 8. En grand » ouvre le panneau BAND_PANE.
+  // puis les boutons sur une ; « 8. En grand » ou la touche universelle ouvre la vue d'ensemble (BAND_PANE).
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
     const isRoleless = !S.fiche && !!S.rolesDir
@@ -775,7 +943,7 @@ export const register: Register = on => {
     const isBig = task ? await isBandBig($) : false
     return (
       <Box flexDirection="column">
-        {T.mine.length > 0 && <Text dimColor>Ce que la session fait</Text>}
+        {T.mine.length > 0 && <Text dimColor>Ce que la session fait{task ? '' : ` · ${OVERVIEW_KEYS} : vue d'ensemble`}</Text>}
         {T.mine.slice(0, MINE_SHOWN).map(one => (
           <Text key={`mine:${one.id}`} dimColor wrap="truncate-end">{one.status === 'in_progress' ? '◐' : '○'} {clip(one.subject, 150)}</Text>
         ))}
@@ -834,10 +1002,22 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: BAND_PANE }, async ($, e) => bandPane($, e))
 
+  // /attend : la vue d'ensemble, en secours de la touche universelle.
+  on('command.run', { command: 'attend' }, async ($) => {
+    await openBandBig($)
+    return { text: `Vue d'ensemble ouverte (Échap ou ${OVERVIEW_KEYS} pour fermer).`, isTextDisplayOnly: true }
+  })
 
 
-  // Maj + chiffre, depuis l'invite (même quand elle n'est pas vide) ou depuis le panneau en grand
-  // (même quand le curseur est dans le champ de réponse) : le bouton de ce chiffre.
+
+  // La touche universelle et Maj + chiffre, depuis l'invite (même quand elle n'est pas vide) ou depuis
+  // la vue d'ensemble (même quand le curseur est dans un champ), où haut et bas changent d'élément.
+  // Depuis le bandeau (ctrl+x tab), la touche universelle seule : ses boutons ont leurs chiffres.
   on('ui.key', { component: 'Prompt' } as any, async ($, e: any, next) => bandKey($, e, next, false))
   on('ui.key', { component: 'Pane', requestId: BAND_PANE } as any, async ($, e: any, next) => bandKey($, e, next, true))
+  on('ui.key', { component: 'AbovePrompt' } as any, async ($, e: any, next: any) => {
+    if (!isOverviewKey(e)) return next(e)
+    await toggleOverview($)
+    return {}
+  })
 }
