@@ -29,53 +29,78 @@ function derivedFrom(head: string): string | undefined {
   return last && (last.via === 'fork' || last.via === 'branch') ? last.id : undefined
 }
 
+// L'identité d'une conversation telle qu'on la lit (registre, transcript, lancement),
+// posée ensuite sur S d'un coup par applyIdentity.
+type Identity = { name?: string; role?: string; forkLeft?: string; pendingName?: string }
+
+// Sans await : une inscription écrite entre deux champs (un outil, un tour) mêlerait deux identités.
+function applyIdentity(id: Identity) {
+  S.name = id.name
+  S.role = id.role
+  S.forkLeft = id.forkLeft
+  if (id.pendingName === undefined) return
+  S.pendingName = id.pendingName
+  S.renameAt = undefined
+}
+
 // Une branche garde le rôle de sa conversation d'origine, même si celle-ci tourne encore :
 // Claude Code bifurque une conversation pour que la personne la reprenne ailleurs, et c'est
 // la branche qu'elle utilise. L'origine encore ouverte, la ligne sous l'invite le signale.
 // Claude Code écrit la branche juste après le changement d'identifiant : tant qu'elle
-// n'a pas de message, S.forkLeft garde la question ouverte et le battement la repose.
-async function inheritFromFork($: any, left?: string) {
-  const forked = await forkParent($, S.transcript)
-  S.forkLeft = forked === null ? left ?? '' : undefined
+// n'a pas de message, forkLeft garde la question ouverte et le battement la repose.
+async function inheritFromFork($: any, id: Identity, transcript: string, left?: string) {
+  const forked = await forkParent($, transcript)
+  id.forkLeft = forked === null ? left ?? '' : undefined
   const origin = forked ? await readEntry($, forked) : undefined
   if (!origin) return
   // Le titre d'une branche est celui que Claude Code tire de son premier message,
   // suivi de « (Branch) » : elle reprend le nom de son origine, jusque dans son titre.
-  if (origin.name && (!S.name || S.name.endsWith('(Branch)'))) {
-    S.name = origin.name
-    S.pendingName = origin.name
-    S.renameAt = undefined
+  if (origin.name && (!id.name || id.name.endsWith('(Branch)'))) {
+    id.name = origin.name
+    id.pendingName = origin.name
   }
   if (!origin.role) return
-  S.role = origin.role
+  id.role = origin.role
 }
 
 export async function retryForkRole($: any) {
   if (S.forkLeft === undefined) return
   if (S.role) { S.forkLeft = undefined; return }
-  await inheritFromFork($, S.forkLeft || undefined)
+  const id: Identity = { name: S.name, role: S.role }
+  await inheritFromFork($, id, S.transcript, S.forkLeft || undefined)
+  applyIdentity(id)
   if (!S.role) return
   S.fiche = await readFiche($, S.role)
   S.group = groupOf()
   $.ui.invalidate('prompt.context')
 }
 
+// Ce que le registre et la conversation disent de l'identifiant sid, sans rien poser sur S.
 // left : l'identifiant que ce processus vient de quitter (adoptSession).
-export async function loadIdentity($: any, isAdopted = false, left?: string) {
-  const mine = await readEntry($, S.sid)
+async function readIdentity($: any, sid: string, transcript: string, isAdopted: boolean, left?: string): Promise<Identity> {
+  const mine = await readEntry($, sid)
   // Les arguments de lancement (-n, -r) valent pour la session lancée, pas pour celle reprise ensuite par /resume.
   const args = isAdopted ? [] : await launchArgs($)
-  S.name = (await lastTitle($, S.transcript, 16 * CHUNK)) ?? argAfter(args, ['-n', '--name']) ?? mine?.name
-  S.role = mine?.role
-  if (S.role) return
+  const id: Identity = { name: (await lastTitle($, transcript, 16 * CHUNK)) ?? argAfter(args, ['-n', '--name']) ?? mine?.name, role: mine?.role }
+  if (id.role) return id
   // --resume prend un identifiant ou le chemin du transcript (claude --fork-session, service d'arrière-plan).
   const resumed = argAfter(args, ['-r', '--resume'])?.replace(/^.*\//, '').replace(/\.jsonl$/, '')
-  if (resumed && resumed !== S.sid) {
+  if (resumed && resumed !== sid) {
     const parent = await readEntry($, resumed)
-    S.role = parent?.role
-    if (parent && (!S.name || S.name.endsWith('(Branch)'))) S.name = parent.name
+    id.role = parent?.role
+    if (parent && (!id.name || id.name.endsWith('(Branch)'))) id.name = parent.name
   }
-  if (!S.role) await inheritFromFork($, left)
+  if (!id.role) await inheritFromFork($, id, transcript, left)
+  return id
+}
+
+// Au démarrage (et à chaque rechargement du mod) : l'identifiant n'est posé qu'avec
+// l'identité lue, pour que rien ne s'inscrive sous lui avec un rôle vide.
+export async function loadIdentity($: any, sid: string, transcript: string) {
+  const id = await readIdentity($, sid, transcript, false)
+  S.sid = sid
+  S.transcript = transcript
+  applyIdentity(id)
 }
 
 // Le groupe d'une session : celui de son rôle (le fichier de groupe qui le nomme),
@@ -98,16 +123,21 @@ export async function syncGroup($: any) {
 // écraseraient son inscription au prochain battement).
 export async function adoptSession($: any, sid: string) {
   const left = S.sid
+  const transcript = (await $.session.info()).transcriptPath ?? ''
+  const id = await readIdentity($, sid, transcript, true, left)
+  const fiche = await readFiche($, id.role)
+  // Le nouvel identifiant et son identité d'un coup, sans await : jusque-là, ce qui s'inscrit
+  // le fait sous l'ancien identifiant avec l'ancienne identité.
   S.sid = sid
-  S.transcript = (await $.session.info()).transcriptPath ?? ''
+  S.transcript = transcript
   S.pendingName = undefined
   S.renameAt = undefined
   S.creating = undefined
-  await loadIdentity($, true, left)
+  applyIdentity(id)
+  S.fiche = fiche
+  S.group = groupOf()
   // La conversation quittée n'est plus tenue par ce processus : elle ne compte plus comme ouverte.
   const old = await readEntry($, left)
   if (old && !old.closedAt) await writeAtomic($, entryPath(left), JSON.stringify({ ...old, closedAt: await $.clock.now() }))
-  S.fiche = await readFiche($, S.role)
-  S.group = groupOf()
   $.ui.invalidate('prompt.context')
 }

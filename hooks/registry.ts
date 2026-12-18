@@ -32,8 +32,10 @@ export function claimPath(term: Place) {
 const REFRESH_MS = 10000
 let lastWritten = { text: '', at: 0 }
 
+// Rien avant la fin du démarrage (isStarted) : rechargé à chaud, le mod repart d'un état vide,
+// et une inscription écrite avant la relecture de l'identité effacerait le rôle.
 export async function writeEntry($: any, closedAt?: number) {
-  if (!S.sid || S.isOneShot) return
+  if (!S.sid || S.isOneShot || !S.isStarted) return
   const now = await $.clock.now()
   const entry: Omit<Entry, 'at'> = {
     sid: S.sid, name: S.name, role: S.role, rolesDir: S.rolesDir || undefined, group: S.group, cwd: S.cwd,

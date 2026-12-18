@@ -266,6 +266,8 @@ async function memoryView($: any, e: any) {
 
 // Un appel d'un outil du mod : son résultat, ou son refus avec la raison.
 async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'role') {
+  // Rechargé à chaud, le mod relit d'abord l'identité de la session : avant, elle n'a ni identifiant ni rôle.
+  if (!S.isStarted) return { deny: 'Le mod collab redémarre : réessaie dans quelques secondes.' }
   try {
     if (tool === 'send') {
       checkParams(e, WRITE_TOOL, ['to', 'message', 'wake'])
@@ -349,12 +351,14 @@ export const register: Register = on => {
     S.base = `${S.home}/.local/state/claude-pool`
     S.machine = await machineName($)
     S.pid = await claudePid($)
-    S.sid = await $.session.id()
+    // Le nouvel identifiant n'est posé qu'avec l'identité lue (loadIdentity) : un outil ou un tour
+    // pendant le démarrage l'inscrirait sinon avec un rôle vide, que loadIdentity relirait ensuite.
+    const sid = await $.session.id()
     S.cwd = await $.session.root()
     injected = await read($, stack)
     S.memoryDir = memoryDir(injected)
     S.profile = ((await $.env.get('CLAUDE_CONFIG_DIR')) ?? `${S.home}/.claude`).replace(/^.*\/\.claude-?/, '') || 'claude'
-    S.transcript = (await $.session.info()).transcriptPath ?? ''
+    const transcript = (await $.session.info()).transcriptPath ?? ''
     S.rolesDir = await findRolesDir($)
     S.dirGroup = await findDirGroup($)
     G.groupsDir = ((await $.env.get('SESSION_GROUPS_DIR')) || `${S.home}/.claude/groups`).replace(/\/$/, '')
@@ -366,7 +370,7 @@ export const register: Register = on => {
     const background = (await $.env.get('SESSION_WAKE_BACKGROUND')) ?? 'on'
     if (background !== 'on' && background !== 'off') throw new Error(`SESSION_WAKE_BACKGROUND=${background} : on ou off`)
     WAKE.isBackgroundOn = background === 'on'
-    await loadIdentity($)
+    await loadIdentity($, sid, transcript)
     S.isStarted = true
     S.group = groupOf()
     await $.command.register({ name: 'role', description: 'Cette session et son rôle : la fiche, le groupe, les consignes reçues, la mémoire ; /role <nom> pour prendre un rôle', argumentHint: '<nom>' })
@@ -496,7 +500,9 @@ export const register: Register = on => {
 
   // Une question ou un plan posés à la personne : la session l'attend jusqu'à
   // la réponse. Un outil fini : une autorisation demandée a reçu sa réponse.
+  // Ceux d'un sous-agent ne disent rien de la session : ils ne touchent pas à son inscription.
   on('tool.call', async ($, e, next) => {
+    if (e.agentId !== undefined) return next(e)
     const isAsking = e.tool === 'AskUserQuestion' || e.tool === 'ExitPlanMode'
     S.askingSince = isAsking ? await $.clock.now() : undefined
     await writeEntry($).catch(() => undefined)

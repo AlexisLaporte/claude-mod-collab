@@ -13,8 +13,9 @@ export function key(name: string) {
 // en pleine écriture laisse l'ancien contenu, jamais un fichier vide ou tronqué
 // (le registre et les lettres sont lus par toutes les sessions).
 export async function writeAtomic($: any, path: string, text: string) {
-  // Propre au processus : deux processus peuvent tenir la même conversation (un réveil en double).
-  const temp = `${path}.tmp-${S.pid ?? (S.sid.slice(0, 8) || 'x')}`
+  // Propre à chaque écriture, dans le dossier de la cible (mv reste un renommage) : deux processus
+  // peuvent tenir la même conversation (un réveil en double), et un même processus écrire deux fois à la fois.
+  const temp = `${path}.tmp-${S.pid ?? 'x'}-${crypto.randomUUID().slice(0, 8)}`
   await $.fs.write(temp, text)
   const moved = await $.process.run(['mv', '-f', temp, path])
   if (moved.exitCode !== 0) throw new Error(`${path} : écriture refusée (${moved.stderr.trim()})`)
