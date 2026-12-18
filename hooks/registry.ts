@@ -95,21 +95,35 @@ export async function entries($: any): Promise<Entry[]> {
 const MACHINE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/
 export const SID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
+// Sans nom de machine lisible, le mod tourne quand même, sans courrier entre machines
+// (S.machine vide), et le dit dans le journal d'erreurs.
 export async function machineName($: any): Promise<string> {
-  const name = (await $.fs.read('/etc/hostname')).trim()
-  if (!MACHINE.test(name)) throw new Error(`nom de machine illisible dans /etc/hostname : ${JSON.stringify(name)}`)
-  return name
+  const name = String(await $.fs.read('/etc/hostname').catch(() => '')).trim()
+  if (MACHINE.test(name)) return name
+  const line = JSON.stringify({ t: await $.clock.now(), sid: S.sid, error: `nom de machine illisible dans /etc/hostname (${JSON.stringify(name)}) : courrier entre machines coupé` })
+  await $.process.run(['sh', '-c', 'printf "%s\\n" "$1" >> "$2"', 'sh', line, `${S.base}/errors.log`])
+  return ''
 }
 
 // Les sessions des autres machines, chacune marquée de la sienne. Ce qu'une autre
-// machine a écrit n'est cru que dans sa forme : un identifiant de session, des dates
-// jamais plus tard que maintenant (une date à venir la dirait ouverte pour toujours),
-// et jamais l'identifiant d'une session d'ici.
-export async function remoteEntries($: any, local: Entry[]): Promise<Entry[]> {
+// machine a écrit n'est cru que dans sa forme, et ne peut pas attirer à elle le
+// courrier d'ici : une entrée est écartée si elle a une forme inattendue, une date
+// à venir (au-delà de l'écart d'horloge), ou un identifiant qui commence comme celui
+// d'une session d'ici (registre et archive), dont elle capterait l'adresse abrégée.
+export const SHORT = /^[\p{L}\p{N} _.@-]{1,80}$/u
+const CLOCK_SKEW_MS = 2 * 60_000
+
+export async function remoteEntries($: any): Promise<Entry[]> {
   const dir = `${S.base}/machines`
-  if (!(await $.fs.exists(dir))) return []
+  if (!S.machine || !(await $.fs.exists(dir))) return []
   const now = await $.clock.now()
-  const here = new Set([S.sid, ...local.map(one => one.sid)])
+  const here = new Set([S.sid.slice(0, 8)])
+  for (const local of [`${S.base}/sessions`, `${S.base}/sessions-archive`]) {
+    if (!(await $.fs.exists(local))) continue
+    for (const one of await $.fs.list(local)) if (one.name.endsWith('.json')) here.add(one.name.slice(0, 8))
+  }
+  const isDate = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value <= now + CLOCK_SKEW_MS
+  const isText = (value: unknown) => value === undefined || (typeof value === 'string' && SHORT.test(value))
   const all: Entry[] = []
   for (const machine of await $.fs.list(dir)) {
     if (machine.kind !== 'dir' || !MACHINE.test(machine.name) || machine.name === S.machine) continue
@@ -118,9 +132,10 @@ export async function remoteEntries($: any, local: Entry[]): Promise<Entry[]> {
     for (const one of await $.fs.list(sessions)) {
       if (one.kind !== 'file' || !one.name.endsWith('.json')) continue
       const entry: Entry | undefined = await readJson($, `${sessions}/${one.name}`)
-      if (!entry || typeof entry.sid !== 'string' || !SID.test(entry.sid) || typeof entry.at !== 'number' || here.has(entry.sid)) continue
-      const typedAt = typeof entry.typedAt === 'number' ? Math.min(entry.typedAt, now) : undefined
-      all.push({ ...entry, at: Math.min(entry.at, now), typedAt, machine: machine.name })
+      if (!entry || typeof entry.sid !== 'string' || !SID.test(entry.sid) || here.has(entry.sid.slice(0, 8))) continue
+      if (!isDate(entry.at) || (entry.typedAt !== undefined && !isDate(entry.typedAt))) continue
+      if (!isText(entry.role) || !isText(entry.name) || (entry.closedAt !== undefined && !isDate(entry.closedAt))) continue
+      all.push({ ...entry, machine: machine.name })
     }
   }
   return all

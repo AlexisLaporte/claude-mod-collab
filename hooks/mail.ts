@@ -1,6 +1,6 @@
 import { archivedNamed, archivedOf, findRole } from './cards'
 import { attachCommand, reopen } from './open'
-import { entries, isAlive, outboxDir, remoteEntries, who } from './registry'
+import { SHORT, entries, isAlive, outboxDir, remoteEntries, who } from './registry'
 import { ROLE_TOOL, S } from './state'
 import type { Entry, Letter, Role, Wake } from './state'
 import { key, readJson, since, writeAtomic } from './util'
@@ -79,21 +79,23 @@ async function findTarget($: any, to: string): Promise<Entry> {
   const machine = at > 0 ? typed.slice(at + 1) : undefined
   const asked = at > 0 ? typed.slice(0, at) : typed
   const wanted = key(asked)
-  const known = await entries($)
-  const local = machine && machine !== S.machine ? [] : known
-  const remote = (await remoteEntries($, known)).filter(one => !machine || one.machine === machine)
+  const local = machine && machine !== S.machine ? [] : await entries($)
+  const remote = (await remoteEntries($)).filter(one => !machine || one.machine === machine)
   const all = [...local, ...remote].filter(one => one.sid !== S.sid)
   if (machine && machine !== S.machine && !remote.length) throw new Error(`Aucune session connue sur la machine « ${machine} » (le relais tourne-t-il ?).`)
   // Un rôle (l'identifiant de sa fiche) ou l'identifiant d'une session, jamais son nom,
-  // libre et changeant. Pour un rôle : la session ouverte d'abord, et entre deux ouvertes,
-  // celle où la personne a tapé en dernier ; fermées, la plus récente.
+  // libre et changeant. Pour un rôle : la session ouverte d'abord ; entre deux ouvertes,
+  // celle de cette machine (une autre machine ne peut pas attirer à elle le courrier
+  // d'ici), puis celle où la personne a tapé en dernier ; fermées, la plus récente.
   const bySid = asked.length >= 8 ? all.filter(one => one.sid.startsWith(asked)) : []
+  if (new Set(bySid.map(one => one.machine ?? S.machine)).size > 1) {
+    throw new Error(`L'identifiant « ${asked} » désigne une session sur plusieurs machines : précise « ${asked}@<machine> » ou donne l'identifiant complet.`)
+  }
   const found = bySid.length ? bySid : all.filter(one => one.role && key(one.role) === wanted)
   if (!found.length) throw new Error(`Aucune session du rôle « ${asked} » (ni de cet identifiant). Les rôles : outil ${ROLE_TOOL}, paramètre « search ».`)
   const now = await $.clock.now()
-  // À égalité, cette machine d'abord.
-  return found.sort((a, b) => (Number(isAlive(b, now)) - Number(isAlive(a, now))) || ((b.typedAt ?? 0) - (a.typedAt ?? 0)) ||
-    (Number(!b.machine) - Number(!a.machine)) || (b.at - a.at))[0]!
+  return found.sort((a, b) => (Number(isAlive(b, now)) - Number(isAlive(a, now))) || (Number(!b.machine) - Number(!a.machine)) ||
+    ((b.typedAt ?? 0) - (a.typedAt ?? 0)) || (b.at - a.at))[0]!
 }
 
 // Une session de l'autre machine : la lettre attend dans la boîte d'envoi, que le relais vide.
@@ -228,8 +230,24 @@ export async function wakeDeferred($: any, now: number) {
 
 // Le nom de la session expéditrice, quand il dit autre chose que son rôle.
 function nameOf(letter: Letter) {
-  const name = letter.fromName && key(letter.fromName) !== key(letter.from) ? ` (session « ${letter.fromName} »)` : ''
-  return letter.fromMachine ? `${name} sur ${letter.fromMachine}` : name
+  return letter.fromName && key(letter.fromName) !== key(letter.from) ? ` (session « ${letter.fromName} »)` : ''
+}
+
+// Une lettre venue d'une autre machine : l'en-tête dit la machine et l'adresse de
+// réponse avant le texte, et chaque ligne du texte est marquée, pour qu'il ne
+// puisse pas imiter l'en-tête d'une autre lettre ni d'une session d'ici.
+function remoteLetter(letter: Letter, when: string) {
+  const address = `${letter.from}@${letter.fromMachine}`
+  const body = letter.text.split('\n').map(line => `│ ${line}`).join('\n')
+  return `de « ${letter.from} »${nameOf(letter)} sur la machine ${letter.fromMachine}${when}, ` +
+    `une session d'une autre machine (lui répondre : « ${address} ») :\n┌ message de ${address}\n${body}\n└ fin du message de ${address}`
+}
+
+// Une lettre d'une autre machine dont l'expéditrice n'a pas une forme sage est écartée.
+function isSaneRemote(letter: Letter) {
+  if (letter.fromMachine === undefined) return true
+  return [letter.from, letter.fromMachine].every(one => typeof one === 'string' && SHORT.test(one)) &&
+    (letter.fromName === undefined || (typeof letter.fromName === 'string' && SHORT.test(letter.fromName)))
 }
 
 export async function deliverMail($: any) {
@@ -246,7 +264,7 @@ export async function deliverMail($: any) {
   for (const path of paths.sort((a, b) => a.split('/').pop()!.localeCompare(b.split('/').pop()!))) {
     const letter = await readJson($, path)
     await $.process.run(['rm', '-f', path])
-    if (letter?.text) letters.push(letter)
+    if (typeof letter?.text === 'string' && letter.text && isSaneRemote(letter)) letters.push(letter)
   }
   if (!letters.length) return
   // Rouverte par un réveil : elle se refermera seule si personne ne la reprend.
@@ -254,10 +272,12 @@ export async function deliverMail($: any) {
   // Le message arrive comme un tour de la personne : l'en-tête dit d'où il vient, et
   // qu'il ne vaut pas son accord pour un geste irréversible ou externe.
   const when = (at: number) => (now - at < 60000 ? '' : ` (${since(at, now)})`)
-  const text = letters.length === 1
+  const one = (letter: Letter) => letter.fromMachine
+    ? remoteLetter(letter, when(letter.at))
+    : `de « ${letter.from} »${nameOf(letter)}${when(letter.at)} :\n${letter.text}`
+  const text = letters.length === 1 && !letters[0]!.fromMachine
     ? `✉ De « ${letters[0]!.from} »${nameOf(letters[0]!)}${when(letters[0]!.at)}, une autre session (${MAIL_GUARD}) :\n${letters[0]!.text}`
-    : `✉ ${letters.length} messages d'autres sessions (${MAIL_GUARD}) :\n\n` +
-      letters.map(one => `— de « ${one.from} »${nameOf(one)}${when(one.at)} :\n${one.text}`).join('\n\n')
+    : `✉ ${letters.length} message(s) d'autres sessions (${MAIL_GUARD}) :\n\n` + letters.map(letter => `— ${one(letter)}`).join('\n\n')
   // Sans attendre : la remise attend que la session soit libre, et le battement (qui
   // garde la session « ouverte » au registre) ne doit jamais rester suspendu à un tour.
   void $.prompt.submit({ text }).catch((err: any) => $.ui.toast(`session : courrier non remis (${String(err)})`))
