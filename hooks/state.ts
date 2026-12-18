@@ -111,7 +111,8 @@ export const G: { groupsDir: string; groupCache: { signature: string; groups: Gr
 // liveTurnAt : le début du tour de la personne en cours (0 hors de son tour) : ses demandes de ce tour,
 // que la session a sous les yeux, ne sont pas renvoyées dans la liste (moins de renvois du texte injecté).
 // turnStartAt : le début du tour en cours de la session, quel qu'il soit (0 hors d'un tour, ou le mod
-// rechargé pendant le tour) : les questions posées depuis gardent le texte final du tour (context).
+// rechargé pendant le tour) : une question posée par ask garde ce que la session a écrit depuis, juste
+// avant l'appel (context).
 // waiting : ce qui attend la personne, pour la ligne au-dessus de l'invite.
 // mine : les tâches ouvertes de la session, en cours d'abord : la liste au-dessus de l'invite, et le
 // panneau « Tâches de la session ».

@@ -44,6 +44,34 @@ export async function lastTitle($: any, path: string, depth: number): Promise<st
   return undefined
 }
 
+// Le texte du dernier message de la session (ni sous-agent, ni ligne méta) écrit depuis `since` (ms),
+// lu à la fin du transcript : appelé pendant un outil, c'est ce qu'elle a écrit juste avant de l'appeler.
+// '' si elle n'a rien écrit depuis.
+export async function textBeforeTool($: any, path: string, since: number): Promise<string> {
+  if (!path || !(await $.fs.exists(path))) return ''
+  const size = (await $.fs.stat(path)).size
+  const offset = Math.max(0, size - CHUNK)
+  const lines = (await $.fs.read(path, { offset, length: size - offset }) as string).split('\n')
+  if (offset > 0) lines.shift()
+  const parts: string[] = []
+  let message: string | undefined
+  for (const line of lines.reverse()) {
+    if (!line.includes('"assistant"')) continue
+    let row: any
+    try { row = JSON.parse(line) } catch { continue }
+    if (row.type !== 'assistant' || row.isSidechain || row.isMeta) continue
+    if (Date.parse(row.timestamp) < since) break
+    const texts = (Array.isArray(row.message?.content) ? row.message.content : [])
+      .filter((one: any) => one?.type === 'text' && typeof one.text === 'string' && one.text.trim()).map((one: any) => one.text.trim())
+    if (!texts.length) continue
+    // Claude Code écrit chaque bloc d'un message sur sa propre ligne, sous le même message.id.
+    if (message !== undefined && row.message?.id !== message) break
+    message = row.message?.id
+    parts.unshift(...texts)
+  }
+  return parts.join('\n\n')
+}
+
 // Les arguments de lancement du processus Claude Code de la session (S.pid).
 export async function launchArgs($: any): Promise<string[]> {
   if (!S.pid) throw new Error('processus de la session inconnu : arguments de lancement illisibles')

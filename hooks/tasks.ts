@@ -1,6 +1,6 @@
 import { S, T, ASK_TOOL, TASK_TOOL } from './state'
 import type { Task, TaskList, TaskStatus } from './state'
-import { cut, hhmm, key, plain, writeAtomic } from './util'
+import { cut, hhmm, key, plain, textBeforeTool, writeAtomic } from './util'
 
 // La réponse gardée pour le bandeau, qui la montre en entier ou réduite.
 const ANSWER_MAX = 6000
@@ -166,7 +166,8 @@ export async function taskTool($: any, e: any): Promise<string> {
     if (options.length < 2 || options.length > 3 || new Set(options).size !== options.length) {
       throw new Error('Une question se pose avec options : 2 ou 3 réponses distinctes, la recommandée d\'abord (le texte libre est ajouté d\'office).')
     }
-    const task = await add({ subject: String(e.subject), status: 'to_you', result: String(e.text), options })
+    const context = await askedAfter($)
+    const task = await add({ subject: String(e.subject), status: 'to_you', result: String(e.text), options, context })
     return `Question #${task.id} posée : elle s'affiche au-dessus de l'invite de la personne, qui y répond quand elle veut ; continue ton travail.`
   }
   if (action === 'tell') {
@@ -268,34 +269,25 @@ export async function personSays($: any, text: string, turnAt: number) {
   await refreshTasks($)
 }
 
-// Les questions posées pendant le tour qui finit (depuis T.turnStartAt) gardent son texte final, auquel
-// elles renvoient souvent : la vue d'ensemble le montre sous la question (context), sans que la liste
-// envoyée à la session le reprenne. Le début du tour inconnu (mod rechargé pendant le tour) : rien n'est
-// gardé, plutôt que le texte d'un autre tour sous une question plus ancienne. true : une question l'a reçu.
-function keepContext(list: TaskList, answer: string): boolean {
-  const text = plain(answer)
-  if (!T.turnStartAt || !text) return false
-  const asked = list.tasks.filter(one => one.status === 'to_you' && one.context === undefined && one.createdAt >= T.turnStartAt)
-  for (const task of asked) task.context = cut(text, CONTEXT_MAX)
-  return asked.length > 0
+// Ce que la session a écrit dans ce tour juste avant d'appeler ask, lu dans le transcript : la vue
+// d'ensemble le montre sous la question (context), sans que la liste envoyée à la session le reprenne.
+// Le début du tour inconnu (mod rechargé pendant le tour) ou rien d'écrit avant : rien n'est gardé,
+// plutôt que le texte d'un autre tour.
+async function askedAfter($: any): Promise<string | undefined> {
+  if (!T.turnStartAt) return undefined
+  const text = plain(await textBeforeTool($, S.transcript, T.turnStartAt))
+  return text ? cut(text, CONTEXT_MAX) : undefined
 }
 
 // La fin d'un tour de la personne : la demande que la session a laissée « à
 // faire » a eu sa réponse ; elle passe à lire, avec le début de cette réponse.
-// La fin de tout tour : les questions qu'il a posées gardent son texte (keepContext).
 export async function turnEnds($: any, answer: string) {
   const list = await readTasks($)
   const now = await $.clock.now()
-  const isAsked = keepContext(list, answer)
   if (!T.isPersonTurn) {
     // Un autre tour recouvre les réponses que la personne n'a pas revues : elles repassent à lire.
     const buried = list.tasks.filter(one => list.unseen?.includes(one.id) && one.status === 'completed')
-    if (!list.unseen?.length) {
-      if (!isAsked) return
-      await writeTasks($, list)
-      await refreshTasks($)
-      return
-    }
+    if (!list.unseen?.length) return
     for (const one of buried) {
       one.status = 'to_read'
       one.updatedAt = now

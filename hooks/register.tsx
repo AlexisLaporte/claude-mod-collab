@@ -536,7 +536,7 @@ function paneWhere($: any, e: any, item: PaneItem, items: PaneItem[]) {
   )
 }
 
-// Ce que la session a écrit à la fin du tour où elle a posé la question (Task.context), sous
+// Ce que la session a écrit juste avant de poser la question, dans le même tour (Task.context), sous
 // celle-ci : lisible (readable), coupé à CONTEXT_LINES lignes, le reste étant dans la conversation.
 function contextLines($: any, e: any, task: Task) {
   if (!task.context) return []
