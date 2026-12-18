@@ -18,7 +18,17 @@ import { findUp, isFiche, key, readJson } from './util'
 export const DIR_CONFIG = '.claude/session.json'
 
 // Les marques en fin de ligne de l'arbre, dans n'importe quel ordre : « (groupe X) », « (manager) ».
-const MARK = /\s*\((manager|groupe\s+[^)]+)\)$/i
+// « nom » → nom, sans expression régulière.
+function unquote(text: string) {
+  let out = text.trim()
+  if (out.startsWith('«')) out = out.slice(1).trimStart()
+  if (out.endsWith('»')) out = out.slice(0, -1).trimEnd()
+  return out
+}
+
+// Sans \s* en tête ni deux quantificateurs qui se chevauchent : rien qui recule en temps
+// quadratique sur une longue suite d'espaces (texte injecté, lu à chaque tour). Appliqué à un texte rogné.
+const MARK = /\((manager|groupe\b[^)]*)\)$/i
 
 export function parseGroup(name: string, path: string, text: string): Group {
   const group: Group = { name, path, about: '', folders: [], members: [], parent: new Map(), extra: new Map(), managers: new Set() }
@@ -27,9 +37,9 @@ export function parseGroup(name: string, path: string, text: string): Group {
   let section: string | undefined
   const sections = new Map<string, string[]>()
   for (const raw of text.split('\n')) {
-    const heading = /^##\s+(.+?)\s*$/.exec(raw)
+    const heading = /^##\s/.test(raw) ? [raw, raw.slice(2).trim()] : null
     if (heading) {
-      section = heading[1]!.replace(/^«\s*|\s*»$/g, '')
+      section = unquote(heading[1]!)
       sections.set(key(section), [])
       continue
     }
@@ -54,9 +64,9 @@ export function parseGroup(name: string, path: string, text: string): Group {
     for (let mark = MARK.exec(body); mark; mark = MARK.exec(body)) {
       if (key(mark[1]!) === 'manager') isManager = true
       else outside = true
-      body = body.slice(0, mark.index)
+      body = body.slice(0, mark.index).trimEnd()
     }
-    const role = body.replace(/^«\s*|\s*»$/g, '').normalize('NFC')
+    const role = unquote(body).normalize('NFC')
     if (isManager) group.managers.add(key(role))
     while (stack.length && stack.at(-1)!.indent >= indent) stack.pop()
     const boss = stack.at(-1)
