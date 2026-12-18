@@ -1,13 +1,14 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 import { findRolesDir, focusGroup, isTransverse, roleLabel, roles, rolesOf, titleOf } from './cards'
+import { chantierGuard, refreshChantier } from './chantier'
 import { refreshDirectory, searchRoles } from './directory'
 import { findDirGroup } from './groups'
 import { groupOf, loadIdentity, syncGroup } from './identity'
 import { MAIL_HEAD, WAKE, defaultMaxOpen, sendMail, threshold, wakeOf } from './mail'
 import { isStopping } from './open'
 import { machineName, writeEntry } from './registry'
-import { archiveRole, chooseRole, currentRoleText, ficheText, readRole, refreshFiche, rolesText, takeRole } from './roles'
+import { archiveRole, chooseRole, currentRoleText, ficheText, readRole, readRoleTasks, refreshFiche, rolesText, takeRole } from './roles'
 import { G, ROLE_TOOL, S, T, ASK_TOOL, TASK_TOOL, WRITE_TOOL } from './state'
 import { statusRow, showStatus } from './status'
 import { MINE_SHOWN, answerTask, bandAct, personSays, refreshTasks, signalWaiting, taskOwner, taskTool, tasksPath, todoTool, turnEnds } from './tasks'
@@ -41,7 +42,7 @@ const BAND_LINES = 4
 // /role : la session et son rôle en un panneau (fiche, groupe, consignes reçues, mémoire), ou le choix d'un rôle.
 // Ce fichier branche les hooks et dessine les panneaux (seul à lire et écrire les
 // atomes) ; le reste vit dans un module par responsabilité : state, util, terminal,
-// groups, cards, directory, roles, tasks, registry, mail, identity, status, tick, open, memory.
+// groups, cards, directory, chantier, roles, tasks, registry, mail, identity, status, tick, open, memory.
 
 const BEAT_MS = 5000
 const ROLE_PANE = 'role'
@@ -283,9 +284,10 @@ async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'role') {
       checkParams(e, ASK_TOOL, ['action', 'id', 'subject', 'text', 'options'])
       return { result: await taskTool($, e) }
     }
-    checkParams(e, ROLE_TOOL, ['name', 'search', 'read', 'archive', 'unarchive'])
+    checkParams(e, ROLE_TOOL, ['name', 'search', 'read', 'tasks', 'archive', 'unarchive'])
     if (e.search !== undefined) return { result: await searchRoles($, String(e.search)) }
     if (e.read !== undefined) return { result: await readRole($, String(e.read)) }
+    if (e.tasks !== undefined) return { result: await readRoleTasks($, String(e.tasks)) }
     if (e.archive !== undefined) return { result: await archiveRole($, String(e.archive), true) }
     if (e.unarchive !== undefined) return { result: await archiveRole($, String(e.unarchive), false) }
     return { result: await takeRole($, String(e.name ?? '')) }
@@ -400,7 +402,7 @@ export const register: Register = on => {
     await $.tool.register({
       name: 'role',
       isDeferred: false,
-      description: 'Les rôles des sessions du poste : prendre le sien (name), chercher qui tient quoi (search), lire une fiche (read). '
+      description: 'Les rôles des sessions du poste : prendre le sien (name), chercher qui tient quoi (search), lire une fiche (read), lire les tâches d\'un exécutant (tasks, pour un manager). '
         + 'Le rôle de cette session (sa fiche .claude/roles/[<groupe>/]<rôle>.md, chargée comme consigne, indépendante du nom de la session). '
         + 'Sans nom : le rôle en place et les fiches disponibles. Avec un nom : prend ce rôle ; changer de rôle demande l\'accord de la personne. '
         + 'Fiche absente : l\'outil dit où l\'écrire, à rédiger avec la personne avant de rappeler l\'outil.',
@@ -410,6 +412,7 @@ export const register: Register = on => {
           name: { type: 'string', description: 'Nom du rôle à prendre (ex. « ol cto ») ; vide pour voir le rôle en place et les fiches' },
           search: { type: 'string', description: 'Au lieu de prendre un rôle : les rôles de tous les groupes dont le nom, le groupe ou la phrase contient ce texte (« * » : tous), avec leur état (ouverte, fermée, personne)' },
           read: { type: 'string', description: 'Au lieu de prendre un rôle : le texte entier de la fiche de ce rôle' },
+          tasks: { type: 'string', description: 'Au lieu de prendre un rôle : la liste de tâches de ce rôle, en lecture seule. Réservé au manager d\'un groupe (« (manager) » dans son arbre), pour un rôle sous lui dans l\'arbre, directement ou non' },
           archive: { type: 'string', description: 'Au lieu de prendre un rôle : archive ce rôle (la personne confirme) ; sa session ne s\'ouvre plus, ne se réveille plus, ne reçoit plus de messages ; sa fiche est gardée' },
           unarchive: { type: 'string', description: 'Au lieu de prendre un rôle : remet ce rôle archivé en service (la personne confirme)' },
         },
@@ -503,7 +506,12 @@ export const register: Register = on => {
   // Une question ou un plan posés à la personne : la session l'attend jusqu'à
   // la réponse. Un outil fini : une autorisation demandée a reçu sa réponse.
   // Ceux d'un sous-agent ne disent rien de la session : ils ne touchent pas à son inscription.
+  // Avant tout, sous-agents compris : le chantier d'un groupe ne s'écrit que par ses managers
+  // (chantierGuard ; une garde de bon usage, Bash la contourne, pas une frontière de sécurité).
   on('tool.call', async ($, e, next) => {
+    // Une garde en panne est dite, sans bloquer toutes les écritures du poste.
+    const refused = await chantierGuard($, e).catch(err => void $.ui.toast(`collab, garde du chantier : ${err?.message ?? err}`))
+    if (refused) return { deny: refused }
     if (e.agentId !== undefined) return next(e)
     const isAsking = e.tool === 'AskUserQuestion' || e.tool === 'ExitPlanMode'
     S.askingSince = isAsking ? await $.clock.now() : undefined
@@ -533,11 +541,13 @@ export const register: Register = on => {
     const out = await next(e)
     await refreshFiche($)
     await refreshDirectory($)
+    await refreshChantier($)
     await refreshTasks($)
-    // La fiche de la session, l'annuaire de son groupe et ses tâches, chacun s'il existe.
+    // La fiche de la session, l'annuaire de son groupe, le chantier du groupe et ses tâches, chacun s'il existe.
     const added: { path: string; kind: 'user'; content: string }[] = []
     if (S.fiche) added.push({ path: S.fiche.path, kind: 'user', content: ficheText() })
     if (G.directory) added.push({ path: G.directory.path, kind: 'user', content: G.directory.text })
+    if (G.chantier?.text) added.push({ path: G.chantier.path, kind: 'user', content: G.chantier.text })
     if (T.tasksText) added.push({ path: tasksPath(taskOwner()).replace(/\.json$/, '.md'), kind: 'user', content: T.tasksText })
     const below: readonly any[] = out.instructionFiles ?? e.instructionFiles ?? []
     const files = [...below.filter((one: any) => !added.some(mine => mine.path === one.path)), ...added]

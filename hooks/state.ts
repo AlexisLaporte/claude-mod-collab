@@ -26,8 +26,11 @@ export type Entry = {
 export type Role = { name: string; group: string; path: string }
 // extra : ce que le fichier de groupe ajoute à la fiche sur ce poste.
 export type Fiche = Role & { text: string; mtimeMs: number; extra: string }
-// Un fichier de groupe lu (son format : groups.ts).
-export type Group = { name: string; path: string; about: string; folders: string[]; members: string[]; parent: Map<string, string>; extra: Map<string, string> }
+// Un fichier de groupe lu (son format : groups.ts). managers : les clés (key) des rôles marqués « (manager) » dans l'arbre.
+export type Group = { name: string; path: string; about: string; folders: string[]; members: string[]; parent: Map<string, string>; extra: Map<string, string>; managers: Set<string> }
+// Le chantier du groupe injecté (chantier.ts). signature : le chemin, l'heure du fichier et
+// les managers ; text vide quand le fichier est absent ou vide (rien n'est injecté).
+export type Chantier = { path: string; text: string; signature: string }
 // L'annuaire injecté : les rôles du groupe de la session (sans état, qui change
 // sans cesse et ferait renvoyer le texte). '' sans groupe de fiches.
 export type Directory = { path: string; text: string; signature: string }
@@ -85,9 +88,10 @@ export const S: {
 // Les groupes du poste et ce qui en est tiré pour la session.
 // groupsDir : le dossier des groupes, fixé au démarrage ; groupCache : leurs
 // fichiers lus, à leur signature. directory : l'annuaire injecté ; team : les
-// règles du travail entre sessions, injectées sous la fiche (teamRules).
-export const G: { groupsDir: string; groupCache: { signature: string; groups: Group[] }; directory: Directory | null; team: string } = {
-  groupsDir: '', groupCache: { signature: '', groups: [] }, directory: null, team: '',
+// règles du travail entre sessions, injectées sous la fiche (teamRules) ; chantier : le
+// chantier du groupe de la session (chantier.ts).
+export const G: { groupsDir: string; groupCache: { signature: string; groups: Group[] }; directory: Directory | null; team: string; chantier: Chantier | null } = {
+  groupsDir: '', groupCache: { signature: '', groups: [] }, directory: null, team: '', chantier: null,
 }
 
 // Les tâches et le tour en cours.

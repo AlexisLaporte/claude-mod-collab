@@ -9,14 +9,19 @@ import { findUp, isFiche, key, readJson } from './util'
 //   (une nouvelle fiche va dans le premier) ;
 // - l'arbre, une liste à puces indentée : chaque rôle sous son superviseur ; une
 //   racine suivie de « (groupe X) » est un superviseur membre d'un autre groupe ;
+//   un rôle suivi de « (manager) » est manager du groupe : il tient son chantier
+//   (chantier.ts) et lit les tâches de ceux qui sont sous lui dans l'arbre ;
 // - sous un titre « ## <rôle> », ce que le poste ajoute à la fiche de ce rôle ;
 // - le reste du texte avant ces titres (hors titre « # » du fichier) : la
 //   description du groupe, donnée à toutes ses sessions en tête de l'annuaire.
 
 export const DIR_CONFIG = '.claude/session.json'
 
-function parseGroup(name: string, path: string, text: string): Group {
-  const group: Group = { name, path, about: '', folders: [], members: [], parent: new Map(), extra: new Map() }
+// Les marques en fin de ligne de l'arbre, dans n'importe quel ordre : « (groupe X) », « (manager) ».
+const MARK = /\s*\((manager|groupe\s+[^)]+)\)$/i
+
+export function parseGroup(name: string, path: string, text: string): Group {
+  const group: Group = { name, path, about: '', folders: [], members: [], parent: new Map(), extra: new Map(), managers: new Set() }
   const about: string[] = []
   const stack: { indent: number; name: string }[] = []
   let section: string | undefined
@@ -43,9 +48,16 @@ function parseGroup(name: string, path: string, text: string): Group {
       continue
     }
     const indent = node[1]!.replace(/\t/g, '  ').length
-    const body = node[2]!.split(' — ')[0]!.trim()
-    const outside = /\s*\(groupe\s+[^)]+\)$/.exec(body)
-    const role = body.replace(/\s*\(groupe\s+[^)]+\)$/, '').replace(/^«\s*|\s*»$/g, '').normalize('NFC')
+    let body = node[2]!.split(' — ')[0]!.trim()
+    let outside = false
+    let isManager = false
+    for (let mark = MARK.exec(body); mark; mark = MARK.exec(body)) {
+      if (key(mark[1]!) === 'manager') isManager = true
+      else outside = true
+      body = body.slice(0, mark.index)
+    }
+    const role = body.replace(/^«\s*|\s*»$/g, '').normalize('NFC')
+    if (isManager) group.managers.add(key(role))
     while (stack.length && stack.at(-1)!.indent >= indent) stack.pop()
     const boss = stack.at(-1)
     if (outside && boss) throw new Error(`${path} : « ${role} (groupe …) » doit être une racine de l'arbre.`)
@@ -107,6 +119,25 @@ export async function groupOfRole($: any, name: string): Promise<Group | undefin
 export async function supervisorOf($: any, name: string | undefined): Promise<string | undefined> {
   if (!name) return undefined
   return (await groupOfRole($, name))?.parent.get(key(name))
+}
+
+// Ce rôle est-il manager du groupe (« (manager) » dans son arbre) ?
+export function isManagerOf(group: Group, role: string | undefined): boolean {
+  return !!role && group.managers.has(key(role))
+}
+
+// Les rôles sous celui-ci dans l'arbre du groupe, directs ou non, dans l'ordre de l'arbre.
+export function descendantsOf(group: Group, role: string): string[] {
+  const isUnder = (one: string) => {
+    // seen : un arbre fautif (« - a (groupe X) » puis « - a » dessous) ne fait pas tourner en rond.
+    const seen = new Set<string>([key(one)])
+    for (let boss = group.parent.get(key(one)); boss && !seen.has(key(boss)); boss = group.parent.get(key(boss))) {
+      if (key(boss) === key(role)) return true
+      seen.add(key(boss))
+    }
+    return false
+  }
+  return group.members.filter(isUnder)
 }
 
 // Le groupe fixé par le dossier : « groupe » du premier .claude/session.json en remontant.

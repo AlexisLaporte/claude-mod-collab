@@ -1,10 +1,10 @@
 import { ARCHIVE_DIR, archivedNamed, findRole, findRolesDir, focusGroup, isTransverse, readFiche, roleLabel, roles, rolesOf } from './cards'
-import { loadGroups } from './groups'
+import { descendantsOf, groupOfRole, isManagerOf, loadGroups } from './groups'
 import { entries, isAlive, twinOf, who, writeEntry } from './registry'
 import { G, ROLE_TOOL, S } from './state'
 import type { Fiche, Role } from './state'
 import { showStatus } from './status'
-import { moveTasksToRole, refreshTasks } from './tasks'
+import { moveTasksToRole, refreshTasks, roleTasksText } from './tasks'
 import { key } from './util'
 
 // ---------- Rôles ----------
@@ -42,6 +42,21 @@ export async function readRole($: any, name: string): Promise<string> {
   const role = await findRole($, name)
   if (!role) throw new Error(`Pas de fiche « ${name} ». Outil ${ROLE_TOOL}, paramètre « search », pour les trouver.`)
   return `${role.path}\n\n${await $.fs.read(role.path)}`
+}
+
+// Les tâches d'un rôle, lues par un manager de son groupe qui l'a sous lui dans l'arbre
+// (directement ou non) ; en lecture seule.
+export async function readRoleTasks($: any, name: string): Promise<string> {
+  const wanted = name.trim()
+  if (!wanted) throw new Error('Paramètre « tasks » vide : il faut le rôle d\'un de tes exécutants.')
+  const group = await groupOfRole($, wanted)
+  if (!group) throw new Error(`« ${wanted} » n'est dans l'arbre d'aucun groupe : pas de tâches à lire. Outil ${ROLE_TOOL}, paramètre « search », pour trouver un rôle.`)
+  if (!isManagerOf(group, S.role)) {
+    throw new Error(`Lecture refusée : seul un manager du groupe « ${group.name} » lit les tâches de ses rôles, et ${S.role ? `« ${S.role} » n'en est pas un` : 'cette session n\'a pas de rôle'}.`)
+  }
+  const role = descendantsOf(group, S.role!).find(one => key(one) === key(wanted))
+  if (!role) throw new Error(`Lecture refusée : « ${wanted} » n'est pas sous « ${S.role} » dans l'arbre du groupe « ${group.name} ».`)
+  return roleTasksText($, role)
 }
 
 export function ficheText() {

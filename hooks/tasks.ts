@@ -88,6 +88,13 @@ function mineOf(list: TaskList): Task[] {
   return list.tasks.filter(one => order.includes(one.status)).sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.id - b.id)
 }
 
+// Les tâches d'un autre rôle, telles que sa session les reçoit ; en lecture seule (l'outil role, paramètre tasks).
+export async function roleTasksText($: any, role: string): Promise<string> {
+  const owner = taskOwner(role)
+  const body = tasksBody(await readTasks($, owner))
+  return `Tâches du rôle « ${role} », telles que sa session les reçoit (lecture seule ; ${tasksPath(owner)}) :\n\n${body || 'Aucune tâche ouverte, rien n\'attend la personne.'}`
+}
+
 export async function refreshTasks($: any) {
   if (!S.isStarted) return
   const list = await readTasks($).catch(() => ({ next: 1, tasks: [] as Task[] }))

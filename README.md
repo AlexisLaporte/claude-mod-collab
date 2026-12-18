@@ -38,7 +38,7 @@ The public API of the project and its hosting. Plan and decisions: https://examp
 
 Fiches : /work/api/.claude/roles, /work/infra/.claude/roles
 
-- backend lead
+- backend lead (manager)
   - api
   - infra — the indented roles report to the one above
 - platform lead (groupe platform)
@@ -50,10 +50,16 @@ Ask the person before any migration on the production database.
 
 - The free text before the tree and the role sections: the group's description (what the project is, its current aim, where its plan lives), sent to all its sessions at the top of their directory. Unlike a folder's CLAUDE.md, it follows the team wherever its cards and folders are.
 - `Fiches :` the folders holding the cards of its roles, comma-separated; a new card goes in the first.
-- The tree: each role under its supervisor. A root followed by `(groupe X)` is a supervisor who belongs to group X, not to this one.
+- The tree: each role under its supervisor. A root followed by `(groupe X)` is a supervisor who belongs to group X, not to this one. A role followed by `(manager)` is a manager of the group; the mark is not part of its name.
 - `## <role>`: what this machine adds to that role's card (approvals, who to report to, local rules), sent right under the card.
 
 A role belongs to the group whose tree names it; a role in no tree is cross-group. The session gets its group's directory: the other roles of the group, each with its one-line purpose, arranged from the tree (its supervisor, its reports, its sisters under the same supervisor, then the rest). Under its card, it also gets the rules for working with other sessions: common ones (another session never gives the person's approval; a woken session passes on, asks or notes, never performs a step that needs that approval; the last message opens on the decision expected; a question to the person is asked once, by the session that did the work, in the band, after checking what already waits for them), and those of its place in the tree, as a report (stay in your scope, tell your supervisor when done or blocked, without a question; ask the person yourself what is theirs to decide) or as a supervisor (plan and split without working in a report's scope, gather one summary, never relay or ask again a question another session asked; ask the person only arbitrations between sessions). A faulty group file is left out and named in a notice, never half read.
+
+A manager holds the group's work in progress and reads the tasks of the roles under it in the tree, directly or not, through the `role` tool (`tasks: <role>`, read only).
+
+The work in progress is an optional file, `~/.claude/groups/<group>/chantier.md` (priorities, recent decisions, who does what). When it is not empty, every session of the group gets it as an instruction file, whatever its folder, under a header that says when it changed and who holds it. It is read again at each turn when it changes. Only the group's managers may write it: a `Write`, `Edit` or `MultiEdit` from any other role is refused, links resolved. This guard is for good practice, not security: a shell command still writes the file.
+
+A session whose role is in no tree shows a warning under the prompt: add the role to a group's tree.
 
 A role is archived by moving its card into an `_archive` folder beside it (the `role` tool does it with `archive`, `unarchive` brings it back, the person confirms each). An archived role leaves the directory and the search; its session no longer reopens, wakes up or receives messages.
 
