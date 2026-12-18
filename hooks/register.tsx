@@ -26,16 +26,28 @@ import { clip, hhmm, key, launchArgs, plain } from './util'
 const BAND_LINES = 2
 const BAND_PANE = 'band'
 
-// La touche universelle ouvre ou ferme la vue d'ensemble, depuis l'invite (même non vide), le
-// bandeau ou la vue elle-même. Maj+Espace là où le terminal la distingue d'Espace (kitty) ;
+// La touche universelle ouvre ou ferme la vue d'ensemble, depuis l'invite, le
+// bandeau ou la vue elle-même (Maj+Espace : voir isOverviewWanted). Maj+Espace là où le terminal la distingue d'Espace (kitty) ;
 // ctrl+x g partout : un enchaînement que Claude Code ne lie pas, livré entier au hook ui.key.
 // Espace seul reste à la dictée et à la saisie.
 const OVERVIEW_KEY = 'Maj+Espace'
 const OVERVIEW_KEYS = `${OVERVIEW_KEY} ou ctrl+x g`
 
 function isOverviewKey(e: any) {
-  if (e.key === 'ctrl+x g') return true
+  return e.key === 'ctrl+x g' || isShiftSpace(e)
+}
+
+function isShiftSpace(e: any) {
   return !!e.shift && !e.ctrl && !e.meta && (e.key === 'space' || e.key === ' ')
+}
+
+// En AZERTY, « . » et « ? » se tapent avec Maj : une espace tapée juste après, Maj encore enfoncée,
+// est un Maj+Espace. Il n'ouvre donc la vue que depuis une invite vide, et ne ferme jamais la vue
+// (son champ de réponse reçoit l'espace) ; ctrl+x g, Échap et 8 restent.
+async function isOverviewWanted($: any, e: any, isBig: boolean) {
+  if (!isShiftSpace(e)) return e.key === 'ctrl+x g'
+  if (isBig) return false
+  return !(await $.prompt.read()).text.trim()
 }
 
 // « 9. Écarter » sur une question : ce que reçoit la session qui l'a posée.
@@ -331,7 +343,7 @@ function rereadControls($: any, e: any, task: Task) {
 //   Mêmes touches que les boutons : Maj+9 écarte (Maj est voulu, pas une faute de frappe). Aucun
 //   bouton de ce chiffre, ou le cadre du bandeau masqué : la touche suit son cours.
 async function bandKey($: any, e: any, next: any, isBig: boolean) {
-  if (isOverviewKey(e)) {
+  if (await isOverviewWanted($, e, isBig)) {
     await (isBig ? $.ui.close({ id: BAND_PANE }) : toggleOverview($))
     return {}
   }
