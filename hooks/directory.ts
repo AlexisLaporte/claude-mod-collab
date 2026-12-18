@@ -1,5 +1,6 @@
 import { archivedRoles, focusGroup, roles } from './cards'
 import { loadGroups, supervisorOf } from './groups'
+import { originOf } from './origin'
 import { entries, isAlive } from './registry'
 import { G, ROLE_TOOL, S, ASK_TOOL, WRITE_TOOL } from './state'
 import type { Directory, Entry, Role } from './state'
@@ -44,7 +45,9 @@ async function buildDirectory($: any): Promise<{ directory: Directory | null; re
   const group = focusGroup(all)
   if (!group) return { directory: null, reports: 0 }
   const mine = all.filter(one => one.group === group && one.path !== S.fiche?.path)
-  const about = (await loadGroups($)).find(one => one.name === group)?.about ?? ''
+  const own = (await loadGroups($)).find(one => one.name === group)
+  const about = own?.about ?? ''
+  const origin = own && about ? await originOf($, own.path, String(await $.fs.read(own.path))) : ''
   if (!mine.length && !about) return { directory: null, reports: 0 }
   // Le superviseur de la session, même hors du groupe (transverse, autre groupe).
   const bossName = await supervisorOf($, S.fiche?.name)
@@ -63,7 +66,7 @@ async function buildDirectory($: any): Promise<{ directory: Directory | null; re
   const text = `# Annuaire des rôles du groupe « ${group} »\n` +
     `(les autres sessions de ton groupe, par leur rôle, rangées d'après l'arbre du groupe ; écris-leur avec l'outil ${WRITE_TOOL}. ` +
     `Leur état et les rôles des autres groupes : outil ${ROLE_TOOL}, paramètre « search » ; une fiche entière : paramètre « read ».)\n\n` +
-    [about && `## Le groupe « ${group} »\n${about}`, ...body].filter(Boolean).join('\n\n')
+    [about && `## Le groupe « ${group} »${origin ? ` (description : ${origin})` : ''}\n${about}`, ...body].filter(Boolean).join('\n\n')
   // Renvoyé seulement quand ce texte change : la description, l'arbre, la liste des rôles ou leur phrase.
   return { directory: { path: `${G.groupsDir}/${group}/_DIRECTORY.md`, text, signature: text }, reports: reports.length }
 }

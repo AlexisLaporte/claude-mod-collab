@@ -61,7 +61,7 @@ export async function readRoleTasks($: any, name: string): Promise<string> {
 
 export function ficheText() {
   return `# Fiche de ton rôle « ${S.fiche!.name} »\n` +
-    `(source : ${S.fiche!.path} ; « ${S.fiche!.name} » est l'identifiant par lequel les autres sessions t'écrivent ; garde ce rôle, même après un résumé de contexte)\n\n${S.fiche!.text}${extraText(S.fiche!)}${G.team}`
+    `(source : ${S.fiche!.path}${S.fiche!.origin ? `, ${S.fiche!.origin}` : ''} ; « ${S.fiche!.name} » est l'identifiant par lequel les autres sessions t'écrivent ; garde ce rôle, même après un résumé de contexte)\n\n${S.fiche!.text}${extraText(S.fiche!)}${G.team}`
 }
 
 // Ce que le fichier de groupe ajoute à la fiche sur ce poste.
@@ -80,7 +80,7 @@ export async function refreshFiche($: any) {
   }
   const next = await readFiche($, S.role)
   const isChanged = next?.path !== S.fiche?.path || next?.mtimeMs !== S.fiche?.mtimeMs ||
-    next?.extra !== S.fiche?.extra || next?.group !== S.fiche?.group
+    next?.extra !== S.fiche?.extra || next?.group !== S.fiche?.group || next?.origin !== S.fiche?.origin
   S.fiche = next
   // Un rôle rangé dans un groupe (ou qui en sort) change de groupe sans attendre une reprise
   // de la session : même règle que groupOf (identity.ts), sans quoi l'annuaire reste vide.

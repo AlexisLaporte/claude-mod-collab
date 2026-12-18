@@ -1,14 +1,15 @@
 import { measureMemory } from './memory'
 import { refreshDirectory } from './directory'
 import { adoptSession, retryForkRole, syncGroup } from './identity'
-import { deliverMail, inboxDir, wakeDeferred } from './mail'
-import { writeEntry } from './registry'
+import { deliverMail, wakeDeferred } from './mail'
+import { inboxDir, writeEntry } from './registry'
 import { refreshFiche } from './roles'
 import { S } from './state'
 import { showStatus } from './status'
 import { refreshTasks } from './tasks'
 import { terminal, where } from './terminal'
 import { CHUNK, lastTitle } from './util'
+import { yahBeat } from './yah'
 
 // ---------- Battement ----------
 
@@ -98,6 +99,9 @@ async function tickSteps($: any) {
   await sleepIfWokenIdle($, now)
   await step($, 'wakeDeferred')
   await wakeDeferred($, now)
+  // yah : le travail réseau part à côté, sans retenir le battement.
+  await step($, 'yah')
+  await yahBeat($, now)
 }
 
 // Une session rouverte par un réveil, que personne n'a reprise, se referme après

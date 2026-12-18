@@ -9,6 +9,15 @@ export function key(name: string) {
   return name.normalize('NFC').toLowerCase()
 }
 
+// Un texte venu d'une autre machine (une lettre, un texte de groupe de yah), réduit à du texte brut :
+// tout ce qui peut passer à la ligne devient \n, les autres caractères de contrôle ou de format sont
+// ôtés, sauf la tabulation.
+export function plainText(text: string) {
+  return text
+    .replace(/\r\n?|[\u0085\u2028\u2029\v\f]/g, '\n')
+    .replace(/[\p{Cc}\p{Cf}]/gu, c => (c === '\n' || c === '\t' ? c : ''))
+}
+
 // Écrit un fichier d'un coup : un fichier temporaire, puis renommé. Une extinction
 // en pleine écriture laisse l'ancien contenu, jamais un fichier vide ou tronqué
 // (le registre et les lettres sont lus par toutes les sessions).
@@ -158,4 +167,18 @@ export function cutLines(text: string, maxLines: number, max: number) {
 export function since(ms: number, now: number) {
   const minutes = Math.round((now - ms) / 60000)
   return minutes < 1 ? 'à l\'instant' : minutes < 60 ? `depuis ${minutes} min` : `depuis ${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')}`
+}
+
+// Une empreinte du texte (cyrb53 et longueur), pour savoir s'il a changé ; pas une garde.
+export function hashOf(text: string) {
+  let h1 = 0xdeadbeef
+  let h2 = 0x41c6ce57
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    h1 = Math.imul(h1 ^ code, 2654435761)
+    h2 = Math.imul(h2 ^ code, 1597334677)
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return `${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}:${text.length}`
 }

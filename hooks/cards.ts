@@ -1,4 +1,5 @@
 import { groupOfRole, isManagerOf, loadGroups } from './groups'
+import { originOf } from './origin'
 import { G, S } from './state'
 import type { Entry, Fiche, Role } from './state'
 import { findUp, isFiche, key, kindOf } from './util'
@@ -24,6 +25,12 @@ async function rolesDirsUp($: any): Promise<string[]> {
     from = parent
   }
   return found
+}
+
+// Le dossier racine des fiches : le plus haut « .claude/roles » au-dessus du dossier de la session,
+// celui des fiches transverses ; '' sans lui.
+export async function rootRolesDir($: any): Promise<string> {
+  return (await rolesDirsUp($)).at(-1) ?? ''
 }
 
 // Les dossiers de fiches : ceux des groupes, puis ceux trouvés en remontant ;
@@ -119,7 +126,8 @@ export async function readFiche($: any, name: string | undefined): Promise<Fiche
   if (!role) return null
   const { mtimeMs } = await $.fs.stat(role.path)
   const extra = (await groupOfRole($, role.name))?.extra.get(key(role.name)) ?? ''
-  return { ...role, text: await $.fs.read(role.path), mtimeMs, extra }
+  const text: string = await $.fs.read(role.path)
+  return { ...role, text, mtimeMs, extra, origin: await originOf($, role.path, text) }
 }
 
 // ---------- Rôles archivés ----------

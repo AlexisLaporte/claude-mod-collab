@@ -90,11 +90,12 @@ export async function entries($: any): Promise<Entry[]> {
 }
 
 // ---------- L'autre machine ----------
-// bin/relay, lancé sur une machine, recopie l'inscription des sessions de l'autre
-// dans machines/<machine>/sessions/, et porte les lettres déposées pour elle dans
-// outbox/<machine>/<sid>/. Sans relais, ces dossiers n'existent pas : rien ne change.
+// Ses sessions viennent de yah (yah.ts) quand le client est configuré ; sinon de bin/relay,
+// lancé sur une machine, qui recopie l'inscription des sessions de l'autre dans
+// machines/<machine>/sessions/ et porte les lettres déposées pour elle dans
+// outbox/<machine>/<sid>/. Sans l'un ni l'autre, ces dossiers n'existent pas : rien ne change.
 
-const MACHINE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/
+export const MACHINE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/
 export const SID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 // Sans nom de machine lisible, le mod tourne quand même, sans courrier entre machines
@@ -115,9 +116,26 @@ export async function machineName($: any): Promise<string> {
 export const SHORT = /^[\p{L}\p{N} _.@-]{1,80}$/u
 const CLOCK_SKEW_MS = 2 * 60_000
 
+// Ce que bin/relay a recopié des autres machines.
 export async function remoteEntries($: any): Promise<Entry[]> {
   const dir = `${S.base}/machines`
   if (!S.machine || !(await $.fs.exists(dir))) return []
+  const found: { machine: string; entry: any }[] = []
+  for (const machine of await $.fs.list(dir)) {
+    if (machine.kind !== 'dir' || !MACHINE.test(machine.name) || machine.name === S.machine) continue
+    const sessions = `${dir}/${machine.name}/sessions`
+    if (!(await $.fs.exists(sessions))) continue
+    for (const one of await $.fs.list(sessions)) {
+      if (one.kind !== 'file' || !one.name.endsWith('.json')) continue
+      found.push({ machine: machine.name, entry: await readJson($, `${sessions}/${one.name}`) })
+    }
+  }
+  return saneRemote($, found)
+}
+
+// Les inscriptions d'autres machines qui ont la forme attendue, marquées de leur machine.
+export async function saneRemote($: any, found: { machine: string; entry: any }[]): Promise<Entry[]> {
+  if (!S.machine || !found.length) return []
   const now = await $.clock.now()
   const here = new Set([S.sid.slice(0, 8)])
   for (const local of [`${S.base}/sessions`, `${S.base}/sessions-archive`]) {
@@ -127,20 +145,18 @@ export async function remoteEntries($: any): Promise<Entry[]> {
   const isDate = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value <= now + CLOCK_SKEW_MS
   const isText = (value: unknown) => value === undefined || (typeof value === 'string' && SHORT.test(value))
   const all: Entry[] = []
-  for (const machine of await $.fs.list(dir)) {
-    if (machine.kind !== 'dir' || !MACHINE.test(machine.name) || machine.name === S.machine) continue
-    const sessions = `${dir}/${machine.name}/sessions`
-    if (!(await $.fs.exists(sessions))) continue
-    for (const one of await $.fs.list(sessions)) {
-      if (one.kind !== 'file' || !one.name.endsWith('.json')) continue
-      const entry: Entry | undefined = await readJson($, `${sessions}/${one.name}`)
-      if (!entry || typeof entry.sid !== 'string' || !SID.test(entry.sid) || here.has(entry.sid.slice(0, 8))) continue
-      if (!isDate(entry.at) || (entry.typedAt !== undefined && !isDate(entry.typedAt))) continue
-      if (!isText(entry.role) || !isText(entry.name) || (entry.closedAt !== undefined && !isDate(entry.closedAt))) continue
-      all.push({ ...entry, machine: machine.name })
-    }
+  for (const { machine, entry } of found) {
+    if (!MACHINE.test(machine) || machine === S.machine) continue
+    if (!entry || typeof entry.sid !== 'string' || !SID.test(entry.sid) || here.has(entry.sid.slice(0, 8))) continue
+    if (!isDate(entry.at) || (entry.typedAt !== undefined && !isDate(entry.typedAt))) continue
+    if (!isText(entry.role) || !isText(entry.name) || (entry.closedAt !== undefined && !isDate(entry.closedAt))) continue
+    all.push({ ...entry, machine })
   }
   return all
+}
+
+export function inboxDir(sid: string) {
+  return `${S.base}/inbox/${sid}`
 }
 
 export function outboxDir(machine: string, sid: string) {
@@ -159,7 +175,7 @@ function waitingOf(): Pick<Entry, 'waiting' | 'waitingSince'> {
 // auto) n'attendait personne : on ne compte qu'au-delà de ASK_MS.
 const ASK_MS = 8000
 
-function isWaiting(entry: Entry, now: number) {
+export function isWaiting(entry: Entry, now: number) {
   if (!entry.waiting || !entry.waitingSince) return false
   return entry.waiting === 'reply' || now - entry.waitingSince > ASK_MS
 }

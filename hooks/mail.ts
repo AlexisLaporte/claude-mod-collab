@@ -1,9 +1,10 @@
 import { archivedNamed, archivedOf, findRole } from './cards'
 import { attachCommand, reopen } from './open'
-import { SHORT, entries, isAlive, outboxDir, remoteEntries, who } from './registry'
+import { SHORT, entries, inboxDir, isAlive, outboxDir, remoteEntries, who } from './registry'
 import { ROLE_TOOL, S } from './state'
 import type { Entry, Letter, Role, Wake } from './state'
-import { key, readJson, since, writeAtomic } from './util'
+import { key, plainText, readJson, since, writeAtomic } from './util'
+import { yahMail, yahRefusal, yahRemoteEntries, yahState } from './yah'
 
 // ---------- Courrier entre sessions ----------
 // Une session écrit à une autre par son nom ou son rôle, ouverte ou fermée :
@@ -58,10 +59,6 @@ async function wakeRefusal($: any): Promise<string | undefined> {
   return undefined
 }
 
-export function inboxDir(sid: string) {
-  return `${S.base}/inbox/${sid}`
-}
-
 // L'expéditrice, par ce qui permet de lui répondre : son rôle, sinon son identifiant ; son nom pour la reconnaître.
 function sender(): Pick<Letter, 'from' | 'fromSid' | 'fromName'> {
   return { from: S.role ?? S.sid.slice(0, 8), fromSid: S.sid, fromName: S.name }
@@ -79,10 +76,15 @@ async function findTarget($: any, to: string): Promise<Entry> {
   const machine = at > 0 ? typed.slice(at + 1) : undefined
   const asked = at > 0 ? typed.slice(0, at) : typed
   const wanted = key(asked)
+  // Les autres machines : par yah dès que ~/.config/yah/client.json existe (lu ici, à la demande),
+  // jamais par le relais alors, même s'il est refusé ; sans ce fichier, par le relais.
+  const yah = await yahState($)
   const local = machine && machine !== S.machine ? [] : await entries($)
-  const remote = (await remoteEntries($)).filter(one => !machine || one.machine === machine)
+  const remote = (yah === 'absent' ? await remoteEntries($) : yah === 'ready' ? await yahRemoteEntries($) : [])
+    .filter(one => !machine || one.machine === machine)
   const all = [...local, ...remote].filter(one => one.sid !== S.sid)
-  if (machine && machine !== S.machine && !remote.length) throw new Error(`Aucune session connue sur la machine « ${machine} » (le relais tourne-t-il ?).`)
+  const why = yah === 'absent' ? 'le relais tourne-t-il ?' : yah === 'ready' ? 'yah n\'en a reçu aucune d\'elle' : `yah : ${yahRefusal()}`
+  if (machine && machine !== S.machine && !remote.length) throw new Error(`Aucune session connue sur la machine « ${machine} » (${why}).`)
   // Un rôle (l'identifiant de sa fiche) ou l'identifiant d'une session, jamais son nom,
   // libre et changeant. Pour un rôle : la session ouverte d'abord ; entre deux ouvertes,
   // celle de cette machine (une autre machine ne peut pas attirer à elle le courrier
@@ -92,15 +94,20 @@ async function findTarget($: any, to: string): Promise<Entry> {
     throw new Error(`L'identifiant « ${asked} » désigne une session sur plusieurs machines : précise « ${asked}@<machine> » ou donne l'identifiant complet.`)
   }
   const found = bySid.length ? bySid : all.filter(one => one.role && key(one.role) === wanted)
-  if (!found.length) throw new Error(`Aucune session du rôle « ${asked} » (ni de cet identifiant). Les rôles : outil ${ROLE_TOOL}, paramètre « search ».`)
+  if (!found.length) {
+    const elsewhere = yah === 'refused' ? ` Les sessions des autres machines sont inconnues ici (${why}).` : ''
+    throw new Error(`Aucune session du rôle « ${asked} » (ni de cet identifiant). Les rôles : outil ${ROLE_TOOL}, paramètre « search ».${elsewhere}`)
+  }
   const now = await $.clock.now()
   return found.sort((a, b) => (Number(isAlive(b, now)) - Number(isAlive(a, now))) || (Number(!b.machine) - Number(!a.machine)) ||
     ((b.typedAt ?? 0) - (a.typedAt ?? 0)) || (b.at - a.at))[0]!
 }
 
-// Une session de l'autre machine : la lettre attend dans la boîte d'envoi, que le relais vide.
-// Pas encore de réveil d'une machine à l'autre.
+// Une session de l'autre machine : la lettre part par yah dès que client.json existe (refusé, l'envoi
+// échoue) ; sans lui, elle attend dans la boîte d'envoi, que le relais vide. Pas encore de réveil
+// d'une machine à l'autre.
 async function mailToMachine($: any, target: Entry, text: string, wake: Wake | undefined) {
+  if ((await yahState($)) !== 'absent') return yahMail($, target, text, wake)
   const now = await $.clock.now()
   const dir = outboxDir(target.machine!, target.sid)
   const made = await $.process.run(['mkdir', '-p', dir])
@@ -136,7 +143,8 @@ export async function sendMail($: any, to: string, text: string, wake: Wake | un
   if (archivedAsked) throw new Error(`Le rôle « ${archivedAsked.name} » est archivé : message refusé, il ne sera pas lu. Le désarchiver : outil ${ROLE_TOOL}, paramètre « unarchive ».`)
   const target = await findTarget($, to).catch(async (err: Error) => {
     const role = await findRole($, to.trim().replace(/^@/, ''))
-    if (!role) throw err
+    // yah refusé : la session du rôle est peut-être sur une autre machine, la boîte du rôle ici l'ignorerait.
+    if (!role || (await yahState($)) === 'refused') throw err
     return role
   })
   if (!('sid' in target)) return mailToRole($, target, text, wake)
@@ -238,12 +246,8 @@ function nameOf(letter: Letter) {
 // puisse pas imiter l'en-tête d'une autre lettre ni d'une session d'ici.
 function remoteLetter(letter: Letter, when: string) {
   const address = `${letter.from}@${letter.fromMachine}`
-  // Tout ce qui peut passer à la ligne devient \n, et les autres caractères de contrôle ou de
-  // format sont ôtés : aucune ligne ne doit échapper au « │ » qui marque la lettre d'ailleurs.
-  const body = letter.text
-    .replace(/\r\n?|[\u0085\u2028\u2029\v\f]/g, '\n')
-    .replace(/[\p{Cc}\p{Cf}]/gu, c => (c === '\n' || c === '\t' ? c : ''))
-    .split('\n').map(line => `│ ${line}`).join('\n')
+  // Du texte brut : aucune ligne ne doit échapper au « │ » qui marque la lettre d'ailleurs.
+  const body = plainText(letter.text).split('\n').map(line => `│ ${line}`).join('\n')
   return `de « ${letter.from} »${nameOf(letter)} sur la machine ${letter.fromMachine}${when}, ` +
     `une session d'une autre machine (lui répondre : « ${address} ») :\n┌ message de ${address}\n${body}\n└ fin du message de ${address}`
 }

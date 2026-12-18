@@ -1,4 +1,5 @@
 import { isManagerOf, loadGroups } from './groups'
+import { originOf, originStamp } from './origin'
 import { G, S, WRITE_TOOL } from './state'
 import type { Chantier, Group } from './state'
 import { key } from './util'
@@ -48,12 +49,14 @@ async function readChantier($: any): Promise<Chantier | null> {
   const stat = await $.fs.stat(path).catch(() => undefined)
   if (stat?.kind !== 'file') return null
   const managers = managersOf(group)
-  const signature = `${path}|${stat.mtimeMs}|${managers.join(',')}`
+  const signature = `${path}|${stat.mtimeMs}|${managers.join(',')}|${await originStamp($)}`
   if (signature === G.chantier?.signature) return G.chantier
-  const body = String(await $.fs.read(path)).trim()
+  const raw = String(await $.fs.read(path))
+  const body = raw.trim()
   if (!body) return { path, text: '', signature }
+  const origin = await originOf($, path, raw)
   const text = `# Chantier en cours du groupe « ${name} »\n` +
-    `(mis à jour ${when(stat.mtimeMs)} ; ${holders(managers)}, dans ${path})\n\n${body}`
+    `(mis à jour ${when(stat.mtimeMs)} ; ${holders(managers)}, dans ${path}${origin ? `, ${origin}` : ''})\n\n${body}`
   return { path, text, signature }
 }
 
