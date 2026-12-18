@@ -42,8 +42,11 @@ PERIOD_S = 5
 SSH = shlex.split(os.environ.get("RELAY_SSH", "")) or [
     "ssh", "-o", "BatchMode=yes",
     "-o", "ControlMaster=auto",
-    "-o", f"ControlPath={os.environ.get('XDG_RUNTIME_DIR', '/tmp')}/ssh-%C",
+    # Sa propre connexion partagée, jamais celle des terminaux : un relais qui coince ou
+    # qu'on tue n'emporte pas les onglets ouverts sur l'autre machine.
+    "-o", f"ControlPath={os.environ.get('XDG_RUNTIME_DIR', '/tmp')}/ssh-relay-%C",
     "-o", "ControlPersist=10m",
+    "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
 ]
 # Ni liens ni fichiers spéciaux (-r et -t, pas -a) : seulement les .json, jamais un fichier en cours d'écriture.
 RSYNC = ["rsync", "-rt", "--include=*/", "--include=*.json", "--exclude=*"]
