@@ -20,7 +20,17 @@ import { clip, cutLines, hhmm, key, launchArgs, plain } from './util'
 // Au-delà, le bandeau montre une réponse réduite, avec « 8. Voir tout ».
 const BAND_MAX = 1200
 // Réduit, le texte du bandeau tient en quelques lignes ; 8 le montre en entier.
-const BAND_LINES = 4
+const BAND_LINES = 12
+
+// « 0. Autre réponse » : ouvre (ou referme) le champ du bandeau et y place le curseur ;
+// la réponse s'écrit là, jamais dans l'invite, qui reste aux demandes de la personne.
+async function openOther($: any, id: number) {
+  T.otherFor = T.otherFor === id ? undefined : id
+  $.ui.invalidate('ui.render')
+  if (T.otherFor === undefined || !T.bandRequest) return
+  const moved = await $.ui.focus({ requestId: T.bandRequest, key: `band:other:${id}` }).catch((err: any) => ({ deny: err?.message ?? String(err) }))
+  if (moved?.deny) $.ui.toast('Champ « Autre réponse » ouvert dans le bandeau : ctrl+x tab pour y aller.')
+}
 
 // Mod « collab » : chaque session Claude Code a un nom, un rôle et un groupe,
 // attachés à son identifiant (ils survivent à la reprise et au résumé).
@@ -470,15 +480,6 @@ export const register: Register = on => {
     // Un tour de la personne : la session réveillée est reprise, elle reste ouverte.
     if (!S.isMailTurn) S.wokenAt = undefined
     const kind = (e as any).origin?.kind
-    // « 0. Autre réponse » : le message tapé répond à la question du bandeau, ce n'est pas une nouvelle demande.
-    const typed = String((e as any).text ?? '').trim()
-    if (T.otherFor !== undefined && (kind === 'composer' || kind === 'bridge') && !(e as any).command && typed && !typed.startsWith('/')) {
-      const id = T.otherFor
-      T.otherFor = undefined
-      const said = await answerTask($, id, typed)
-      $.ui.invalidate('ui.render')
-      if (said) return next({ ...e, text: `La personne a répondu sur ta tâche, depuis le bandeau :\n${said}` } as any)
-    }
     // Une fois tapé par la personne, le tour reste le sien jusqu'à sa fin, même si une
     // notification (tâche de fond, sous-agent) s'insère ensuite : ses demandes s'y ferment.
     const isPerson = (kind === 'composer' || kind === 'bridge') && !S.isMailTurn && !(e as any).isMeta && !(e as any).command
@@ -629,7 +630,8 @@ const NO_ANSWER = 'pas de réponse : la personne a écarté la question. Ne la r
     const isLong = !!task && (cutLines(plain(asked), BAND_LINES, BAND_MAX / 2) !== plain(asked) || cutLines(plain(said), BAND_LINES, BAND_MAX) !== plain(said))
     const isFull = !!task && T.bandFullId === task.id
     const toggleFull = (id: number) => { T.bandFullId = T.bandFullId === id ? undefined : id; $.ui.invalidate('ui.render') }
-    const toggleOther = (id: number) => { T.otherFor = T.otherFor === id ? undefined : id; $.ui.invalidate('ui.render') }
+    T.bandRequest = (e as any).requestId
+    const toggleOther = (id: number) => void openOther($, id)
     return (
       <Box flexDirection="column">
         {T.mine.length > 0 && <Text dimColor>Ce que la session fait</Text>}
@@ -658,8 +660,8 @@ const NO_ANSWER = 'pas de réponse : la personne a écarté la question. Ne la r
               <Button key="band:drop" hotkey="9" label="9. Écarter"
                 onPress={act(task.status === 'to_you' ? NO_ANSWER : undefined)} />
             </Box>
-            {T.otherFor === task.id && <Text color="warning">Tape ta réponse ci-dessous, ou dans l'invite (0 : annuler).</Text>}
-            {T.otherFor === task.id && <Input key={`band:other:${task.id}`} label="Autre réponse" placeholder="texte libre, envoyé à la session (Entrée)"
+            {T.otherFor === task.id && <Text color="warning">Écris ta réponse dans ce champ, puis Entrée (0 : annuler).</Text>}
+            {T.otherFor === task.id && <Input key={`band:other:${task.id}`} autoFocus label="Autre réponse" placeholder="texte libre, envoyé à la session (Entrée)"
               onSubmit={(value: string) => { if (value.trim()) void bandAct($, task.id, value.trim()).catch(err => $.ui.toast(err.message)) }} />}
           </Box>
         )}
@@ -714,8 +716,7 @@ const NO_ANSWER = 'pas de réponse : la personne a écarté la question. Ne la r
     const digit = /^[0-9]$/.test(e.key) ? Number(e.key) : undefined
     if (!task || !e.shift || digit === undefined) return (next as any)(e)
     if (digit === 0) {
-      T.otherFor = T.otherFor === task.id ? undefined : task.id
-      $.ui.invalidate('ui.render')
+      await openOther($, task.id)
       return {}
     }
     if (digit === 8) {

@@ -107,8 +107,10 @@ export const G: { groupsDir: string; groupCache: { signature: string; groups: Gr
 export const T: {
   isPersonTurn: boolean; personTurnAt: number; turnRequest: number | undefined; tasksText: string
   waiting: { toRead: number; toYou: number }; mine: Task[]; band: Task[]; bandAt: number; bandFullId?: number
-  // otherFor : la tâche du bandeau à laquelle le prochain message tapé répond (« 0. Autre réponse »).
+  // otherFor : la tâche du bandeau dont le champ « Autre réponse » est ouvert (touche 0) ;
+  // bandRequest : l'identifiant de rendu du bandeau, pour y placer le curseur.
   otherFor?: number
+  bandRequest?: string
 } = { isPersonTurn: false, personTurnAt: 0, turnRequest: undefined, tasksText: '', waiting: { toRead: 0, toYou: 0 }, mine: [], band: [], bandAt: 0 }
 
 // La ligne sous l'invite, telle qu'elle est montrée.
