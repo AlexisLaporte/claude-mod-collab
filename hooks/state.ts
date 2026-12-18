@@ -40,6 +40,10 @@ export type Task = {
   createdAt: number; updatedAt: number; result?: string; answer?: string; notes?: { at: number; text: string }[]
   // Les réponses que la session propose à sa question (to_you), la recommandée d'abord.
   options?: string[]
+  // Une demande : le tour auquel elle est rattachée (le début du tour de la personne, T.personTurnAt),
+  // celui pour lequel elle a été tapée, ou qui l'a reprise de la file (turnTakes). Seule la fin de
+  // ce tour-là la ferme avec sa réponse ; restée ouverte après lui, elle garde son statut.
+  turnAt?: number
 }
 // unseen : les demandes closes à la fin du tour qui y répondait, réponse à
 // l'écran ; recouvertes par un autre tour avant que la personne revienne, elles
@@ -103,15 +107,18 @@ export const G: { groupsDir: string; groupCache: { signature: string; groups: Gr
 // tasksText : les tâches ouvertes, envoyées à la session.
 // waiting : ce qui attend la personne, pour la ligne au-dessus de l'invite.
 // mine : les tâches ouvertes de la session, en cours d'abord : la liste au-dessus de l'invite.
-// band, bandAt : le bandeau, les tâches qui attendent la personne, et celle qu'il montre.
+// band, bandAt : le bandeau, les questions (to_you) et les informations (tell) qui attendent la
+// personne, et celle qu'il montre.
+// reread : les demandes de la personne dont la réponse a été recouverte par un autre tour (to_read) :
+// une ligne sous les tâches dans le bandeau, une section « Réponses à relire » dans la vue d'ensemble.
 export const T: {
   isPersonTurn: boolean; personTurnAt: number; turnRequest: number | undefined; tasksText: string
-  waiting: { toRead: number; toYou: number }; mine: Task[]; band: Task[]; bandAt: number
+  waiting: { toRead: number; toYou: number }; mine: Task[]; band: Task[]; bandAt: number; reread: Task[]
   // otherFor : la tâche du bandeau dont le champ « Autre réponse » est ouvert (touche 0) ;
   // bandRequest : l'identifiant de rendu du bandeau, pour y placer le curseur (celui du panneau « En grand » est son id).
   otherFor?: number
   bandRequest?: string
-} = { isPersonTurn: false, personTurnAt: 0, turnRequest: undefined, tasksText: '', waiting: { toRead: 0, toYou: 0 }, mine: [], band: [], bandAt: 0 }
+} = { isPersonTurn: false, personTurnAt: 0, turnRequest: undefined, tasksText: '', waiting: { toRead: 0, toYou: 0 }, mine: [], band: [], bandAt: 0, reread: [] }
 
 // La ligne sous l'invite, telle qu'elle est montrée.
 export const L: { status: Status } = { status: {} }

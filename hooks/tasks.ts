@@ -104,15 +104,21 @@ export async function refreshTasks($: any) {
   const nextMine = mineOf(list).filter(one => !one.isRequest)
   const isMineChanged = JSON.stringify(nextMine) !== JSON.stringify(T.mine)
   T.mine = nextMine
+  // Le bandeau : les questions, puis ce que la session pousse elle-même (tell). Les demandes de la
+  // personne à relire n'y sont qu'une ligne ; elles se lisent dans la vue d'ensemble (T.reread).
   const order: TaskStatus[] = ['to_you', 'to_read']
-  const nextBand = list.tasks.filter(one => PERSON_HAS_IT.includes(one.status)).sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.id - b.id)
+  const nextBand = list.tasks.filter(one => one.status === 'to_you' || (one.status === 'to_read' && !one.isRequest))
+    .sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.id - b.id)
+  const nextReread = list.tasks.filter(one => one.status === 'to_read' && one.isRequest)
+  const isRereadChanged = JSON.stringify(nextReread) !== JSON.stringify(T.reread)
+  T.reread = nextReread
   const isBandChanged = JSON.stringify(nextBand) !== JSON.stringify(T.band)
   if (isBandChanged) {
     const shown = T.band[T.bandAt]?.id
     T.band = nextBand
     T.bandAt = Math.max(0, T.band.findIndex(one => one.id === shown))
   }
-  if (isBandChanged || isMineChanged || count.toRead !== T.waiting.toRead || count.toYou !== T.waiting.toYou) {
+  if (isBandChanged || isRereadChanged || isMineChanged || count.toRead !== T.waiting.toRead || count.toYou !== T.waiting.toYou) {
     T.waiting = count
     $.ui.invalidate('ui.render')
   }
@@ -227,8 +233,9 @@ export async function todoTool($: any, e: any): Promise<string> {
   throw new Error(`Action inconnue « ${action} » : create, update, list, get.`)
 }
 
-// Un message de la personne entre dans la liste comme demande s'il demande quelque chose.
-export async function personSays($: any, text: string) {
+// Un message de la personne entre dans la liste comme demande s'il demande quelque chose,
+// rattachée au tour de la personne en cours (turnAt : son début), celui pour lequel elle est tapée.
+export async function personSays($: any, text: string, turnAt: number) {
   T.turnRequest = undefined
   const seen = await readTasks($)
   if (seen.unseen) {
@@ -242,7 +249,7 @@ export async function personSays($: any, text: string) {
   const first = clean.split('\n')[0]!
   const task: Task = { id: list.next++, subject: first.length > 120 ? `${first.slice(0, 119)}…` : first,
     description: clean.length > first.length ? clean.slice(0, 2000) : undefined, status: 'pending', by: 'la personne', isRequest: true,
-    createdAt: now, updatedAt: now }
+    turnAt, createdAt: now, updatedAt: now }
   list.tasks.push(task)
   T.turnRequest = task.id
   await writeTasks($, list)
@@ -267,11 +274,14 @@ export async function turnEnds($: any, answer: string) {
     await refreshTasks($)
     return
   }
-  // La fin du tour de la personne : les demandes laissées à faire ont eu leur réponse, à l'écran
-  // (celle du tour, et celles tapées pendant qu'il tournait).
-  const closed = list.tasks.filter(one => one.isRequest && one.status === 'completed' && one.updatedAt >= T.personTurnAt)
+  // La fin du tour de la personne : les demandes rattachées à ce tour (tapées pour lui, ou pendant
+  // qu'il tournait) ont eu leur réponse, à l'écran. Une demande plus ancienne, restée ouverte après
+  // son propre tour, n'est pas à lui : elle garde son statut, sans réponse, même si la session la
+  // ferme pendant ce tour-ci.
+  const isThisTurn = (one: Task) => one.isRequest === true && one.turnAt === T.personTurnAt
+  const closed = list.tasks.filter(one => isThisTurn(one) && one.status === 'completed')
   if (answer.trim()) {
-    for (const task of list.tasks.filter(one => one.isRequest && one.status === 'pending')) {
+    for (const task of list.tasks.filter(one => isThisTurn(one) && one.status === 'pending')) {
       task.status = 'completed'
       task.updatedAt = now
       closed.push(task)
@@ -287,18 +297,21 @@ export async function turnEnds($: any, answer: string) {
 
 // Le début d'un tour : une demande tapée pendant le tour d'avant (mise en file, prompt.submit
 // est passé alors) a pu être fermée par la fin de ce tour-là, avec sa réponse à lui. Si ce tour-ci
-// part de son texte, elle est à lui : elle repasse à faire, et sa fin lui donnera sa vraie réponse.
-export async function turnTakes($: any, text: string): Promise<boolean> {
+// part de son texte, elle est à lui : elle repasse à faire, rattachée à ce tour (turnAt), et sa fin
+// lui donnera sa vraie réponse. Restée à faire (le tour d'avant interrompu ou muet), elle lui est rattachée aussi.
+export async function turnTakes($: any, text: string, turnAt: number): Promise<boolean> {
   const first = text.trim().split('\n')[0] ?? ''
   if (text.trim().length < REQUEST_MIN) return false
   const subject = first.length > 120 ? `${first.slice(0, 119)}…` : first
   const now = await $.clock.now()
   const list = await readTasks($)
   const task = [...list.tasks].reverse().find(one => one.isRequest && one.subject === subject &&
-    (one.status === 'completed' || one.status === 'to_read') && now - one.createdAt < REQUEST_TAKEN_MS)
+    (one.status === 'completed' || one.status === 'to_read' || one.status === 'pending') && now - one.createdAt < REQUEST_TAKEN_MS)
   if (!task) return false
+  if (task.status === 'pending' && task.turnAt === turnAt) return true
   task.status = 'pending'
   task.answer = undefined
+  task.turnAt = turnAt
   task.updatedAt = now
   if (list.unseen) list.unseen = list.unseen.filter(id => id !== task.id)
   await writeTasks($, list)
