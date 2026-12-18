@@ -40,6 +40,9 @@ export type Task = {
   createdAt: number; updatedAt: number; result?: string; answer?: string; notes?: { at: number; text: string }[]
   // Les réponses que la session propose à sa question (to_you), la recommandée d'abord.
   options?: string[]
+  // Une question (to_you) : le texte final du tour où la session l'a posée, auquel elle renvoie
+  // souvent (« dans ma réponse »). Pour l'affichage seul, dans la vue d'ensemble : jamais renvoyé à la session.
+  context?: string
   // Une demande : le tour auquel elle est rattachée (le début du tour de la personne, T.personTurnAt),
   // celui pour lequel elle a été tapée, ou qui l'a reprise de la file (turnTakes). Seule la fin de
   // ce tour-là la ferme avec sa réponse ; restée ouverte après lui, elle garde son statut.
@@ -107,21 +110,24 @@ export const G: { groupsDir: string; groupCache: { signature: string; groups: Gr
 // tasksText : les tâches ouvertes, envoyées à la session.
 // liveTurnAt : le début du tour de la personne en cours (0 hors de son tour) : ses demandes de ce tour,
 // que la session a sous les yeux, ne sont pas renvoyées dans la liste (moins de renvois du texte injecté).
+// turnStartAt : le début du tour en cours de la session, quel qu'il soit (0 hors d'un tour, ou le mod
+// rechargé pendant le tour) : les questions posées depuis gardent le texte final du tour (context).
 // waiting : ce qui attend la personne, pour la ligne au-dessus de l'invite.
-// mine : les tâches ouvertes de la session, en cours d'abord : la liste au-dessus de l'invite.
+// mine : les tâches ouvertes de la session, en cours d'abord : la liste au-dessus de l'invite, et le
+// panneau « Tâches de la session ».
 // band, bandAt : le bandeau, les questions (to_you) et les informations (tell) qui attendent la
 // personne, et celle qu'il montre.
 // reread : les demandes de la personne dont la réponse a été recouverte par un autre tour (to_read) :
 // une ligne sous les tâches dans le bandeau, une section « Réponses à relire » dans la vue d'ensemble.
 export const T: {
-  isPersonTurn: boolean; personTurnAt: number; liveTurnAt: number; turnRequest: number | undefined; tasksText: string
+  isPersonTurn: boolean; personTurnAt: number; liveTurnAt: number; turnStartAt: number; turnRequest: number | undefined; tasksText: string
   waiting: { toRead: number; toYou: number }; mine: Task[]; band: Task[]; bandAt: number; reread: Task[]
   // bandRequest : l'identifiant de rendu du bandeau, pour y placer le curseur (celui de la vue d'ensemble est son id) ;
   // isBandHidden : le cadre du bandeau masqué par « C. Annuler », jusqu'à la prochaine question ou
   // information (refreshTasks) ou l'ouverture de la vue d'ensemble.
   bandRequest?: string
   isBandHidden: boolean
-} = { isPersonTurn: false, personTurnAt: 0, liveTurnAt: 0, turnRequest: undefined, tasksText: '', waiting: { toRead: 0, toYou: 0 }, mine: [], band: [], bandAt: 0, reread: [], isBandHidden: false }
+} = { isPersonTurn: false, personTurnAt: 0, liveTurnAt: 0, turnStartAt: 0, turnRequest: undefined, tasksText: '', waiting: { toRead: 0, toYou: 0 }, mine: [], band: [], bandAt: 0, reread: [], isBandHidden: false }
 
 // La ligne sous l'invite, telle qu'elle est montrée.
 export const L: { status: Status } = { status: {} }
