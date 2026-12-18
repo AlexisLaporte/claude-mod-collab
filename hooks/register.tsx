@@ -39,6 +39,18 @@ function bandShort(text: string) {
   return cutLines(plain(text).replace(/\s*\n+\s*/g, ' '), BAND_LINES, BAND_MAX)
 }
 
+// La phrase qui compte, seule dans le bandeau (le reste : 8. En grand) : pour une question, la
+// question fermée, sa dernière phrase en « ? » ; pour une réponse, sa première phrase, la conclusion.
+function bandGist(task: Task, said: string) {
+  const flat = plain(said).replace(/\s*\n+\s*/g, ' ')
+  if (task.status === 'to_you') {
+    const asks = flat.match(/[^.!?]*\?/g)
+    if (asks?.length) return asks[asks.length - 1]!.trim()
+  }
+  const first = flat.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? flat
+  return first.trim()
+}
+
 async function isBandBig($: any) {
   return (await $.ui.panes()).some((pane: any) => pane.id === BAND_PANE)
 }
@@ -773,7 +785,7 @@ export const register: Register = on => {
             {task.isRequest
               ? <Text wrap="truncate-end" maxLines={1}><Text bold color="warning">{bandHead()}</Text> · <Text bold>Ta demande</Text><Text dimColor> ({hhmm(task.createdAt)})</Text> : {bandShort(text.asked)}</Text>
               : <Text wrap="truncate-end" maxLines={1}><Text bold color="warning">{bandHead()}</Text> · <Text bold>{clip(task.subject, 300)}</Text></Text>}
-            {text.said && <Text maxLines={BAND_LINES}><Text bold>{text.saidLabel}</Text> : {bandShort(text.said)}</Text>}
+            {text.said && <Text maxLines={BAND_LINES}>{bandGist(task, text.said)}</Text>}
             {bandControls($, e, task, false, !isBig)}
           </Box>
         )}
