@@ -88,7 +88,7 @@ Everything is kept under `~/.local/state/claude-pool/`: one entry per session, o
 
 ## Two machines (trial)
 
-[`bin/relay`](bin/relay) carries the mail between this machine and another one, over SSH, from one side only: `relay alexis@poste-0` on the laptop opens nothing from the server towards it. Every 5 s it copies each machine's registry to the other (`machines/<machine>/sessions/`), takes the letters left for the other machine (`outbox/<machine>/<session>/`) to its inbox, and brings back the letters left for this one, keeping only those shaped like letters. A role is then reached on either machine: the open session first, and between two open ones the one where the person typed last; `role@machine` forces the machine. Waking a session on the other machine is not possible yet. Without the relay, nothing changes.
+[`bin/relay`](bin/relay) carries the mail between this machine and another one, over SSH, from one side only: `relay vps` on the laptop opens nothing from the server towards it. Every 5 s it copies each machine's registry to the other (`machines/<machine>/sessions/`), takes the letters left for the other machine (`outbox/<machine>/<session>/`) to its inbox, and brings back the letters left for this one, keeping only those shaped like letters. A role is then reached on either machine: the open session first, and between two open ones the one where the person typed last; `role@machine` forces the machine. Waking a session on the other machine is not possible yet. Without the relay, nothing changes.
 
 ## Install
 

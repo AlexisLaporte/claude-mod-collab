@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """relay — porte le courrier du mod « collab » entre cette machine et une autre.
 
-  relay HÔTE        par exemple : relay alexis@poste-0
+  relay HÔTE        par exemple : relay vps
 
 Lancé d'un seul côté (le portable), il passe par SSH vers l'autre (le serveur) :
 rien ne s'ouvre de l'autre machine vers celle-ci. Toutes les 5 s environ :
@@ -161,7 +161,7 @@ def cycle(host, here, there):
 
 def main():
     if len(sys.argv) != 2:
-        sys.exit(f"usage : {sys.argv[0]} HÔTE   (par exemple alexis@poste-0)")
+        sys.exit(f"usage : {sys.argv[0]} HÔTE   (par exemple vps)")
     host = sys.argv[1]
     with open("/etc/hostname") as file:
         here = machine_name(file.read(), "cette machine")

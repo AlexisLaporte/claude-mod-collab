@@ -3,7 +3,7 @@
 
 Même contrat que terminals/kitty (where, close, open ; voir son en-tête). Une
 session tmux par session Claude Code, nommée d'après son rôle (« name » de
-chaque onglet demandé) : le gestionnaire de sessions de poste-0 en fait un
+chaque onglet demandé) : le gestionnaire de sessions de vps-0 en fait un
 onglet kitty chacune. Un nom ne garde que lettres, chiffres, espace, - et _
 (accents ôtés) ; un nom déjà pris reçoit « 2 », « 3 »…
 
