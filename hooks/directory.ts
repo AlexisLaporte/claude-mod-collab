@@ -33,7 +33,7 @@ async function directoryLines($: any, list: Role[], withState: boolean): Promise
   for (const one of list) {
     const phrase = await phraseOf($, one)
     const state = withState ? ` · ${holderOf(one, all, now)}` : ''
-    lines.push(`- ${one.name}${one.group ? ` (${one.group})` : ' (transverse)'}${state}${phrase ? ` — ${phrase}` : ''}`)
+    lines.push(`- ${one.name}${one.group ? ` (${one.group}${one.isManager ? ', manager' : ''})` : ' (transverse)'}${state}${phrase ? ` — ${phrase}` : ''}`)
   }
   return lines
 }

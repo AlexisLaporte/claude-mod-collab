@@ -1,4 +1,4 @@
-import { groupOfRole, loadGroups } from './groups'
+import { groupOfRole, isManagerOf, loadGroups } from './groups'
 import { G, S } from './state'
 import type { Entry, Fiche, Role } from './state'
 import { findUp, isFiche, key, kindOf } from './util'
@@ -63,8 +63,8 @@ async function cardsIn($: any, dirs: string[]): Promise<Role[]> {
       if (!(await isFiche($, dir, one))) continue
       const name = one.name.slice(0, -3).normalize('NFC')
       if (found.has(key(name))) continue
-      const group = groups.find(g => g.members.some(member => key(member) === key(name)))?.name ?? ''
-      found.set(key(name), { name, group, path: `${dir}/${one.name}` })
+      const group = groups.find(g => g.members.some(member => key(member) === key(name)))
+      found.set(key(name), { name, group: group?.name ?? '', path: `${dir}/${one.name}`, isManager: isManagerOf(group, name) })
     }
   }
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name, 'fr'))
@@ -149,5 +149,5 @@ export function titleOf(fiche: Fiche): string {
 }
 
 export function roleLabel(role: Role) {
-  return role.group ? `${role.name} (groupe ${role.group})` : `${role.name} (transverse)`
+  return role.group ? `${role.name} (${role.isManager ? 'manager du ' : ''}groupe ${role.group})` : `${role.name} (transverse)`
 }

@@ -132,8 +132,8 @@ export async function supervisorOf($: any, name: string | undefined): Promise<st
 }
 
 // Ce rôle est-il manager du groupe (« (manager) » dans son arbre) ?
-export function isManagerOf(group: Group, role: string | undefined): boolean {
-  return !!role && group.managers.has(key(role))
+export function isManagerOf(group: Group | undefined, role: string | undefined): boolean {
+  return !!group && !!role && group.managers.has(key(role))
 }
 
 // Les rôles sous celui-ci dans l'arbre du groupe, directs ou non, dans l'ordre de l'arbre.

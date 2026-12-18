@@ -13,7 +13,7 @@ export async function showStatus($: any) {
   const next: Status = { group: S.group }
   if (S.fiche) {
     const title = titleOf(S.fiche)
-    next.role = key(title) === key(S.fiche.name) ? title : `${title} (${S.fiche.name})`
+    next.role = `${key(title) === key(S.fiche.name) ? title : `${title} (${S.fiche.name})`}${S.fiche.isManager ? ' · manager' : ''}`
     const twin = await twinOf($, S.fiche.name)
     if (twin) next.warn = `aussi tenu par « ${who(twin)} »`
     else if (isTransverse()) next.warn = `rôle « ${S.fiche.name} » sans groupe : ajoute-le à l'arbre d'un groupe`

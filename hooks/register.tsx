@@ -735,7 +735,7 @@ async function rolePicker($: any, e: any, pane: string) {
         onSubmit={(value: string) => void pickRole($, pane, exact ? exact.name : shown.length === 1 && !isNew ? shown[0]!.name : value)} />
       {shown.slice(0, room).map(one => (
         <Button key={`role:${one.path}`} plain onPress={() => pickRole($, pane, one.name)}>
-          {one.name}<Text dimColor>{one.group ? (isEvery || !focus ? ` · ${one.group}` : '') : ' · transverse'}{S.fiche?.path === one.path ? ' (actuel)' : ''}</Text>
+          {one.name}<Text dimColor>{one.isManager ? ' · manager' : ''}{one.group ? (isEvery || !focus ? ` · ${one.group}` : '') : ' · transverse'}{S.fiche?.path === one.path ? ' (actuel)' : ''}</Text>
         </Button>
       ))}
       {shown.length > room && <Text dimColor>… {shown.length - room} autres : tape pour filtrer</Text>}
@@ -1310,7 +1310,7 @@ export const register: Register = on => {
     if (!found) return out
     const typed = found[1] ?? ''
     const all = await roles($)
-    const options = rolesOf(all, focusGroup(all)).map(one => ({ name: one.name, description: one.group ? `rôle · ${one.group}` : 'rôle transverse' }))
+    const options = rolesOf(all, focusGroup(all)).map(one => ({ name: one.name, description: one.group ? `rôle${one.isManager ? ' manager' : ''} · ${one.group}` : 'rôle transverse' }))
     const mine = options
       .filter(one => key(one.name).startsWith(key(typed)) && key(one.name) !== key(typed))
       .map(one => ({ text: one.name.slice(typed.length - e.token.length), label: one.name, description: one.description }))
