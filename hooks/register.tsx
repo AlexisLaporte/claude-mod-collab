@@ -79,14 +79,23 @@ async function isBandBig($: any) {
 
 // ---------- Vue d'ensemble ----------
 // Ses éléments, dans l'ordre : ce qui attend la personne (T.band), les réponses à relire (T.reread),
-// puis les tâches de la session (T.mine). L'élément choisi s'ouvre en place, en entier : avec son
-// champ pour une question (la réponse libre) ou une tâche (le commentaire), avec « 1. Lu » pour une réponse à relire.
+// puis les tâches de la session (T.mine). L'élément choisi s'ouvre en place, sous une ligne de repère
+// (quoi, sa place, son numéro) : avec son champ pour une question (la réponse, ou le numéro d'un
+// bouton) ou une tâche (le commentaire), avec « 1. Lu » pour une réponse à relire, coupée à REREAD_LINES lignes.
 type PaneItem = { key: string; task: Task; kind: 'band' | 'reread' | 'mine' }
+
+const REREAD_LINES = 15
 
 // L'élément choisi (« band:<id> », « reread:<id> », « mine:<id> ») ; absent ou disparu : la tâche du bandeau, sinon le premier.
 let paneAt: string | undefined
 // Change à chaque commentaire envoyé : le champ revient vide.
 let commentRound = 0
+// Change à chaque numéro de bouton tapé dans un champ de réponse : le champ revient vide, sans son chiffre.
+let answerRound = 0
+
+function answerKey(id: number) {
+  return `band:other:${id}:${answerRound}`
+}
 
 function paneItems(): PaneItem[] {
   return [
@@ -101,16 +110,17 @@ function paneCurrent(items: PaneItem[]): PaneItem | undefined {
   return items.find(one => one.key === paneAt) ?? items.find(one => !!shown && one.key === `band:${shown.id}`) ?? items[0]
 }
 
-// Le champ de l'élément ; une réponse à relire n'en a pas.
-function inputKey(item: PaneItem) {
-  if (item.kind === 'reread') return undefined
-  return item.kind === 'band' ? `band:other:${item.task.id}` : `pane:comment:${item.task.id}:${commentRound}`
+// Ce qui prend le curseur dans l'élément : son champ ; pour une réponse à relire, qui n'en a pas,
+// son bouton « 1. Lu », qu'Entrée presse.
+function focusKey(item: PaneItem) {
+  if (item.kind === 'reread') return `reread:${item.task.id}:read`
+  return item.kind === 'band' ? answerKey(item.task.id) : `pane:comment:${item.task.id}:${commentRound}`
 }
 
-// Le curseur dans le champ de l'élément choisi, une fois la vue redessinée.
+// Le curseur dans l'élément choisi, une fois la vue redessinée.
 function focusPane($: any) {
   const item = paneCurrent(paneItems())
-  const key = item && inputKey(item)
+  const key = item && focusKey(item)
   if (!key) return
   $.clock.after(0, () => void Promise.resolve($.ui.focus({ requestId: BAND_PANE, key })).catch(() => undefined))
 }
@@ -149,7 +159,7 @@ async function openOther($: any, id: number) {
   $.ui.invalidate('ui.render')
   if (T.otherFor === undefined) return
   const site = BAND_PANE
-  const moved = await $.ui.focus({ requestId: site, key: `band:other:${id}` }).catch((err: any) => ({ deny: err?.message ?? String(err) }))
+  const moved = await $.ui.focus({ requestId: site, key: answerKey(id) }).catch((err: any) => ({ deny: err?.message ?? String(err) }))
   if (moved?.deny) $.ui.toast(`Champ « Autre réponse » ouvert dans la vue d'ensemble : ctrl+x tab pour y aller.`)
 }
 
@@ -214,40 +224,83 @@ function bandNext($: any) {
   $.ui.invalidate('ui.render')
 }
 
+// Les réponses proposées d'une question ; d'une information, « Lu ».
+function bandChoices(task: Task) {
+  return task.status === 'to_you' ? (task.options ?? []) : ['Lu']
+}
+
+// Les chiffres des boutons de réponse, pour l'aide : « 1, 2 ou 9 » (9 : écarter).
+function answerDigits(task: Task) {
+  const digits = bandChoices(task).map((_, at) => String(at + 1))
+  return digits.length ? `${digits.join(', ')} ou 9` : '9'
+}
+
+// Ce que fait le bouton de ce chiffre sur une question ou une information (sa touche, Maj+chiffre, ou
+// le chiffre seul tapé dans son champ puis Entrée) ; undefined si aucun bouton ne le porte.
+// Les mêmes dans le bandeau et dans la vue d'ensemble (isBig), où 8 referme et où 0 n'est pas.
+function digitAction($: any, task: Task, digit: number, isBig: boolean): (() => Promise<unknown>) | undefined {
+  if (digit === 0) return isBig ? undefined : () => openOther($, task.id)
+  if (digit === 8) return () => (isBig ? $.ui.close({ id: BAND_PANE }) : openBandBig($))
+  if (digit === 7) {
+    if (T.band.length < 2) return undefined
+    const following = T.band[(T.band.findIndex(one => one.id === task.id) + 1) % T.band.length]!
+    return async () => (isBig ? paneSelect($, { key: `band:${following.id}`, task: following, kind: 'band' }) : bandNext($))
+  }
+  // Toujours là : la personne peut ne pas répondre ; la session l'apprend et ne repose pas la question.
+  if (digit === 9) return () => bandAnswer($, task.id, task.status === 'to_you' ? NO_ANSWER : undefined)
+  const label = bandChoices(task)[digit - 1]
+  if (label === undefined) return undefined
+  return () => bandAnswer($, task.id, task.status === 'to_read' ? undefined : label)
+}
+
+// Entrée dans le champ de réponse : le numéro d'un bouton de la question, espaces ignorés, presse ce
+// bouton (le champ revient vide) ; tout autre texte part à la session comme réponse libre.
+async function bandSubmit($: any, task: Task, value: string, isBig: boolean) {
+  const typed = value.trim()
+  if (!typed) return
+  const bare = typed.replace(/\s+/g, '')
+  const act = /^[0-9]$/.test(bare) ? digitAction($, task, Number(bare), isBig) : undefined
+  if (!act) {
+    await bandAnswer($, task.id, typed)
+    return
+  }
+  answerRound++
+  $.ui.invalidate('ui.render')
+  await act()
+}
+
 // Les boutons de réponse et de navigation, puis le champ « Autre réponse » s'il est ouvert :
 // les mêmes dans le bandeau et dans la vue d'ensemble (isBig), où 8 referme.
 function bandControls($: any, e: any, task: Task, isBig: boolean, isInputShown: boolean) {
   const { Box, Text, Button, Input } = $.ui.resolve(e)
-  const choices = task.status === 'to_you' ? (task.options ?? []) : ['Lu']
   // Dans la vue, le champ est toujours là et prend le curseur : on y écrit directement.
   const isOther = T.otherFor === task.id || isBig
+  const press = (digit: number) => () => void digitAction($, task, digit, isBig)?.()
   return [
     <Box key="band:buttons" flexWrap="wrap">
-      {choices.map((label, at) => (
-        <Button key={`band:${task.id}:${at}`} hotkey={String(at + 1)} label={`${at + 1}. ${label}`}
-          onPress={() => void bandAnswer($, task.id, task.status === 'to_read' ? undefined : label)} />
+      {bandChoices(task).map((label, at) => (
+        <Button key={`band:${task.id}:${at}`} hotkey={String(at + 1)} label={`${at + 1}. ${label}`} onPress={press(at + 1)} />
       ))}
-      {!isBig && <Button key="band:other" hotkey="0" label={isOther ? '0. Annuler' : '0. Autre réponse'} onPress={() => void openOther($, task.id)} />}
-      <Button key="band:big" hotkey="8" label={isBig ? '8. Réduire' : '8. En grand'}
-        onPress={() => void (isBig ? $.ui.close({ id: BAND_PANE }) : openBandBig($))} />
-      {T.band.length > 1 && <Button key="band:next" hotkey="7" label="7. Suivante" onPress={() => bandNext($)} />}
-      {/* Toujours là : la personne peut ne pas répondre ; la session l'apprend et ne repose pas la question. */}
-      <Button key="band:drop" hotkey="9" label="9. Écarter"
-        onPress={() => void bandAnswer($, task.id, task.status === 'to_you' ? NO_ANSWER : undefined)} />
+      {!isBig && <Button key="band:other" hotkey="0" label={isOther ? '0. Annuler' : '0. Autre réponse'} onPress={press(0)} />}
+      <Button key="band:big" hotkey="8" label={isBig ? '8. Réduire' : '8. En grand'} onPress={press(8)} />
+      {T.band.length > 1 && <Button key="band:next" hotkey="7" label="7. Suivante" onPress={press(7)} />}
+      <Button key="band:drop" hotkey="9" label="9. Écarter" onPress={press(9)} />
       {!isBig && <Text key="band:overview" dimColor> {OVERVIEW_KEYS} : vue d'ensemble</Text>}
     </Box>,
     isOther && isInputShown && !isBig && <Text key="band:hint" color="warning">Écris ta réponse dans ce champ, puis Entrée (0. Annuler : fermer le champ).</Text>,
-    isOther && isInputShown && <Input key={`band:other:${task.id}`} autoFocus label={isBig ? 'Réponse' : 'Autre réponse'} placeholder="texte libre, envoyé à la session (Entrée)"
-      onSubmit={(value: string) => { if (value.trim()) void bandAnswer($, task.id, value.trim()) }} />,
+    isOther && isInputShown && <Input key={answerKey(task.id)} autoFocus label={isBig ? 'Réponse' : 'Autre réponse'}
+      placeholder={`${answerDigits(task)}, puis Entrée : ce bouton ; sinon ta réponse, puis Entrée`}
+      onSubmit={(value: string) => void bandSubmit($, task, value, isBig)} />,
   ]
 }
 
-// Les boutons d'une réponse à relire, dans la vue d'ensemble : « 1. Lu » la ferme.
+// Les boutons d'une réponse à relire, dans la vue d'ensemble : « 1. Lu » la ferme, et prend le
+// curseur, Entrée le presse.
 function rereadControls($: any, e: any, task: Task) {
   const { Box, Button } = $.ui.resolve(e)
   return (
     <Box key="reread:buttons" flexWrap="wrap">
-      <Button key={`reread:${task.id}:read`} hotkey="1" label="1. Lu" onPress={() => void bandAnswer($, task.id, undefined)} />
+      <Button key={`reread:${task.id}:read`} hotkey="1" label="1. Lu" autoFocus onPress={() => void bandAnswer($, task.id, undefined)} />
       <Button key="reread:big" hotkey="8" label="8. Réduire" onPress={() => void $.ui.close({ id: BAND_PANE })} />
     </Box>
   )
@@ -256,8 +309,9 @@ function rereadControls($: any, e: any, task: Task) {
 // Les touches du bandeau et de la vue d'ensemble (isBig), avant tout le reste :
 // - la touche universelle ouvre ou ferme la vue ;
 // - dans la vue, haut et bas changent d'élément ;
-// - Maj + chiffre presse le bouton de ce chiffre de la question choisie, où 8 referme la vue.
-//   Mêmes touches que les boutons : Maj+9 écarte (Maj est voulu, pas une faute de frappe).
+// - Maj + chiffre presse le bouton de ce chiffre de la question choisie (digitAction), où 8 referme la vue.
+//   Mêmes touches que les boutons : Maj+9 écarte (Maj est voulu, pas une faute de frappe). Aucun
+//   bouton de ce chiffre : la touche suit son cours.
 async function bandKey($: any, e: any, next: any, isBig: boolean) {
   if (isOverviewKey(e)) {
     await (isBig ? $.ui.close({ id: BAND_PANE }) : toggleOverview($))
@@ -279,32 +333,10 @@ async function bandKey($: any, e: any, next: any, isBig: boolean) {
     else return next(e)
     return {}
   }
-  const task = T.band[T.bandAt]
-  if (!task) return next(e)
-  if (digit === 0) {
-    if (!isBig) await openOther($, task.id)
-    return {}
-  }
-  if (digit === 8) {
-    await (isBig ? $.ui.close({ id: BAND_PANE }) : openBandBig($))
-    return {}
-  }
-  if (digit === 7) {
-    const following = T.band[(T.bandAt + 1) % T.band.length]
-    if (T.band.length > 1 && following) {
-      if (isBig) paneSelect($, { key: `band:${following.id}`, task: following, kind: 'band' })
-      else bandNext($)
-    }
-    return {}
-  }
-  if (digit === 9) {
-    await bandAnswer($, task.id, task.status === 'to_you' ? NO_ANSWER : undefined)
-    return {}
-  }
-  const choices = task.status === 'to_you' ? (task.options ?? []) : ['Lu']
-  const label = choices[digit - 1]
-  if (label === undefined) return next(e)
-  await bandAnswer($, task.id, task.status === 'to_read' ? undefined : label)
+  const task = chosen?.kind === 'band' ? chosen.task : T.band[T.bandAt]
+  const act = task && digitAction($, task, digit, isBig)
+  if (!act) return next(e)
+  await act()
   return {}
 }
 
@@ -326,26 +358,47 @@ function paneRow($: any, e: any, item: PaneItem, isOn: boolean) {
   return (
     <Box key={`pane:row:${item.key}`} flexDirection="column">
       <Button key={`pane:item:${item.key}`} plain onPress={() => paneSelect($, item)}>
-        <Text color={isOn ? 'warning' : undefined}>{isOn ? '▸' : ' '} {mark} #{task.id} </Text><Text bold={isOn}>{clip(plain(subject).replace(/\s*\n+\s*/g, ' '), 160)}</Text>
+        <Text color={isOn ? 'warning' : undefined} bold={isOn}>{isOn ? '▸' : ' '} {mark} #{task.id} </Text><Text bold={isOn}>{clip(plain(subject).replace(/\s*\n+\s*/g, ' '), 160)}</Text>
       </Button>
       {more && !isOn ? <Text dimColor wrap="truncate-end">     {more}</Text> : null}
     </Box>
   )
 }
 
-// L'élément choisi, en entier, sous sa ligne : une question avec ses boutons et le champ de
-// réponse ; une réponse à relire, lisible (readable), avec « 1. Lu » ; une tâche de la session
-// avec sa description, son résultat et le champ de commentaire.
-function paneDetail($: any, e: any, item: PaneItem) {
+// La ligne de repère, en tête du cadre de l'élément choisi : ce qu'il est, sa place dans sa partie,
+// son numéro, et ↑ pour revenir s'il n'est pas le premier (« Réponse à relire 1 sur 1 · #103 · ↑ pour revenir »).
+function paneWhere($: any, e: any, item: PaneItem, items: PaneItem[]) {
+  const { Text } = $.ui.resolve(e)
+  const same = items.filter(one => one.kind === item.kind)
+  const what = item.kind === 'reread' ? 'Réponse à relire' : item.kind === 'mine' ? 'Tâche de la session'
+    : item.task.status === 'to_you' ? 'Question' : 'Information'
+  const back = items.indexOf(item) > 0 ? ' · ↑ pour revenir' : ''
+  return (
+    <Text key={`pane:where:${item.key}`}>
+      <Text bold color="warning">{what} {same.indexOf(item) + 1} sur {same.length}</Text><Text dimColor> · #{item.task.id}{back}</Text>
+    </Text>
+  )
+}
+
+// L'élément choisi, sous sa ligne de repère : une question avec ses boutons et le champ de
+// réponse ; une réponse à relire, lisible (readable) et coupée à REREAD_LINES lignes, le reste étant
+// dans la conversation, avec « 1. Lu » ; une tâche de la session avec sa description, son résultat
+// et le champ de commentaire.
+function paneDetail($: any, e: any, item: PaneItem, items: PaneItem[]) {
   const { Box, Text, Input } = $.ui.resolve(e)
   const { task } = item
+  const where = paneWhere($, e, item, items)
   if (item.kind === 'reread') {
     const { asked, said } = bandText(task)
+    const lines = readable(said).replace(/\n\s*\n(\s*\n)+/g, '\n\n').trim().split('\n')
+    const isCut = lines.length > REREAD_LINES
     return (
       <Box key={`pane:detail:${item.key}`} flexDirection="column" borderStyle="round" paddingX={1}>
-        <Text><Text bold>Ta demande</Text><Text dimColor> ({hhmm(task.createdAt)})</Text> : {plain(asked)}</Text>
+        {where}
+        <Text maxLines={3}><Text bold>Ta demande</Text><Text dimColor> ({hhmm(task.createdAt)})</Text> : {plain(asked)}</Text>
         {said ? <Text bold>Sa réponse</Text> : null}
-        {said ? <Text>{readable(said)}</Text> : null}
+        {said ? <Text maxLines={REREAD_LINES}>{lines.slice(0, REREAD_LINES).join('\n')}</Text> : null}
+        {said && isCut ? <Text dimColor>… (suite dans la conversation)</Text> : null}
         {rereadControls($, e, task)}
       </Box>
     )
@@ -354,6 +407,7 @@ function paneDetail($: any, e: any, item: PaneItem) {
     const { said, saidLabel } = bandText(task)
     return (
       <Box key={`pane:detail:${item.key}`} flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1}>
+        {where}
         {said ? <Text><Text bold>{saidLabel}</Text> : {plain(said)}</Text> : null}
         {bandControls($, e, task, true, true)}
       </Box>
@@ -361,13 +415,23 @@ function paneDetail($: any, e: any, item: PaneItem) {
   }
   return (
     <Box key={`pane:detail:${item.key}`} flexDirection="column" borderStyle="round" paddingX={1}>
+      {where}
       <Text dimColor>{task.status === 'in_progress' ? 'En cours' : 'À faire'}</Text>
       {task.description ? <Text>{plain(task.description)}</Text> : null}
       {task.result ? <Text><Text bold>Où elle en est</Text> : {plain(task.result)}</Text> : null}
-      <Input key={inputKey(item)} autoFocus label="Commentaire" placeholder="envoyé à la session (Entrée) ; la tâche reste ouverte"
+      <Input key={focusKey(item)} autoFocus label="Commentaire" placeholder="envoyé à la session (Entrée) ; la tâche reste ouverte"
         onSubmit={(value: string) => { if (value.trim()) void paneComment($, task.id, value.trim()) }} />
     </Box>
   )
+}
+
+// La ligne d'aide du bas, selon l'élément choisi.
+function paneHelp(item: PaneItem | undefined) {
+  const close = `Échap ou ${OVERVIEW_KEYS} : fermer`
+  if (!item) return close
+  if (item.kind === 'reread') return `1 ou Entrée : lu · ↑↓ : changer · ${close}`
+  if (item.kind === 'mine') return `Entrée envoie le commentaire · ↑↓ : changer · ${close}`
+  return `${answerDigits(item.task)}, puis Entrée (ou Maj+chiffre) : un bouton · sinon ta réponse, puis Entrée · ↑↓ : changer · ${close}`
 }
 
 // La vue d'ensemble : ce qui attend la personne, les réponses à relire, puis ce que la session
@@ -378,7 +442,7 @@ async function bandPane($: any, e: any) {
   const current = paneCurrent(items)
   const show = (item: PaneItem) => [
     paneRow($, e, item, item === current),
-    item === current && paneDetail($, e, item),
+    item === current && paneDetail($, e, item, items),
   ]
   const band = items.filter(one => one.kind === 'band')
   const reread = items.filter(one => one.kind === 'reread')
@@ -394,7 +458,7 @@ async function bandPane($: any, e: any) {
       <Box marginTop={1}><Text bold>Ce que la session fait</Text></Box>
       {mine.length ? mine.flatMap(show) : <Text dimColor>Aucune tâche ouverte.</Text>}
       <Box marginTop={1}>
-        <Text dimColor>↑↓ choisir · Entrée envoie · Maj+chiffre : bouton de la question · Échap ou {OVERVIEW_KEYS} : fermer</Text>
+        <Text dimColor>{paneHelp(current)}</Text>
       </Box>
     </Box>
   )

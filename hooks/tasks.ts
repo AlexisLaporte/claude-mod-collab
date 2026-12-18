@@ -237,24 +237,29 @@ export async function todoTool($: any, e: any): Promise<string> {
 
 // Un message de la personne entre dans la liste comme demande s'il demande quelque chose,
 // rattachée au tour de la personne en cours (turnAt : son début), celui pour lequel elle est tapée.
+// Elle écrit : elle a vu l'écran. Les réponses qu'elle avait sous les yeux ne seront plus recouvertes
+// (unseen), et ses demandes à relire sont lues ; ce que la session a poussé (tell) attend son « Lu ».
 export async function personSays($: any, text: string, turnAt: number) {
   T.turnRequest = undefined
   T.liveTurnAt = turnAt
-  const seen = await readTasks($)
-  if (seen.unseen) {
-    seen.unseen = undefined
-    await writeTasks($, seen)
-  }
-  const clean = text.trim()
-  if (clean.length < REQUEST_MIN) return
   const now = await $.clock.now()
   const list = await readTasks($)
-  const first = clean.split('\n')[0]!
-  const task: Task = { id: list.next++, subject: first.length > 120 ? `${first.slice(0, 119)}…` : first,
-    description: clean.length > first.length ? clean.slice(0, 2000) : undefined, status: 'pending', by: 'la personne', isRequest: true,
-    turnAt, createdAt: now, updatedAt: now }
-  list.tasks.push(task)
-  T.turnRequest = task.id
+  const reread = list.tasks.filter(one => one.status === 'to_read' && one.isRequest)
+  for (const one of reread) {
+    one.status = 'completed'
+    one.updatedAt = now
+  }
+  const isSeen = !!list.unseen || reread.length > 0
+  list.unseen = undefined
+  const clean = text.trim()
+  if (clean.length >= REQUEST_MIN) {
+    const first = clean.split('\n')[0]!
+    const task: Task = { id: list.next++, subject: first.length > 120 ? `${first.slice(0, 119)}…` : first,
+      description: clean.length > first.length ? clean.slice(0, 2000) : undefined, status: 'pending', by: 'la personne', isRequest: true,
+      turnAt, createdAt: now, updatedAt: now }
+    list.tasks.push(task)
+    T.turnRequest = task.id
+  } else if (!isSeen) return
   await writeTasks($, list)
   await refreshTasks($)
 }
