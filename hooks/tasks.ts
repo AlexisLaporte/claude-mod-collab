@@ -117,7 +117,7 @@ export async function refreshTasks($: any) {
   const isBandChanged = JSON.stringify(nextBand) !== JSON.stringify(T.band)
   if (isBandChanged) {
     const shown = T.band[T.bandAt]?.id
-    // Une question ou une information nouvelle fait revenir le cadre masqué par « 8. Annuler ».
+    // Une question ou une information nouvelle fait revenir le cadre masqué par « C. Annuler ».
     if (nextBand.some(one => !T.band.some(old => old.id === one.id))) T.isBandHidden = false
     T.band = nextBand
     T.bandAt = Math.max(0, T.band.findIndex(one => one.id === shown))
