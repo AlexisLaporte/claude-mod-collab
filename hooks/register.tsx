@@ -14,10 +14,12 @@ import { MINE_SHOWN, answerTask, bandAct, personSays, refreshTasks, signalWaitin
 import { where } from './terminal'
 import { tick } from './tick'
 import { checkMemory, memoryDir, memoryReport, type MemoryReport } from './memory'
-import { clip, cut, hhmm, key, launchArgs, plain } from './util'
+import { clip, cutLines, hhmm, key, launchArgs, plain } from './util'
 
 // Au-delà, le bandeau montre une réponse réduite, avec « 8. Voir tout ».
 const BAND_MAX = 1200
+// Réduit, le texte du bandeau tient en quelques lignes ; 8 le montre en entier.
+const BAND_LINES = 4
 
 // Mod « collab » : chaque session Claude Code a un nom, un rôle et un groupe,
 // attachés à son identifiant (ils survivent à la reprise et au résumé).
@@ -614,7 +616,7 @@ const NO_ANSWER = 'pas de réponse : la personne a écarté la question. Ne la r
     const asked = task ? (task.description ?? task.subject) : ''
     // Une demande recouverte montre la réponse que la personne n'a pas vue, sinon ce qu'en dit la session.
     const said = task ? (task.status === 'to_read' && task.answer ? task.answer : task.result ?? '') : ''
-    const isLong = !!task && (plain(asked).length > BAND_MAX / 2 || plain(said).length > BAND_MAX)
+    const isLong = !!task && (cutLines(plain(asked), BAND_LINES, BAND_MAX / 2) !== plain(asked) || cutLines(plain(said), BAND_LINES, BAND_MAX) !== plain(said))
     const isFull = !!task && T.bandFullId === task.id
     const toggleFull = (id: number) => { T.bandFullId = T.bandFullId === id ? undefined : id; $.ui.invalidate('ui.render') }
     const toggleOther = (id: number) => { T.otherFor = T.otherFor === id ? undefined : id; $.ui.invalidate('ui.render') }
@@ -627,16 +629,18 @@ const NO_ANSWER = 'pas de réponse : la personne a écarté la question. Ne la r
         {T.mine.length > MINE_SHOWN && <Text dimColor>  +{T.mine.length - MINE_SHOWN} à faire</Text>}
         {task && (
           <Box flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1}>
-            <Text dimColor wrap="truncate-end"><Text bold color="warning">{T.band.length > 1 ? `T'attend (${T.bandAt + 1}/${T.band.length})` : 'T\'attend'}</Text> · chiffre (invite vide) ou Maj+chiffre : choisir · 0 : autre réponse, tapée dans l'invite · 9 : écarter</Text>
+            <Text bold color="warning">{T.band.length > 1 ? `T'attend · ${T.bandAt + 1}/${T.band.length}` : 'T\'attend'}</Text>
             {task.isRequest
-              ? <Text><Text bold>Ta demande</Text><Text dimColor> ({hhmm(task.createdAt)})</Text> : {isFull ? plain(asked) : cut(plain(asked), BAND_MAX / 2)}</Text>
-              : <Text bold>{clip(task.subject, 300)}</Text>}
-            {said && <Text><Text bold>{task.status === 'to_you' ? 'Sa question' : 'Sa réponse'}</Text> : {isFull ? plain(said) : cut(plain(said), BAND_MAX)}</Text>}
-            <Box>
+              ? <Text><Text bold>Ta demande</Text><Text dimColor> ({hhmm(task.createdAt)})</Text> : {isFull ? plain(asked) : cutLines(plain(asked), BAND_LINES, BAND_MAX / 2)}</Text>
+              : <Box marginBottom={1}><Text bold>{clip(task.subject, 300)}</Text></Box>}
+            {said && <Text><Text bold>{task.status === 'to_you' ? 'Sa question' : 'Sa réponse'}</Text> : {isFull ? plain(said) : cutLines(plain(said), BAND_LINES, BAND_MAX)}</Text>}
+            <Box marginTop={1}>
               {choices.map((label, at) => (
                 <Button key={`band:${task.id}:${at}`} hotkey={String(at + 1)} label={`${at + 1}. ${label}`}
                   onPress={act(task.status === 'to_read' ? undefined : label)} />
               ))}
+            </Box>
+            <Box>
               <Button key="band:other" hotkey="0" label={T.otherFor === task.id ? '0. Annuler la réponse libre' : '0. Autre réponse'} onPress={() => toggleOther(task.id)} />
               {isLong && <Button key="band:full" hotkey="8" label={isFull ? '8. Réduire' : '8. Voir tout'} onPress={() => toggleFull(task.id)} />}
               {T.band.length > 1 && <Button key="band:next" hotkey="7" label="7. Suivante" onPress={() => { T.bandAt = (T.bandAt + 1) % T.band.length; $.ui.invalidate('ui.render') }} />}
@@ -644,9 +648,9 @@ const NO_ANSWER = 'pas de réponse : la personne a écarté la question. Ne la r
               <Button key="band:drop" hotkey="9" label="9. Écarter"
                 onPress={act(task.status === 'to_you' ? NO_ANSWER : undefined)} />
             </Box>
-            {T.otherFor === task.id && <Text color="warning">Ton prochain message dans l'invite part comme réponse à cette question (0 : annuler).</Text>}
-            <Input key={`band:other:${task.id}`} label="Autre réponse" placeholder="texte libre, envoyé à la session (Entrée)"
-              onSubmit={(value: string) => { if (value.trim()) void bandAct($, task.id, value.trim()).catch(err => $.ui.toast(err.message)) }} />
+            {T.otherFor === task.id && <Text color="warning">Tape ta réponse ci-dessous, ou dans l'invite (0 : annuler).</Text>}
+            {T.otherFor === task.id && <Input key={`band:other:${task.id}`} label="Autre réponse" placeholder="texte libre, envoyé à la session (Entrée)"
+              onSubmit={(value: string) => { if (value.trim()) void bandAct($, task.id, value.trim()).catch(err => $.ui.toast(err.message)) }} />}
           </Box>
         )}
         {isRoleless && <Text color="warning">Pas de rôle : /role pour en choisir un</Text>}

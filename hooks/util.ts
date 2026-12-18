@@ -112,6 +112,21 @@ export function cut(text: string, max: number) {
   return `${head.slice(0, head.lastIndexOf(' ')).trim()}…`
 }
 
+// Au plus maxLines lignes et max caractères, coupé comme cut() ; une ligne longue compte pour
+// ce qu'elle occupe à l'écran, à raison de 140 colonnes environ.
+export function cutLines(text: string, maxLines: number, max: number) {
+  const lines = text.split('\n')
+  let used = 0, kept: string[] = []
+  for (const line of lines) {
+    used += Math.max(1, Math.ceil(line.length / 140))
+    if (used > maxLines) break
+    kept.push(line)
+  }
+  const head = kept.join('\n').trimEnd()
+  if (kept.length === lines.length) return cut(text, max)
+  return head ? `${cut(head, max).replace(/ …$|…$/, '')} …` : cut(text, Math.min(max, maxLines * 140))
+}
+
 export function since(ms: number, now: number) {
   const minutes = Math.round((now - ms) / 60000)
   return minutes < 1 ? 'à l\'instant' : minutes < 60 ? `depuis ${minutes} min` : `depuis ${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')}`
