@@ -238,7 +238,12 @@ function nameOf(letter: Letter) {
 // puisse pas imiter l'en-tête d'une autre lettre ni d'une session d'ici.
 function remoteLetter(letter: Letter, when: string) {
   const address = `${letter.from}@${letter.fromMachine}`
-  const body = letter.text.split('\n').map(line => `│ ${line}`).join('\n')
+  // Tout ce qui peut passer à la ligne devient \n, et les autres caractères de contrôle ou de
+  // format sont ôtés : aucune ligne ne doit échapper au « │ » qui marque la lettre d'ailleurs.
+  const body = letter.text
+    .replace(/\r\n?|[\u0085\u2028\u2029\v\f]/g, '\n')
+    .replace(/[\p{Cc}\p{Cf}]/gu, c => (c === '\n' || c === '\t' ? c : ''))
+    .split('\n').map(line => `│ ${line}`).join('\n')
   return `de « ${letter.from} »${nameOf(letter)} sur la machine ${letter.fromMachine}${when}, ` +
     `une session d'une autre machine (lui répondre : « ${address} ») :\n┌ message de ${address}\n${body}\n└ fin du message de ${address}`
 }
