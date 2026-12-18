@@ -372,6 +372,9 @@ async function bandSubmit($: any, task: Task, value: string, isBig: boolean) {
   await act()
 }
 
+// La hauteur des champs de réponse et de commentaire, en lignes : de quoi relire ce qu'on tape.
+const ANSWER_ROWS = 2
+
 // Les boutons d'une question ou d'une information : ses réponses, puis « E. Répondre », « A. Agrandir »
 // (pas dans la vue d'ensemble, déjà agrandie), « C. Annuler », « 7. Suivante » et « 9. Écarter » ; les
 // mêmes dans le bandeau et dans la vue d'ensemble (isBig), qui seule a le champ de réponse.
@@ -390,7 +393,7 @@ function bandControls($: any, e: any, task: Task, isBig: boolean) {
       {T.band.length > 1 && <Button key="band:next" hotkey="7" label="7. Suivante" onPress={press(7)} />}
       <Button key="band:drop" hotkey="9" label="9. Écarter" onPress={press(9)} />
     </Box>,
-    isBig && <Input key={field} autoFocus label="Réponse"
+    isBig && <Input key={field} autoFocus label="Réponse" rows={ANSWER_ROWS}
       placeholder={answerHelp(task)}
       onInput={(value: string) => void drafts.set(field, value)}
       onSubmit={(value: string) => void bandSubmit($, task, value, isBig)} />,
@@ -589,7 +592,7 @@ function paneDetail($: any, e: any, item: PaneItem, items: PaneItem[]) {
       <Text dimColor>{task.status === 'in_progress' ? 'En cours' : 'À faire'}</Text>
       {task.description ? <Text>{plain(task.description)}</Text> : null}
       {task.result ? <Text><Text bold>Où elle en est</Text> : {plain(task.result)}</Text> : null}
-      <Input key={field} autoFocus label="Commentaire" placeholder="envoyé à la session (Entrée) ; la tâche reste ouverte"
+      <Input key={field} autoFocus label="Commentaire" rows={ANSWER_ROWS} placeholder="envoyé à la session (Entrée) ; la tâche reste ouverte"
         onInput={(value: string) => void drafts.set(field, value)}
         onSubmit={(value: string) => { if (value.trim()) void paneComment($, task.id, value.trim()) }} />
     </Box>
