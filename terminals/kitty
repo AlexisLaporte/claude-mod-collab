@@ -10,8 +10,8 @@ tout adaptateur (variable SESSION_TERMINAL pour en donner un autre) :
           fenêtre (même fenêtre = même groupe) ; « order » range les onglets.
           N'écrit rien si la session ne tourne pas dans ce terminal.
   close   Lit un « place » sur l'entrée : ferme son onglet.
-  open    Lit {"near": place|null, "title": str|null, "tabs": [{"cwd", "command"}]} :
-          ouvre un onglet par entrée, dans la fenêtre de « near » s'il est
+  open    Lit {"near": place|null, "title": str|null, "tabs": [{"cwd", "command", "name"}]} :
+          ouvre un onglet par entrée (« name » : le rôle de la session, sinon son nom), dans la fenêtre de « near » s'il est
           donné, sinon dans une nouvelle fenêtre (nommée « title »). Peut écrire
           où, en une ligne pour la personne (« dans la session tmux … ») ; rien :
           le mod dit lui-même près de quelle session.

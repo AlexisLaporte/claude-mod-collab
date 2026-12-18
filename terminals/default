@@ -7,7 +7,7 @@ Dans kitty (contrôle à distance ouvert), ou quand kitty est le terminal par
 défaut du poste, il passe la main à terminals/kitty : une fenêtre par groupe,
 ses sessions en onglets. Dans tmux, ou sur une machine sans écran (ni DISPLAY
 ni WAYLAND_DISPLAY), il passe la main à terminals/tmux : une session tmux par
-groupe, une fenêtre tmux par session. Ailleurs, il se contente de ce que tout
+session Claude Code, nommée d'après son rôle. Ailleurs, il se contente de ce que tout
 terminal sait faire :
   where   la session est repérée par le processus claude qui la porte ;
   close   arrête ce processus : sa fenêtre se ferme avec lui ;

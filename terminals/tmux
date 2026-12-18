@@ -2,16 +2,19 @@
 """Adaptateur de terminal du mod « collab », pour tmux : une machine sans écran.
 
 Même contrat que terminals/kitty (where, close, open ; voir son en-tête). Une
-session tmux par groupe, nommée comme lui, et une fenêtre tmux par session
-Claude Code. La personne les retrouve par « tmux attach -t <groupe> ».
+session tmux par session Claude Code, nommée d'après son rôle (« name » de
+chaque onglet demandé) : le gestionnaire de sessions de poste-0 en fait un
+onglet kitty chacune. Un nom ne garde que lettres, chiffres, espace, - et _
+(accents ôtés) ; un nom déjà pris reçoit « 2 », « 3 »…
 
   where   la session tourne dans tmux ($TMUX, $TMUX_PANE) : sa fenêtre tmux ;
-          « window » est la session tmux, donc le groupe.
-  close   ferme la fenêtre tmux de la session.
-  open    « near » donné : une fenêtre de plus dans sa session tmux ; sinon dans
-          la session tmux nommée « title », créée au besoin sur le serveur tmux
-          par défaut. Les fenêtres s'ouvrent sans prendre la main (-d). Écrit
-          où, pour la personne : « dans la session tmux « g » (tmux attach -t g) ».
+          « window » est sa session tmux.
+  close   ferme la fenêtre tmux de la session (sa session tmux avec, si elle
+          n'en avait pas d'autre).
+  open    une session tmux par onglet demandé, sur le serveur tmux de « near »
+          s'il est donné, sinon sur celui par défaut ; « title » (le groupe)
+          n'est pas utilisé. Elles s'ouvrent sans prendre la main (-d). Écrit
+          où, pour la personne : « dans la session tmux « r » (tmux attach -t r) ».
 """
 import json
 import os
@@ -19,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import unicodedata
 
 
 def tmux(socket, *args):
@@ -42,9 +46,22 @@ def tab_command(tab):
     return ["bash", "-lic", f"{tab['command']}; exec bash"]
 
 
-def session_name(title):
-    # tmux refuse « . » et « : » dans un nom de session.
-    return re.sub(r"[.:\s]+", "-", title or "seule").strip("-") or "seule"
+def session_name(name):
+    """Un nom sage : lettres, chiffres, espace, - et _ (tmux refuse « . » et « : »)."""
+    plain = "".join(c for c in unicodedata.normalize("NFKD", name or "") if not unicodedata.combining(c))
+    return re.sub(r"[^A-Za-z0-9 _-]+", "-", plain).strip(" -") or "session"
+
+
+def free_name(socket, name):
+    taken = set(tmux(socket, "list-sessions", "-F", "#{session_name}").split("\n")) if server_up(socket) else set()
+    if name not in taken:
+        return name
+    return next(f"{name} {n}" for n in range(2, 1000) if f"{name} {n}" not in taken)
+
+
+def server_up(socket):
+    command = ["tmux", *(["-S", socket] if socket else []), "list-sessions"]
+    return subprocess.run(command, capture_output=True).returncode == 0
 
 
 def where():
@@ -73,27 +90,25 @@ def detached(command):
 
 def open_tabs(request):
     near, tabs = request.get("near"), request["tabs"]
+    socket = None
     if near:
         if started(near["server"]) != near["started"]:
             sys.exit("le serveur tmux de la session voisine n'est plus là")
-        for tab in tabs:
-            tmux(near["socket"], "new-window", "-d", "-t", f"{near['session']}:", "-c", tab["cwd"], *tab_command(tab))
-        return said(tmux(near["socket"], "display-message", "-p", "-t", f"{near['session']}:", "#{session_name}").strip())
-    name = session_name(request.get("title"))
-    exists = subprocess.run(["tmux", "has-session", "-t", f"={name}"], capture_output=True).returncode == 0
+        socket = near["socket"]
+    names = []
     for tab in tabs:
-        if exists:
-            tmux(None, "new-window", "-d", "-t", f"={name}:", "-c", tab["cwd"], *tab_command(tab))
-            continue
-        out = subprocess.run(detached(["tmux", "new-session", "-d", "-s", name, "-c", tab["cwd"], *tab_command(tab)]), capture_output=True, text=True)
+        name = free_name(socket, session_name(tab.get("name")))
+        command = ["tmux", *(["-S", socket] if socket else []), "new-session", "-d", "-s", name, "-c", tab["cwd"], *tab_command(tab)]
+        out = subprocess.run(detached(command), capture_output=True, text=True)
         if out.returncode != 0:
             sys.exit(out.stderr.strip() or "tmux new-session a échoué")
-        exists = True
-    said(name)
+        names.append(name)
+    said(names)
 
 
-def said(name):
-    print(f"dans la session tmux « {name} » (tmux attach -t {name})")
+def said(names):
+    shown = ", ".join(f"« {name} »" for name in names)
+    print(f"dans {'la session tmux' if len(names) == 1 else 'les sessions tmux'} {shown} (tmux attach -t '{names[0]}')")
 
 
 def main():

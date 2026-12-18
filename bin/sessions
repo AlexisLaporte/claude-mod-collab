@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""sessions — les sessions Claude Code ouvertes sur cette machine, pour un outil.
+
+Lit le registre du mod « collab » (~/.local/state/claude-pool/sessions/).
+
+  sessions list         les sessions ouvertes, en JSON (une liste) :
+                        sid, role, nom, groupe, dossier, pid, etat, attente, depuis, tmux
+  sessions stop QUI     arrête proprement une session au repos ; QUI : son rôle,
+                        ou le début de son identifiant (8 caractères suffisent)
+
+etat : « travaille » (un tour en cours), « attend » (la personne : une question
+posée en plein tour, ou la réponse d'un tour fini qu'elle n'a pas relancée),
+« inactive » (rien en cours ni en attente). attente précise « question » ou
+« réponse » ; depuis est en millisecondes depuis l'époque. tmux : la session
+tmux qui la porte ({"socket", "session"}, l'identifiant « $n » de tmux), ou null.
+
+stop refuse une session qui travaille, pose une question ou a du courrier non
+lu : rien ne s'y perd. Il ferme sa place par l'adaptateur de terminal du mod
+(SESSION_TERMINAL, sinon terminals/default), attend la fin de son processus,
+et la note fermée au registre. Sa conversation reste à rouvrir.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+import unicodedata
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+BASE = os.path.expanduser("~/.local/state/claude-pool")
+# Comme hooks/registry.ts : une inscription plus vieille n'est plus celle d'une session vivante ;
+# une question tranchée en quelques secondes (classifieur du mode auto) n'attendait personne.
+STALE_MS = 30000
+ASK_MS = 8000
+EXIT_S = 15
+
+
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def key(text):
+    return unicodedata.normalize("NFC", text).lower()
+
+
+def alive_entries():
+    folder = os.path.join(BASE, "sessions")
+    now = now_ms()
+    found = []
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if not name.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(folder, name)) as file:
+                entry = json.load(file)
+        except (OSError, ValueError):
+            continue
+        if entry.get("sid") and not entry.get("closedAt") and now - entry.get("at", 0) < STALE_MS:
+            found.append(entry)
+    return found
+
+
+def state(entry, now):
+    if entry.get("busy"):
+        return "travaille", None
+    waiting, since = entry.get("waiting"), entry.get("waitingSince")
+    if waiting == "question" and since and now - since > ASK_MS:
+        return "attend", "question"
+    if waiting == "reply" and since:
+        return "attend", "réponse"
+    return "inactive", None
+
+
+def described(entry, now):
+    etat, attente = state(entry, now)
+    place = (entry.get("term") or {}).get("place") or {}
+    return {
+        "sid": entry["sid"],
+        "role": entry.get("role"),
+        "nom": entry.get("name"),
+        "groupe": entry.get("group"),
+        "dossier": entry.get("cwd"),
+        "pid": entry.get("pid"),
+        "etat": etat,
+        "attente": attente,
+        "depuis": entry.get("waitingSince") if attente else None,
+        "tmux": {"socket": place["socket"], "session": place["session"]} if "socket" in place else None,
+    }
+
+
+def unread_mail(sid):
+    folder = os.path.join(BASE, "inbox", sid)
+    return os.path.isdir(folder) and bool(os.listdir(folder))
+
+
+def find(who):
+    entries = alive_entries()
+    matches = [one for one in entries if one.get("role") and key(one["role"]) == key(who)]
+    if not matches and len(who) >= 8:
+        matches = [one for one in entries if one["sid"].startswith(who)]
+    if not matches:
+        sys.exit(f"aucune session ouverte ne tient le rôle ou l'identifiant « {who} »")
+    if len(matches) > 1:
+        sys.exit(f"plusieurs sessions répondent à « {who} » : " + ", ".join(one["sid"][:8] for one in matches))
+    return matches[0]
+
+
+def running(pid):
+    try:
+        with open(f"/proc/{pid}/comm") as file:
+            return file.read().strip() == "claude"
+    except OSError:
+        return False
+
+
+def stop(who):
+    entry = find(who)
+    sid = entry["sid"]
+    etat, attente = state(entry, now_ms())
+    if etat == "travaille":
+        sys.exit(f"« {who} » travaille : rien n'est arrêté")
+    if attente == "question":
+        sys.exit(f"« {who} » pose une question à la personne : rien n'est arrêté")
+    if unread_mail(sid):
+        sys.exit(f"« {who} » a du courrier non lu : rien n'est arrêté")
+    term = (entry.get("term") or {}).get("place")
+    if term:
+        adapter = os.environ.get("SESSION_TERMINAL", os.path.join(HERE, "..", "terminals", "default"))
+        out = subprocess.run([adapter, "close"], input=json.dumps(term), capture_output=True, text=True, timeout=20)
+        if out.returncode != 0:
+            sys.exit(out.stderr.strip() or f"{adapter} close a échoué")
+    elif entry.get("isBackground"):
+        subprocess.run(["claude", "stop", sid[:8]], check=True, timeout=30)
+    else:
+        sys.exit(f"« {who} » ne dit pas où elle tourne : à fermer à la main")
+    pid = entry.get("pid")
+    deadline = time.time() + EXIT_S
+    while pid and running(pid) and time.time() < deadline:
+        time.sleep(0.5)
+    if pid and running(pid):
+        sys.exit(f"« {who} » : sa place est fermée, mais son processus {pid} tourne encore")
+    mark_closed(sid)
+    print(f"« {who} » arrêtée ; sa conversation reste à rouvrir (claude --resume {sid}).")
+
+
+def mark_closed(sid):
+    """La session se note fermée en partant ; si elle n'a pas pu, on le fait pour elle."""
+    path = os.path.join(BASE, "sessions", f"{sid}.json")
+    with open(path) as file:
+        entry = json.load(file)
+    if entry.get("closedAt"):
+        return
+    entry["closedAt"] = now_ms()
+    temporary = f"{path}.{os.getpid()}.tmp"
+    with open(temporary, "w") as file:
+        json.dump(entry, file)
+    os.replace(temporary, path)
+
+
+def main():
+    command = sys.argv[1] if len(sys.argv) > 1 else ""
+    if command == "list" and len(sys.argv) == 2:
+        now = now_ms()
+        print(json.dumps([described(one, now) for one in alive_entries()], ensure_ascii=False))
+    elif command == "stop" and len(sys.argv) == 3:
+        stop(sys.argv[2])
+    else:
+        sys.exit(f"usage : {sys.argv[0]} list | stop <rôle ou identifiant>")
+
+
+if __name__ == "__main__":
+    main()

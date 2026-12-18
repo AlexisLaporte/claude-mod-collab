@@ -67,7 +67,7 @@ async function reopenTabs($: any, list: Entry[]): Promise<string> {
   const alive = (await entries($)).filter(one => isAlive(one, now) && one.term)
   const window = list[0]!.term?.window
   const host = (window ? alive.find(one => one.term!.window === window) : undefined) ?? (group ? alive.find(one => one.group === group) : undefined)
-  const tabs = list.map(one => ({ cwd: one.cwd, command: resumeCommand(one) }))
+  const tabs = list.map(one => ({ cwd: one.cwd, command: resumeCommand(one), name: one.role ?? who(one) }))
   let where: string
   try {
     where = (await terminal($, 'open', { near: host?.term?.place ?? null, title: group ?? null, tabs })).trim()

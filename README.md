@@ -69,11 +69,15 @@ The card is sent to the model as an instruction file: present at start, on `--re
 
 ## Terminal
 
-The mod knows no terminal: it runs an adapter, a small program with three commands (`where` the session runs, `open` tabs to reopen closed sessions, `close` a woken session's tab), documented at the top of [`terminals/kitty`](terminals/kitty). The default one, [`terminals/default`](terminals/default), uses the machine's default terminal (`xdg-terminal-exec`, else `x-terminal-emulator`, else `$TERMINAL`; Terminal.app on macOS): a reopened session gets a window of its own, and closing it stops its `claude` process. Inside [kitty](https://sw.kovidgoyal.net/kitty/) with remote control enabled (`allow_remote_control`, `listen_on`), or when kitty is the default terminal, it hands over to [`terminals/kitty`](terminals/kitty), which opens tabs in the group's window. Inside [tmux](https://github.com/tmux/tmux), or on a machine with no display (no `DISPLAY` nor `WAYLAND_DISPLAY`, a server reached over SSH), it hands over to [`terminals/tmux`](terminals/tmux): one tmux session per group, named after it, one tmux window per Claude Code session; the person finds them with `tmux attach -t <group>`. `SESSION_TERMINAL` names another adapter, and an empty `SESSION_TERMINAL` runs the mod without any: closed sessions then read their mail when the person reopens them.
+The mod knows no terminal: it runs an adapter, a small program with three commands (`where` the session runs, `open` tabs to reopen closed sessions, `close` a woken session's tab), documented at the top of [`terminals/kitty`](terminals/kitty). The default one, [`terminals/default`](terminals/default), uses the machine's default terminal (`xdg-terminal-exec`, else `x-terminal-emulator`, else `$TERMINAL`; Terminal.app on macOS): a reopened session gets a window of its own, and closing it stops its `claude` process. Inside [kitty](https://sw.kovidgoyal.net/kitty/) with remote control enabled (`allow_remote_control`, `listen_on`), or when kitty is the default terminal, it hands over to [`terminals/kitty`](terminals/kitty), which opens tabs in the group's window. Inside [tmux](https://github.com/tmux/tmux), or on a machine with no display (no `DISPLAY` nor `WAYLAND_DISPLAY`, a server reached over SSH), it hands over to [`terminals/tmux`](terminals/tmux): one tmux session per Claude Code session, named after its role (letters, digits, space, `-` and `_` only); the person finds it with `tmux attach -t '<role>'`. `SESSION_TERMINAL` names another adapter, and an empty `SESSION_TERMINAL` runs the mod without any: closed sessions then read their mail when the person reopens them.
 
 ## State
 
 Everything is kept under `~/.local/state/claude-pool/`: one entry per session, one per window, and the mailboxes.
+
+## For other tools
+
+[`bin/sessions`](bin/sessions) reads the registry for a tool such as a session manager: `sessions list` prints the open sessions in JSON (role, name, group, folder, process, state: working, waiting for the person, or idle, and the tmux session holding it); `sessions stop <role>` stops an idle session cleanly, through the terminal adapter, and refuses one that is working, asking a question or has unread mail. Its conversation stays to be resumed.
 
 ## Install
 
