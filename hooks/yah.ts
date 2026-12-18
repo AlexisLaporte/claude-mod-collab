@@ -75,8 +75,14 @@ const GROUP = /^[a-z0-9][a-z0-9_-]{0,62}$/
 const TRANSVERSE = '_'
 // Un dossier de fiches que yah remplit est un « .claude/roles » ou l'un de ses sous-dossiers : la ligne
 // « Fiches : » vient d'une description que yah a pu écrire, elle ne mène jamais ailleurs
-// (~/.claude/commands, par exemple). Absent, il n'est créé que sous /data ou le dossier personnel.
-const CARDS = /\/\.claude\/roles(\/|$)/
+// (~/.claude/commands, par exemple) : un seul segment « .claude », suivi de « roles », et aucun autre
+// segment caché (pas de ~/.claude/commands/.claude/roles). Absent, il n'est créé que sous /data ou le
+// dossier personnel.
+function isCardsFolder(folder: string) {
+  const parts = folder.split('/')
+  const at = parts.indexOf('.claude')
+  return folder.startsWith('/') && at > 0 && parts[at + 1] === 'roles' && parts.every((one, i) => i === 0 || (one !== '' && (i === at || !one.startsWith('.'))))
+}
 // Les fichiers du dossier de travail d'un groupe que yah tient : rien d'autre ne s'y lit ni ne s'y écrit.
 const FILES = ['CLAUDE.md', '.mcp.json']
 // Le dossier de travail que déclare la fiche d'un groupe (« ## Dossier de travail : <chemin> ») :
@@ -465,22 +471,27 @@ function lockPath() {
 }
 
 async function writeLease($: any, now: number) {
-  await writeAtomic($, leasePath(), JSON.stringify({ sid: S.sid, pid: S.pid, at: now }))
+  await writeAtomic($, leasePath(), JSON.stringify({ sid: S.sid, pid: S.pid, at: now, hasRole: !!headerRole() }))
 }
 
 // Le bail : la session qui parle à yah pour la machine. Renouvelé tous les LEASE_RENEW_MS, toujours
 // sous le verrou (pendant un cycle de cette session, par keep) ; périmé après LEASE_STALE_MS
-// (session fermée, battement suspendu), il est pris sous le verrou.
+// (session fermée, battement suspendu), il est pris sous le verrou. Une session qui a un rôle prend aussi
+// le bail d'une session qui n'en a pas : yah veut un Yah-Role pour les fiches de rôle et les fichiers de
+// dossier, qui sinon ne monteraient pas de la machine.
+function isYielded(lease: any, now: number) {
+  return lease?.sid !== S.sid && typeof lease?.at === 'number' && now - lease.at < LEASE_STALE_MS && (lease.hasRole === true || !headerRole())
+}
+
 async function holdsLease($: any, now: number): Promise<boolean> {
   const lease = await readJson($, leasePath())
   const isMine = lease?.sid === S.sid
   const isFresh = typeof lease?.at === 'number' && now - lease.at < LEASE_STALE_MS
-  if (!isMine && isFresh) return false
+  if (isYielded(lease, now)) return false
   if (isMine && now - lease.at < LEASE_RENEW_MS) return true
   if (isMine && Y.isCycling) return isFresh
   const taken = await withLock($, async () => {
-    const again = await readJson($, leasePath())
-    if (again?.sid !== S.sid && typeof again?.at === 'number' && now - again.at < LEASE_STALE_MS) return false
+    if (isYielded(await readJson($, leasePath()), now)) return false
     await writeLease($, now)
     return true
   }, false)
@@ -916,7 +927,7 @@ async function folderOf($: any, text: Text, pass: Pass, isCreating: boolean): Pr
     }
     folder = group.folders[0].replace(/\/+$/, '')
   }
-  if (!folder.startsWith('/') || folder.split('/').includes('..') || !CARDS.test(folder)) {
+  if (!folder.startsWith('/') || folder.split('/').includes('..') || !isCardsFolder(folder)) {
     return { refusal: `le dossier des fiches ${folder} n'est pas un dossier .claude/roles : rien n'y est écrit`, isAlert: true }
   }
   let root = await realOf($, folder)
@@ -1340,7 +1351,7 @@ async function localTexts($: any, pass: Pass): Promise<Text[]> {
   const folders = new Set<string>()
   for (const group of await groupsOf($, pass)) {
     const folder = group.folders[0]?.replace(/\/+$/, '')
-    if (!folder || !GROUP.test(group.name) || !CARDS.test(folder)) continue
+    if (!folder || !GROUP.test(group.name) || !isCardsFolder(folder)) continue
     folders.add(folder)
     texts.push(...(await cardsIn($, folder, group.name)))
   }
