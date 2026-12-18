@@ -68,11 +68,13 @@ async function reopenTabs($: any, list: Entry[]): Promise<string> {
   const window = list[0]!.term?.window
   const host = (window ? alive.find(one => one.term!.window === window) : undefined) ?? (group ? alive.find(one => one.group === group) : undefined)
   const tabs = list.map(one => ({ cwd: one.cwd, command: resumeCommand(one) }))
+  let where: string
   try {
-    await terminal($, 'open', { near: host?.term?.place ?? null, title: group ?? null, tabs })
+    where = (await terminal($, 'open', { near: host?.term?.place ?? null, title: group ?? null, tabs })).trim()
   } catch (err: any) {
     return `Échec de l'ouverture (${err?.message ?? err}). À la main : ${list.map(one => `cd ${one.cwd} && ${resumeCommand(one)}`).join(' ; ')}`
   }
+  if (where) return `Rouvert ${where} : ${list.map(who).join(', ')}.`
   return host ? `Rouvert dans la fenêtre de « ${who(host)} » : ${list.map(who).join(', ')}.` : `Rouvert dans une nouvelle fenêtre : ${list.map(who).join(', ')}.`
 }
 

@@ -4,7 +4,7 @@ import { findRolesDir, focusGroup, isTransverse, roleLabel, roles, rolesOf, titl
 import { refreshDirectory, searchRoles } from './directory'
 import { findDirGroup } from './groups'
 import { groupOf, loadIdentity, syncGroup } from './identity'
-import { MAIL_HEAD, WAKE, sendMail, threshold, wakeOf } from './mail'
+import { MAIL_HEAD, WAKE, defaultMaxOpen, sendMail, threshold, wakeOf } from './mail'
 import { isStopping } from './open'
 import { writeEntry } from './registry'
 import { archiveRole, chooseRole, currentRoleText, ficheText, readRole, refreshFiche, rolesText, takeRole } from './roles'
@@ -360,7 +360,7 @@ export const register: Register = on => {
     const args = await launchArgs($)
     S.isOneShot = args.includes('-p') || args.includes('--print')
     S.isBackground = (await $.env.get('CLAUDE_CODE_SESSION_KIND')) === 'bg'
-    WAKE.maxOpen = threshold('SESSION_WAKE_MAX_OPEN', await $.env.get('SESSION_WAKE_MAX_OPEN'), 35)
+    WAKE.maxOpen = threshold('SESSION_WAKE_MAX_OPEN', await $.env.get('SESSION_WAKE_MAX_OPEN'), await defaultMaxOpen($))
     WAKE.minFreeGb = threshold('SESSION_WAKE_MIN_FREE_GB', await $.env.get('SESSION_WAKE_MIN_FREE_GB'), 4)
     const background = (await $.env.get('SESSION_WAKE_BACKGROUND')) ?? 'on'
     if (background !== 'on' && background !== 'off') throw new Error(`SESSION_WAKE_BACKGROUND=${background} : on ou off`)

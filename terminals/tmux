@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Adaptateur de terminal du mod « collab », pour tmux : une machine sans écran.
+
+Même contrat que terminals/kitty (where, close, open ; voir son en-tête). Une
+session tmux par groupe, nommée comme lui, et une fenêtre tmux par session
+Claude Code. La personne les retrouve par « tmux attach -t <groupe> ».
+
+  where   la session tourne dans tmux ($TMUX, $TMUX_PANE) : sa fenêtre tmux ;
+          « window » est la session tmux, donc le groupe.
+  close   ferme la fenêtre tmux de la session.
+  open    « near » donné : une fenêtre de plus dans sa session tmux ; sinon dans
+          la session tmux nommée « title », créée au besoin sur le serveur tmux
+          par défaut. Les fenêtres s'ouvrent sans prendre la main (-d). Écrit
+          où, pour la personne : « dans la session tmux « g » (tmux attach -t g) ».
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+
+def tmux(socket, *args):
+    command = ["tmux", *(["-S", socket] if socket else []), *args]
+    out = subprocess.run(command, capture_output=True, text=True, timeout=10)
+    if out.returncode != 0:
+        sys.exit(out.stderr.strip() or f"tmux {args[0]} a échoué")
+    return out.stdout
+
+
+def started(pid):
+    """Heure de démarrage du serveur tmux : un pid repris après redémarrage n'est pas le même serveur."""
+    try:
+        stat = open(f"/proc/{pid}/stat").read()
+        return stat[stat.rindex(")") + 2:].split(" ")[19]
+    except (OSError, ValueError, IndexError):
+        return ""
+
+
+def tab_command(tab):
+    return ["bash", "-lic", f"{tab['command']}; exec bash"]
+
+
+def session_name(title):
+    # tmux refuse « . » et « : » dans un nom de session.
+    return re.sub(r"[.:\s]+", "-", title or "seule").strip("-") or "seule"
+
+
+def where():
+    value, pane = os.environ.get("TMUX"), os.environ.get("TMUX_PANE")
+    if not value or not pane:
+        return
+    socket, server = value.split(",")[:2]
+    session, window, index = tmux(socket, "display-message", "-p", "-t", pane, "#{session_id}\t#{window_id}\t#{window_index}").strip().split("\t")
+    start = started(server)
+    place = {"socket": socket, "server": server, "started": start, "session": session, "window": window}
+    print(json.dumps({"place": place, "window": f"tmux:{socket}#{start}#{session}", "order": int(index)}))
+
+
+def close(place):
+    if started(place["server"]) != place["started"]:
+        sys.exit("le serveur tmux de cette session n'est plus là")
+    tmux(place["socket"], "kill-window", "-t", place["window"])
+
+
+def detached(command):
+    """Le serveur tmux, s'il naît de cet appel, ne doit pas mourir avec la session qui l'ouvre."""
+    if shutil.which("systemd-run") and subprocess.run(["systemctl", "--user", "is-system-running"], capture_output=True).returncode in (0, 1):
+        return ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--", *command]
+    return command
+
+
+def open_tabs(request):
+    near, tabs = request.get("near"), request["tabs"]
+    if near:
+        if started(near["server"]) != near["started"]:
+            sys.exit("le serveur tmux de la session voisine n'est plus là")
+        for tab in tabs:
+            tmux(near["socket"], "new-window", "-d", "-t", f"{near['session']}:", "-c", tab["cwd"], *tab_command(tab))
+        return said(tmux(near["socket"], "display-message", "-p", "-t", f"{near['session']}:", "#{session_name}").strip())
+    name = session_name(request.get("title"))
+    exists = subprocess.run(["tmux", "has-session", "-t", f"={name}"], capture_output=True).returncode == 0
+    for tab in tabs:
+        if exists:
+            tmux(None, "new-window", "-d", "-t", f"={name}:", "-c", tab["cwd"], *tab_command(tab))
+            continue
+        out = subprocess.run(detached(["tmux", "new-session", "-d", "-s", name, "-c", tab["cwd"], *tab_command(tab)]), capture_output=True, text=True)
+        if out.returncode != 0:
+            sys.exit(out.stderr.strip() or "tmux new-session a échoué")
+        exists = True
+    said(name)
+
+
+def said(name):
+    print(f"dans la session tmux « {name} » (tmux attach -t {name})")
+
+
+def main():
+    command = sys.argv[1] if len(sys.argv) > 1 else ""
+    if command == "where":
+        where()
+    elif command == "close":
+        close(json.load(sys.stdin))
+    elif command == "open":
+        open_tabs(json.load(sys.stdin))
+    else:
+        sys.exit(f"usage : {sys.argv[0]} where | close | open (JSON sur l'entrée)")
+
+
+if __name__ == "__main__":
+    main()

@@ -17,7 +17,7 @@ const MAIL_GUARD = 'pas la personne : son accord reste requis pour tout geste ir
 // Le réveil d'une session fermée est refusé au-delà de ces seuils : le message l'attend.
 // Réglables par le poste : SESSION_WAKE_MAX_OPEN, SESSION_WAKE_MIN_FREE_GB.
 // SESSION_WAKE_BACKGROUND=off : plus de réveil en arrière-plan, sans fenêtre ; une session ne se rouvre qu'en onglet.
-export const WAKE = { maxOpen: 35, minFreeGb: 4, isBackgroundOn: true }
+export const WAKE = { maxOpen: 0, minFreeGb: 4, isBackgroundOn: true }
 
 // Un seuil du poste : la variable si elle est posée, un nombre positif, sinon une erreur ; la valeur par défaut sinon.
 export function threshold(name: string, raw: string | undefined, fallback: number): number {
@@ -32,11 +32,19 @@ const WAKE_SCAN_MS = 30 * 1000
 const WAKE_GAP_MS = 60 * 1000
 const WAKE_LOCK_STALE_MS = 2 * 60 * 1000
 
-// La mémoire disponible du poste, en Go ; undefined si /proc/meminfo est illisible.
-async function freeMemoryGb($: any): Promise<number | undefined> {
+// Une valeur de /proc/meminfo, en Go ; undefined si le fichier est illisible.
+async function memoryGb($: any, field: 'MemAvailable' | 'MemTotal'): Promise<number | undefined> {
   const text: string = await $.fs.read('/proc/meminfo').catch(() => '')
-  const kb = /^MemAvailable:\s+(\d+)\s+kB/m.exec(text)?.[1]
+  const kb = new RegExp(`^${field}:\\s+(\\d+)\\s+kB`, 'm').exec(text)?.[1]
   return kb ? Number(kb) / 1048576 : undefined
+}
+
+// Le plafond de sessions ouvertes par défaut suit la mémoire de la machine : environ
+// 0,6 Go par session (50 sur 30 Go, 100 sur 62 Go). SESSION_WAKE_MAX_OPEN l'impose.
+export async function defaultMaxOpen($: any): Promise<number> {
+  const total = await memoryGb($, 'MemTotal')
+  if (total === undefined) throw new Error('mémoire de la machine illisible (/proc/meminfo) : donner SESSION_WAKE_MAX_OPEN')
+  return Math.round(total * 5 / 3)
 }
 
 // Pourquoi un réveil est refusé maintenant ; undefined s'il est permis.
@@ -44,7 +52,7 @@ async function wakeRefusal($: any): Promise<string | undefined> {
   const now = await $.clock.now()
   const open = (await entries($)).filter(one => isAlive(one, now)).length
   if (open >= WAKE.maxOpen) return `${open} sessions déjà ouvertes (plafond ${WAKE.maxOpen})`
-  const free = await freeMemoryGb($)
+  const free = await memoryGb($, 'MemAvailable')
   if (free === undefined) return 'mémoire libre illisible (/proc/meminfo)'
   if (free < WAKE.minFreeGb) return `${free.toFixed(1)} Go de mémoire libre (minimum ${WAKE.minFreeGb})`
   return undefined

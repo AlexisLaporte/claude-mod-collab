@@ -5,7 +5,9 @@ Même contrat que terminals/kitty (where, close, open ; voir son en-tête).
 
 Dans kitty (contrôle à distance ouvert), ou quand kitty est le terminal par
 défaut du poste, il passe la main à terminals/kitty : une fenêtre par groupe,
-ses sessions en onglets. Ailleurs, il se contente de ce que tout
+ses sessions en onglets. Dans tmux, ou sur une machine sans écran (ni DISPLAY
+ni WAYLAND_DISPLAY), il passe la main à terminals/tmux : une session tmux par
+groupe, une fenêtre tmux par session. Ailleurs, il se contente de ce que tout
 terminal sait faire :
   where   la session est repérée par le processus claude qui la porte ;
   close   arrête ce processus : sa fenêtre se ferme avec lui ;
@@ -21,19 +23,35 @@ import signal
 import subprocess
 import sys
 
-KITTY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kitty")
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def hand_over(adapter, command, request=None):
+    data = None if request is None else json.dumps(request)
+    out = subprocess.run([os.path.join(HERE, adapter), command], input=data, capture_output=True, text=True)
+    sys.stdout.write(out.stdout)
+    if out.returncode != 0:
+        sys.exit(out.stderr.strip() or f"terminals/{adapter} {command} a échoué")
 
 
 def to_kitty(command, request=None):
-    data = None if request is None else json.dumps(request)
-    out = subprocess.run([KITTY, command], input=data, capture_output=True, text=True)
-    sys.stdout.write(out.stdout)
-    if out.returncode != 0:
-        sys.exit(out.stderr.strip() or f"terminals/kitty {command} a échoué")
+    hand_over("kitty", command, request)
+
+
+def to_tmux(command, request=None):
+    hand_over("tmux", command, request)
 
 
 def in_kitty():
     return bool(os.environ.get("KITTY_LISTEN_ON") and os.environ.get("KITTY_WINDOW_ID"))
+
+
+def in_tmux():
+    return bool(os.environ.get("TMUX") and os.environ.get("TMUX_PANE"))
+
+
+def headless():
+    return sys.platform != "darwin" and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY")
 
 
 def started(pid):
@@ -62,6 +80,8 @@ def claude_pid():
 def where():
     if in_kitty():
         return to_kitty("where")
+    if in_tmux():
+        return to_tmux("where")
     pid = claude_pid()
     if not pid:
         return
@@ -71,6 +91,8 @@ def where():
 def close(place):
     if "listen" in place:
         return to_kitty("close", place)
+    if "socket" in place:
+        return to_tmux("close", place)
     pid = place["pid"]
     if started(pid) != place.get("started"):
         sys.exit(f"la session (processus {pid}) n'est plus là")
@@ -104,7 +126,21 @@ def kitty_is_default():
 
 def open_windows(request):
     near = request.get("near")
-    if (near and "listen" in near) or in_kitty() or kitty_is_default():
+    if near and "listen" in near:
+        return to_kitty("open", request)
+    if near and "socket" in near:
+        return to_tmux("open", request)
+    # Une voisine repérée par son seul processus n'a pas de fenêtre à partager.
+    request = {**request, "near": None}
+    if in_kitty():
+        return to_kitty("open", request)
+    if in_tmux():
+        return to_tmux("open", request)
+    if headless():
+        if not shutil.which("tmux"):
+            sys.exit("machine sans écran et sans tmux : installer tmux pour rouvrir les sessions")
+        return to_tmux("open", request)
+    if kitty_is_default():
         return to_kitty("open", request)
     for tab in request["tabs"]:
         command = terminal_command(f"cd {shlex.quote(tab['cwd'])} && {tab['command']}")
