@@ -131,18 +131,26 @@ function paneMove($: any, step: number) {
   if (next) paneSelect($, next)
 }
 
-// « 0. Autre réponse » : ouvre (ou referme) le champ et y place le curseur, dans le panneau
-// s'il est ouvert, sinon dans le bandeau ; la réponse s'écrit là, jamais dans l'invite,
-// qui reste aux demandes de la personne.
+// « 0. Autre réponse » : la réponse s'écrit dans un champ du mod, jamais dans l'invite, qui reste
+// aux demandes de la personne. Depuis le bandeau compact, la vue d'ensemble s'ouvre sur cette question,
+// curseur dans son champ : le bandeau ne tient jamais le clavier (l'invite le garde, et ui.focus y
+// est refusé), alors qu'un panneau ouvert avec focus le prend.
 async function openOther($: any, id: number) {
+  const isBig = await isBandBig($)
+  if (!isBig) {
+    T.otherFor = undefined
+    const at = T.band.findIndex(one => one.id === id)
+    if (at >= 0) T.bandAt = at
+    await openBandBig($)
+    focusPane($)
+    return
+  }
   T.otherFor = T.otherFor === id ? undefined : id
   $.ui.invalidate('ui.render')
   if (T.otherFor === undefined) return
-  const isBig = await isBandBig($)
-  const site = isBig ? BAND_PANE : T.bandRequest
-  if (!site) return
+  const site = BAND_PANE
   const moved = await $.ui.focus({ requestId: site, key: `band:other:${id}` }).catch((err: any) => ({ deny: err?.message ?? String(err) }))
-  if (moved?.deny) $.ui.toast(`Champ « Autre réponse » ouvert dans ${isBig ? 'le panneau' : 'le bandeau'} : ctrl+x tab pour y aller.`)
+  if (moved?.deny) $.ui.toast(`Champ « Autre réponse » ouvert dans la vue d'ensemble : ctrl+x tab pour y aller.`)
 }
 
 // La vue d'ensemble, dans un panneau ordinaire (à côté de la conversation en plein écran, sinon
