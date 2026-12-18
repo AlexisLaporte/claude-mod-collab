@@ -16,6 +16,7 @@ export async function showStatus($: any) {
     next.role = `${key(title) === key(S.fiche.name) ? title : `${title} (${S.fiche.name})`}${S.fiche.isManager ? ' · manager' : ''}`
     const twin = await twinOf($, S.fiche.name)
     if (twin) next.warn = `aussi tenu par « ${who(twin)} »`
+    else if (isTransverse() && S.fiche.strayOf) next.warn = `rôle « ${S.fiche.name} » absent de l'arbre du groupe « ${S.fiche.strayOf.group} » : l'ajouter sous son superviseur dans ${S.fiche.strayOf.path}`
     else if (isTransverse()) next.warn = `rôle « ${S.fiche.name} » sans groupe : ajoute-le à l'arbre d'un groupe`
   } else if (S.role) next.warn = (await archivedNamed($, S.role)) ? `rôle « ${S.role} » archivé` : `rôle « ${S.role} » : fiche introuvable`
   if (S.memoryWarn) next.memory = S.memoryWarn

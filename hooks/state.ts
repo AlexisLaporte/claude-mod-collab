@@ -23,8 +23,9 @@ export type Entry = {
   machine?: string
 }
 // group : le groupe dont le fichier nomme le rôle ; '' pour un rôle transverse.
-// isManager : le rôle est marqué « (manager) » dans l'arbre de son groupe.
-export type Role = { name: string; group: string; path: string; isManager?: boolean }
+// isManager : le rôle est marqué « (manager) » dans l'arbre de son groupe. strayOf : absent de tout arbre,
+// le groupe dont le dossier « Fiches : » tient pourtant sa fiche (et le fichier de ce groupe), pour le dire.
+export type Role = { name: string; group: string; path: string; isManager?: boolean; strayOf?: { group: string; path: string } }
 // extra : ce que le fichier de groupe ajoute à la fiche sur ce poste ; origin : sa provenance (origin.ts).
 export type Fiche = Role & { text: string; mtimeMs: number; extra: string; origin: string }
 // Un fichier de groupe lu (son format : groups.ts). managers : les clés (key) des rôles marqués « (manager) » dans l'arbre.

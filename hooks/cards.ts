@@ -71,7 +71,9 @@ async function cardsIn($: any, dirs: string[]): Promise<Role[]> {
       const name = one.name.slice(0, -3).normalize('NFC')
       if (found.has(key(name))) continue
       const group = groups.find(g => g.members.some(member => key(member) === key(name)))
-      found.set(key(name), { name, group: group?.name ?? '', path: `${dir}/${one.name}`, isManager: isManagerOf(group, name) })
+      const home = group ? undefined : groups.find(g => g.folders.some(folder => folder.replace(/\/+$/, '') === dir.replace(/\/+$/, '')))
+      found.set(key(name), { name, group: group?.name ?? '', path: `${dir}/${one.name}`, isManager: isManagerOf(group, name),
+        ...(home ? { strayOf: { group: home.name, path: home.path } } : {}) })
     }
   }
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name, 'fr'))
@@ -157,5 +159,6 @@ export function titleOf(fiche: Fiche): string {
 }
 
 export function roleLabel(role: Role) {
+  if (role.strayOf) return `${role.name} (hors de l'arbre du groupe ${role.strayOf.group}, où est sa fiche : transverse)`
   return role.group ? `${role.name} (${role.isManager ? 'manager du ' : ''}groupe ${role.group})` : `${role.name} (transverse)`
 }
