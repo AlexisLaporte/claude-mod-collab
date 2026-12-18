@@ -788,7 +788,7 @@ export const register: Register = on => {
 
 
   // Maj + chiffre depuis l'invite, même quand elle n'est pas vide : le bouton de ce chiffre dans le bandeau.
-  // Maj+9 passe à la suivante et n'écarte pas : une faute de frappe dans l'invite ne doit rien écarter.
+  // Mêmes touches que les boutons : Maj+9 écarte, comme « 9. Écarter » (Maj est voulu, pas une faute de frappe).
   on('ui.key', { component: 'Prompt' } as any, async ($, e: any, next) => {
     const task = T.band[T.bandAt]
     const digit = /^[0-9]$/.test(e.key) ? Number(e.key) : undefined
@@ -802,8 +802,12 @@ export const register: Register = on => {
       return {}
     }
     const choices = task.status === 'to_you' ? (task.options ?? []) : ['Lu']
-    if ((digit === 7 || digit === 9) && T.band.length > 1) {
+    if (digit === 7 && T.band.length > 1) {
       bandNext($)
+      return {}
+    }
+    if (digit === 9) {
+      await bandAnswer($, task.id, task.status === 'to_you' ? NO_ANSWER : undefined)
       return {}
     }
     const label = choices[digit - 1]
