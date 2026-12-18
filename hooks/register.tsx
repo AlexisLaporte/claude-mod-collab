@@ -84,14 +84,15 @@ function bandNext($: any) {
 function bandControls($: any, e: any, task: Task, isBig: boolean, isInputShown: boolean) {
   const { Box, Text, Button, Input } = $.ui.resolve(e)
   const choices = task.status === 'to_you' ? (task.options ?? []) : ['Lu']
-  const isOther = T.otherFor === task.id
+  // En grand, le champ est toujours là et prend le curseur : on y écrit directement.
+  const isOther = T.otherFor === task.id || isBig
   return [
     <Box key="band:buttons" flexWrap="wrap">
       {choices.map((label, at) => (
         <Button key={`band:${task.id}:${at}`} hotkey={String(at + 1)} label={`${at + 1}. ${label}`}
           onPress={() => void bandAnswer($, task.id, task.status === 'to_read' ? undefined : label)} />
       ))}
-      <Button key="band:other" hotkey="0" label={isOther ? '0. Annuler' : '0. Autre réponse'} onPress={() => void openOther($, task.id)} />
+      {!isBig && <Button key="band:other" hotkey="0" label={isOther ? '0. Annuler' : '0. Autre réponse'} onPress={() => void openOther($, task.id)} />}
       <Button key="band:big" hotkey="8" label={isBig ? '8. Réduire' : '8. En grand'}
         onPress={() => void (isBig ? $.ui.close({ id: BAND_PANE }) : openBandBig($))} />
       {T.band.length > 1 && <Button key="band:next" hotkey="7" label="7. Suivante" onPress={() => bandNext($)} />}
@@ -99,7 +100,9 @@ function bandControls($: any, e: any, task: Task, isBig: boolean, isInputShown: 
       <Button key="band:drop" hotkey="9" label="9. Écarter"
         onPress={() => void bandAnswer($, task.id, task.status === 'to_you' ? NO_ANSWER : undefined)} />
     </Box>,
-    isOther && isInputShown && <Text key="band:hint" color="warning">Écris ta réponse dans ce champ, puis Entrée (0. Annuler : fermer le champ).</Text>,
+    isOther && isInputShown && <Text key="band:hint" color="warning">{isBig
+      ? 'Écris ta réponse ici, puis Entrée ; Tab pour aller aux boutons, Échap pour fermer.'
+      : 'Écris ta réponse dans ce champ, puis Entrée (0. Annuler : fermer le champ).'}</Text>,
     isOther && isInputShown && <Input key={`band:other:${task.id}`} autoFocus label="Autre réponse" placeholder="texte libre, envoyé à la session (Entrée)"
       onSubmit={(value: string) => { if (value.trim()) void bandAnswer($, task.id, value.trim()) }} />,
   ]
