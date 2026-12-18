@@ -66,12 +66,14 @@ function taskLine(task: Task) {
 }
 
 // Le texte envoyé à la session : ses tâches ouvertes ; '' s'il n'y en a pas.
-function tasksBody(list: TaskList): string {
-  const open = mineOf(list)
+// Une demande du tour en cours (liveTurnAt) n'y est pas : la session a ce message sous les yeux, et
+// le texte injecté ne change plus à chaque message tapé. Restée sans réponse à la fin du tour, elle y revient.
+function tasksBody(list: TaskList, liveTurnAt = 0): string {
+  const open = mineOf(list).filter(one => !(liveTurnAt && one.isRequest && one.status === 'pending' && one.turnAt === liveTurnAt))
   const theirs = list.tasks.filter(one => PERSON_HAS_IT.includes(one.status))
   const parts: string[] = []
   if (open.length) {
-    parts.push(`# Tes tâches\n(outil ${TASK_TOOL}. Chaque message que la personne tape y entre comme demande, que toi seul vois ; encore à faire à la fin du tour qui y répond, elle se ferme seule. ` +
+    parts.push(`# Tes tâches\n(outil ${TASK_TOOL}. Un message de la personne resté sans réponse à la fin de son tour y figure comme demande, que toi seul vois : réponds-y, ou ferme-la si elle n'a plus lieu d'être. ` +
       `Un travail qui dure : crée tes tâches (create), chacune à l'impératif et dans tes mots, pas les siens : ce sont elles qui s'affichent au-dessus de son invite ; passe chacune en cours, puis ferme-la quand elle est faite.)\n\n` +
       open.map(one => `- ${taskLine(one)}`).join('\n'))
   }
@@ -122,7 +124,7 @@ export async function refreshTasks($: any) {
     T.waiting = count
     $.ui.invalidate('ui.render')
   }
-  const next = tasksBody(list)
+  const next = tasksBody(list, T.liveTurnAt)
   if (next === T.tasksText) return
   T.tasksText = next
   $.ui.invalidate('prompt.context')
@@ -237,6 +239,7 @@ export async function todoTool($: any, e: any): Promise<string> {
 // rattachée au tour de la personne en cours (turnAt : son début), celui pour lequel elle est tapée.
 export async function personSays($: any, text: string, turnAt: number) {
   T.turnRequest = undefined
+  T.liveTurnAt = turnAt
   const seen = await readTasks($)
   if (seen.unseen) {
     seen.unseen = undefined

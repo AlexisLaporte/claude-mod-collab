@@ -105,6 +105,8 @@ export const G: { groupsDir: string; groupCache: { signature: string; groups: Gr
 // l'attendait avant peut être close par la session si la personne vient d'y répondre en direct.
 // turnRequest : la dernière demande que la session a en main.
 // tasksText : les tâches ouvertes, envoyées à la session.
+// liveTurnAt : le début du tour de la personne en cours (0 hors de son tour) : ses demandes de ce tour,
+// que la session a sous les yeux, ne sont pas renvoyées dans la liste (moins de renvois du texte injecté).
 // waiting : ce qui attend la personne, pour la ligne au-dessus de l'invite.
 // mine : les tâches ouvertes de la session, en cours d'abord : la liste au-dessus de l'invite.
 // band, bandAt : le bandeau, les questions (to_you) et les informations (tell) qui attendent la
@@ -112,13 +114,13 @@ export const G: { groupsDir: string; groupCache: { signature: string; groups: Gr
 // reread : les demandes de la personne dont la réponse a été recouverte par un autre tour (to_read) :
 // une ligne sous les tâches dans le bandeau, une section « Réponses à relire » dans la vue d'ensemble.
 export const T: {
-  isPersonTurn: boolean; personTurnAt: number; turnRequest: number | undefined; tasksText: string
+  isPersonTurn: boolean; personTurnAt: number; liveTurnAt: number; turnRequest: number | undefined; tasksText: string
   waiting: { toRead: number; toYou: number }; mine: Task[]; band: Task[]; bandAt: number; reread: Task[]
   // otherFor : la tâche du bandeau dont le champ « Autre réponse » est ouvert (touche 0) ;
   // bandRequest : l'identifiant de rendu du bandeau, pour y placer le curseur (celui du panneau « En grand » est son id).
   otherFor?: number
   bandRequest?: string
-} = { isPersonTurn: false, personTurnAt: 0, turnRequest: undefined, tasksText: '', waiting: { toRead: 0, toYou: 0 }, mine: [], band: [], bandAt: 0, reread: [] }
+} = { isPersonTurn: false, personTurnAt: 0, liveTurnAt: 0, turnRequest: undefined, tasksText: '', waiting: { toRead: 0, toYou: 0 }, mine: [], band: [], bandAt: 0, reread: [] }
 
 // La ligne sous l'invite, telle qu'elle est montrée.
 export const L: { status: Status } = { status: {} }

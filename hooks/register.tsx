@@ -931,8 +931,9 @@ export const register: Register = on => {
       // et la demande lui est rattachée.
       const since = await read($, personTurn)
       const turnAt = since || await $.clock.now()
-      if (e.text && !S.isMailTurn && (await turnTakes($, e.text, turnAt).catch(() => false)) && !since) {
-        await update($, personTurn, () => turnAt)
+      if (e.text && !S.isMailTurn && (await turnTakes($, e.text, turnAt).catch(() => false))) {
+        T.liveTurnAt = turnAt
+        if (!since) await update($, personTurn, () => turnAt)
       }
     }
     return next(e)
@@ -955,6 +956,7 @@ export const register: Register = on => {
         await signalWaiting($).catch(err => $.ui.toast(`session, SESSION_WAITING_CMD : ${err?.message ?? err}`))
       }
       T.isPersonTurn = false
+      T.liveTurnAt = 0
       await update($, personTurn, () => 0)
     }
     return out
