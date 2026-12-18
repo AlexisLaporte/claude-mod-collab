@@ -9,7 +9,7 @@ import { MAIL_HEAD, WAKE, defaultMaxOpen, sendMail, threshold, wakeOf } from './
 import { isStopping } from './open'
 import { machineName, writeEntry } from './registry'
 import { archiveRole, chooseRole, currentRoleText, ficheText, readRole, readRoleTasks, refreshFiche, rolesText, takeRole } from './roles'
-import { G, ROLE_TOOL, S, T, ASK_TOOL, TASK_TOOL, WRITE_TOOL } from './state'
+import { G, ROLE_TOOL, S, T, ASK_TOOL, TASK_TOOL, WRITE_TOOL, type Task } from './state'
 import { statusRow, showStatus } from './status'
 import { MINE_SHOWN, answerTask, bandAct, personSays, refreshTasks, signalWaiting, taskOwner, taskTool, tasksPath, todoTool, turnEnds } from './tasks'
 import { where } from './terminal'
@@ -17,19 +17,119 @@ import { tick } from './tick'
 import { checkMemory, memoryDir, memoryReport, type MemoryReport } from './memory'
 import { clip, cutLines, hhmm, key, launchArgs, plain } from './util'
 
-// Au-delà, le bandeau montre une réponse réduite, avec « 8. Voir tout ».
-const BAND_MAX = 1200
-// Réduit, le texte du bandeau tient en quelques lignes ; 8 le montre en entier.
-const BAND_LINES = 12
+// Le bandeau est compact : le début du texte, sur deux lignes environ, en un paragraphe ;
+// « 8. En grand » ouvre le panneau BAND_PANE, qui montre la même tâche en entier.
+const BAND_LINES = 2
+const BAND_MAX = 280
+const BAND_PANE = 'band'
 
-// « 0. Autre réponse » : ouvre (ou referme) le champ du bandeau et y place le curseur ;
-// la réponse s'écrit là, jamais dans l'invite, qui reste aux demandes de la personne.
+// « 9. Écarter » sur une question : ce que reçoit la session qui l'a posée.
+const NO_ANSWER = 'pas de réponse : la personne a écarté la question. Ne la repose pas ; avance sans, ou laisse tomber ce qui en dépendait.'
+
+// Ce qu'une tâche du bandeau dit : la demande (ou le sujet), et la question ou la réponse de la session.
+// Une demande recouverte montre la réponse que la personne n'a pas vue, sinon ce qu'en dit la session.
+function bandText(task: Task) {
+  const asked = task.description ?? task.subject
+  const said = task.status === 'to_read' && task.answer ? task.answer : task.result ?? ''
+  return { asked, said, saidLabel: task.status === 'to_you' ? 'Sa question' : 'Sa réponse' }
+}
+
+// Le texte réduit à son début, en un seul paragraphe.
+function bandShort(text: string) {
+  return cutLines(plain(text).replace(/\s*\n+\s*/g, ' '), BAND_LINES, BAND_MAX)
+}
+
+async function isBandBig($: any) {
+  return (await $.ui.panes()).some((pane: any) => pane.id === BAND_PANE)
+}
+
+// « 0. Autre réponse » : ouvre (ou referme) le champ et y place le curseur, dans le panneau
+// s'il est ouvert, sinon dans le bandeau ; la réponse s'écrit là, jamais dans l'invite,
+// qui reste aux demandes de la personne.
 async function openOther($: any, id: number) {
   T.otherFor = T.otherFor === id ? undefined : id
   $.ui.invalidate('ui.render')
-  if (T.otherFor === undefined || !T.bandRequest) return
-  const moved = await $.ui.focus({ requestId: T.bandRequest, key: `band:other:${id}` }).catch((err: any) => ({ deny: err?.message ?? String(err) }))
-  if (moved?.deny) $.ui.toast('Champ « Autre réponse » ouvert dans le bandeau : ctrl+x tab pour y aller.')
+  if (T.otherFor === undefined) return
+  const isBig = await isBandBig($)
+  const site = isBig ? BAND_PANE : T.bandRequest
+  if (!site) return
+  const moved = await $.ui.focus({ requestId: site, key: `band:other:${id}` }).catch((err: any) => ({ deny: err?.message ?? String(err) }))
+  if (moved?.deny) $.ui.toast(`Champ « Autre réponse » ouvert dans ${isBig ? 'le panneau' : 'le bandeau'} : ctrl+x tab pour y aller.`)
+}
+
+// « 8. En grand » : la tâche du bandeau en entier, dans un panneau en surimpression.
+async function openBandBig($: any) {
+  const opened = await $.ui.open({ id: BAND_PANE, title: 'T\'attend', focus: true, closeOnEscape: true, placement: 'full' })
+  if (!opened.isPlaced) $.ui.toast(`Vue en grand pas encore affichée : ${opened.reason}`)
+}
+
+// Répondre, écarter ou « Lu » : la réponse part à la session, et le panneau se ferme.
+async function bandAnswer($: any, id: number, answer: string | undefined) {
+  try {
+    await bandAct($, id, answer)
+  } catch (err: any) {
+    $.ui.toast(err?.message ?? String(err))
+    return
+  }
+  await $.ui.close({ id: BAND_PANE })
+}
+
+function bandNext($: any) {
+  T.bandAt = (T.bandAt + 1) % T.band.length
+  $.ui.invalidate('ui.render')
+}
+
+// Les boutons de réponse et de navigation, puis le champ « Autre réponse » s'il est ouvert :
+// les mêmes dans le bandeau et dans le panneau (isBig), où 8 referme.
+function bandControls($: any, e: any, task: Task, isBig: boolean, isInputShown: boolean) {
+  const { Box, Text, Button, Input } = $.ui.resolve(e)
+  const choices = task.status === 'to_you' ? (task.options ?? []) : ['Lu']
+  const isOther = T.otherFor === task.id
+  return [
+    <Box key="band:buttons" flexWrap="wrap">
+      {choices.map((label, at) => (
+        <Button key={`band:${task.id}:${at}`} hotkey={String(at + 1)} label={`${at + 1}. ${label}`}
+          onPress={() => void bandAnswer($, task.id, task.status === 'to_read' ? undefined : label)} />
+      ))}
+      <Button key="band:other" hotkey="0" label={isOther ? '0. Annuler' : '0. Autre réponse'} onPress={() => void openOther($, task.id)} />
+      <Button key="band:big" hotkey="8" label={isBig ? '8. Réduire' : '8. En grand'}
+        onPress={() => void (isBig ? $.ui.close({ id: BAND_PANE }) : openBandBig($))} />
+      {T.band.length > 1 && <Button key="band:next" hotkey="7" label="7. Suivante" onPress={() => bandNext($)} />}
+      {/* Toujours là : la personne peut ne pas répondre ; la session l'apprend et ne repose pas la question. */}
+      <Button key="band:drop" hotkey="9" label="9. Écarter"
+        onPress={() => void bandAnswer($, task.id, task.status === 'to_you' ? NO_ANSWER : undefined)} />
+    </Box>,
+    isOther && isInputShown && <Text key="band:hint" color="warning">Écris ta réponse dans ce champ, puis Entrée (0. Annuler : fermer le champ).</Text>,
+    isOther && isInputShown && <Input key={`band:other:${task.id}`} autoFocus label="Autre réponse" placeholder="texte libre, envoyé à la session (Entrée)"
+      onSubmit={(value: string) => { if (value.trim()) void bandAnswer($, task.id, value.trim()) }} />,
+  ]
+}
+
+// Le compteur du bandeau : « T'attend », et la place de la tâche montrée s'il y en a plusieurs.
+function bandHead() {
+  return T.band.length > 1 ? `T'attend · ${T.bandAt + 1}/${T.band.length}` : 'T\'attend'
+}
+
+// Le panneau « En grand » : la tâche du bandeau en entier, paragraphes gardés, et les mêmes boutons.
+// Le bandeau vidé, il se ferme.
+async function bandPane($: any, e: any) {
+  const { Box, Text } = $.ui.resolve(e)
+  const task = T.band[T.bandAt]
+  if (!task) {
+    $.clock.after(0, () => void $.ui.close({ id: BAND_PANE }))
+    return <Text dimColor>Plus rien ne t'attend.</Text>
+  }
+  const { asked, said, saidLabel } = bandText(task)
+  return (
+    <Box flexDirection="column">
+      <Text bold color="warning">{bandHead()}</Text>
+      {task.isRequest
+        ? <Text><Text bold>Ta demande</Text><Text dimColor> ({hhmm(task.createdAt)})</Text> : {plain(asked)}</Text>
+        : <Text bold>{task.subject}</Text>}
+      {said && <Box marginTop={1}><Text><Text bold>{saidLabel}</Text> : {plain(said)}</Text></Box>}
+      <Box marginTop={1} flexDirection="column">{bandControls($, e, task, true, true)}</Box>
+    </Box>
+  )
 }
 
 // Mod « collab » : chaque session Claude Code a un nom, un rôle et un groupe,
@@ -612,26 +712,18 @@ export const register: Register = on => {
     )
   })
 
-// « 9. Écarter » sur une question : ce que reçoit la session qui l'a posée.
-const NO_ANSWER = 'pas de réponse : la personne a écarté la question. Ne la repose pas ; avance sans, ou laisse tomber ce qui en dépendait.'
-
+  // Le bandeau, compact : « T'attend » et le sujet sur une ligne, le début du texte sur deux,
+  // puis les boutons sur une ; « 8. En grand » ouvre le panneau BAND_PANE.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
     const isRoleless = !S.fiche && !!S.rolesDir
     const task = T.band[T.bandAt]
     if (!isRoleless && !task && !T.mine.length) return next(e)
-    const { Box, Text, Button, Input } = $.ui.resolve(e)
-    const choices = task ? (task.status === 'to_you' ? (task.options ?? []) : ['Lu']) : []
-    const act = (answer: string | undefined) => () => void bandAct($, task!.id, answer).catch(err => $.ui.toast(err.message))
-    // Le texte en entier ; réduit (8. Voir tout) seulement s'il est long.
-    const asked = task ? (task.description ?? task.subject) : ''
-    // Une demande recouverte montre la réponse que la personne n'a pas vue, sinon ce qu'en dit la session.
-    const said = task ? (task.status === 'to_read' && task.answer ? task.answer : task.result ?? '') : ''
-    const isLong = !!task && (cutLines(plain(asked), BAND_LINES, BAND_MAX / 2) !== plain(asked) || cutLines(plain(said), BAND_LINES, BAND_MAX) !== plain(said))
-    const isFull = !!task && T.bandFullId === task.id
-    const toggleFull = (id: number) => { T.bandFullId = T.bandFullId === id ? undefined : id; $.ui.invalidate('ui.render') }
+    const { Box, Text } = $.ui.resolve(e)
     T.bandRequest = (e as any).requestId
-    const toggleOther = (id: number) => void openOther($, id)
+    const text = task ? bandText(task) : undefined
+    // Le panneau ouvert, le champ « Autre réponse » est le sien : un seul champ à la fois.
+    const isBig = task ? await isBandBig($) : false
     return (
       <Box flexDirection="column">
         {T.mine.length > 0 && <Text dimColor>Ce que la session fait</Text>}
@@ -639,30 +731,13 @@ const NO_ANSWER = 'pas de réponse : la personne a écarté la question. Ne la r
           <Text key={`mine:${one.id}`} dimColor wrap="truncate-end">{one.status === 'in_progress' ? '◐' : '○'} {clip(one.subject, 150)}</Text>
         ))}
         {T.mine.length > MINE_SHOWN && <Text dimColor>  +{T.mine.length - MINE_SHOWN} à faire</Text>}
-        {task && (
+        {task && text && (
           <Box flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1}>
-            <Text bold color="warning">{T.band.length > 1 ? `T'attend · ${T.bandAt + 1}/${T.band.length}` : 'T\'attend'}</Text>
             {task.isRequest
-              ? <Text><Text bold>Ta demande</Text><Text dimColor> ({hhmm(task.createdAt)})</Text> : {isFull ? plain(asked) : cutLines(plain(asked), BAND_LINES, BAND_MAX / 2)}</Text>
-              : <Box marginBottom={1}><Text bold>{clip(task.subject, 300)}</Text></Box>}
-            {said && <Text><Text bold>{task.status === 'to_you' ? 'Sa question' : 'Sa réponse'}</Text> : {isFull ? plain(said) : cutLines(plain(said), BAND_LINES, BAND_MAX)}</Text>}
-            <Box marginTop={1}>
-              {choices.map((label, at) => (
-                <Button key={`band:${task.id}:${at}`} hotkey={String(at + 1)} label={`${at + 1}. ${label}`}
-                  onPress={act(task.status === 'to_read' ? undefined : label)} />
-              ))}
-            </Box>
-            <Box>
-              <Button key="band:other" hotkey="0" label={T.otherFor === task.id ? '0. Annuler la réponse libre' : '0. Autre réponse'} onPress={() => toggleOther(task.id)} />
-              {isLong && <Button key="band:full" hotkey="8" label={isFull ? '8. Réduire' : '8. Voir tout'} onPress={() => toggleFull(task.id)} />}
-              {T.band.length > 1 && <Button key="band:next" hotkey="7" label="7. Suivante" onPress={() => { T.bandAt = (T.bandAt + 1) % T.band.length; $.ui.invalidate('ui.render') }} />}
-              {/* Toujours là : la personne peut ne pas répondre ; la session l'apprend et ne repose pas la question. */}
-              <Button key="band:drop" hotkey="9" label="9. Écarter"
-                onPress={act(task.status === 'to_you' ? NO_ANSWER : undefined)} />
-            </Box>
-            {T.otherFor === task.id && <Text color="warning">Écris ta réponse dans ce champ, puis Entrée (0 : annuler).</Text>}
-            {T.otherFor === task.id && <Input key={`band:other:${task.id}`} autoFocus label="Autre réponse" placeholder="texte libre, envoyé à la session (Entrée)"
-              onSubmit={(value: string) => { if (value.trim()) void bandAct($, task.id, value.trim()).catch(err => $.ui.toast(err.message)) }} />}
+              ? <Text wrap="truncate-end" maxLines={1}><Text bold color="warning">{bandHead()}</Text> · <Text bold>Ta demande</Text><Text dimColor> ({hhmm(task.createdAt)})</Text> : {bandShort(text.asked)}</Text>
+              : <Text wrap="truncate-end" maxLines={1}><Text bold color="warning">{bandHead()}</Text> · <Text bold>{clip(task.subject, 300)}</Text></Text>}
+            {text.said && <Text maxLines={BAND_LINES}><Text bold>{text.saidLabel}</Text> : {bandShort(text.said)}</Text>}
+            {bandControls($, e, task, false, !isBig)}
           </Box>
         )}
         {isRoleless && <Text color="warning">Pas de rôle : /role pour en choisir un</Text>}
@@ -708,9 +783,12 @@ const NO_ANSWER = 'pas de réponse : la personne a écarté la question. Ne la r
     return S.fiche && current !== 'role' ? ficheView($, e) : rolePicker($, e, ROLE_PANE)
   })
 
+  on('ui.render', { component: 'Pane', requestId: BAND_PANE }, async ($, e) => bandPane($, e))
+
 
 
   // Maj + chiffre depuis l'invite, même quand elle n'est pas vide : le bouton de ce chiffre dans le bandeau.
+  // Maj+9 passe à la suivante et n'écarte pas : une faute de frappe dans l'invite ne doit rien écarter.
   on('ui.key', { component: 'Prompt' } as any, async ($, e: any, next) => {
     const task = T.band[T.bandAt]
     const digit = /^[0-9]$/.test(e.key) ? Number(e.key) : undefined
@@ -720,19 +798,17 @@ const NO_ANSWER = 'pas de réponse : la personne a écarté la question. Ne la r
       return {}
     }
     if (digit === 8) {
-      T.bandFullId = T.bandFullId === task.id ? undefined : task.id
-      $.ui.invalidate('ui.render')
+      await openBandBig($)
       return {}
     }
     const choices = task.status === 'to_you' ? (task.options ?? []) : ['Lu']
-    if (digit === 9 && T.band.length > 1) {
-      T.bandAt = (T.bandAt + 1) % T.band.length
-      $.ui.invalidate('ui.render')
+    if ((digit === 7 || digit === 9) && T.band.length > 1) {
+      bandNext($)
       return {}
     }
     const label = choices[digit - 1]
     if (label === undefined) return (next as any)(e)
-    await bandAct($, task.id, task.status === 'to_read' ? undefined : label)
+    await bandAnswer($, task.id, task.status === 'to_read' ? undefined : label)
     return {}
   })
 }
