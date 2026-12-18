@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""relay — porte le courrier du mod « collab » entre cette machine et une autre.
+
+  relay HÔTE        par exemple : relay alexis@poste-0
+
+Lancé d'un seul côté (le portable), il passe par SSH vers l'autre (le serveur) :
+rien ne s'ouvre de l'autre machine vers celle-ci. Toutes les 5 s environ :
+
+  1. il recopie l'inscription des sessions de chaque machine chez l'autre,
+     dans machines/<machine>/sessions/ : le mod y trouve les rôles de l'autre ;
+  2. il porte les lettres déposées ici pour l'autre (outbox/<autre>/<sid>/)
+     dans sa boîte (inbox/<sid>/), et les efface ici une fois copiées ;
+  3. il rapporte les lettres déposées là-bas pour cette machine, et ne range
+     dans inbox/ que celles qui en ont la forme : un identifiant de session pour
+     dossier, un nom « <date>-<8 hexa>.json », du JSON avec un texte. Le reste
+     est jeté et dit sur stderr : l'autre machine n'est pas crue sur parole.
+
+Le dossier d'état est ~/.local/state/claude-pool des deux côtés. RELAY_SSH
+donne la commande SSH (par défaut : ssh en BatchMode, connexion partagée).
+"""
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+
+BASE = os.path.expanduser("~/.local/state/claude-pool")
+REMOTE_BASE = ".local/state/claude-pool"
+MACHINE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
+SID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+LETTER = re.compile(r"^[0-9]{1,16}-[0-9a-f]{8}\.json$")
+MAX_LETTER = 256 * 1024
+PERIOD_S = 5
+SSH = shlex.split(os.environ.get("RELAY_SSH", "")) or [
+    "ssh", "-o", "BatchMode=yes",
+    "-o", "ControlMaster=auto",
+    "-o", f"ControlPath={os.environ.get('XDG_RUNTIME_DIR', '/tmp')}/ssh-%C",
+    "-o", "ControlPersist=10m",
+]
+# Ni liens ni fichiers spéciaux (-r et -t, pas -a) : seulement les .json, jamais un fichier en cours d'écriture.
+RSYNC = ["rsync", "-rt", "--include=*/", "--include=*.json", "--exclude=*"]
+
+
+def run(command):
+    out = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    if out.returncode != 0:
+        raise RuntimeError(f"{command[0]} : {(out.stderr or out.stdout).strip()}")
+    return out.stdout
+
+
+def remote(host, command):
+    return run([*SSH, host, command])
+
+
+def rsync(*args):
+    run([*RSYNC, "-e", shlex.join(SSH), *args])
+
+
+def machine_name(text, where):
+    name = text.strip()
+    if not MACHINE.match(name):
+        sys.exit(f"nom de machine illisible ({where}) : {name!r}")
+    return name
+
+
+def take_letters(staging):
+    """Range dans inbox/ les lettres rapportées qui en ont la forme ; jette le reste."""
+    for sid in os.listdir(staging):
+        folder = os.path.join(staging, sid)
+        for name in os.listdir(folder) if os.path.isdir(folder) else []:
+            path = os.path.join(folder, name)
+            reason = check(sid, name, path)
+            if reason:
+                print(f"relay : lettre rejetée ({reason}) : {sid}/{name}", file=sys.stderr)
+                os.remove(path)
+                continue
+            box = os.path.join(BASE, "inbox", sid)
+            os.makedirs(box, exist_ok=True)
+            os.replace(path, os.path.join(box, name))
+        shutil.rmtree(folder) if os.path.isdir(folder) else os.remove(folder)
+
+
+def check(sid, name, path):
+    if not SID.match(sid):
+        return "dossier qui n'est pas un identifiant de session"
+    if not LETTER.match(name) or not os.path.isfile(path) or os.path.islink(path):
+        return "nom ou type de fichier"
+    if os.path.getsize(path) > MAX_LETTER:
+        return "trop longue"
+    try:
+        with open(path) as file:
+            letter = json.load(file)
+    except (OSError, ValueError):
+        return "JSON illisible"
+    if not isinstance(letter, dict) or not isinstance(letter.get("text"), str) or not isinstance(letter.get("from"), str):
+        return "pas une lettre"
+    return None
+
+
+def cycle(host, here, there):
+    outbox = os.path.join(BASE, "outbox", there)
+    staging = os.path.join(BASE, "relay-in", there)
+    os.makedirs(os.path.join(BASE, "machines", there, "sessions"), exist_ok=True)
+    os.makedirs(outbox, exist_ok=True)
+    os.makedirs(staging, exist_ok=True)
+    rsync("--delete", f"{BASE}/sessions/", f"{host}:{REMOTE_BASE}/machines/{here}/sessions/")
+    rsync("--delete", f"{host}:{REMOTE_BASE}/sessions/", f"{BASE}/machines/{there}/sessions/")
+    rsync("--remove-source-files", f"{outbox}/", f"{host}:{REMOTE_BASE}/inbox/")
+    subprocess.run(["find", outbox, "-mindepth", "1", "-type", "d", "-empty", "-delete"])
+    rsync("--remove-source-files", f"{host}:{REMOTE_BASE}/outbox/{here}/", f"{staging}/")
+    take_letters(staging)
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(f"usage : {sys.argv[0]} HÔTE   (par exemple alexis@poste-0)")
+    host = sys.argv[1]
+    with open("/etc/hostname") as file:
+        here = machine_name(file.read(), "cette machine")
+    there = machine_name(remote(host, "cat /etc/hostname"), host)
+    if here == there:
+        sys.exit(f"{host} est cette machine ({here})")
+    remote(host, f"mkdir -p {REMOTE_BASE}/machines/{here}/sessions {REMOTE_BASE}/outbox/{here} {REMOTE_BASE}/inbox")
+    print(f"relay : {here} ⇄ {there} ({host}), toutes les {PERIOD_S} s", file=sys.stderr)
+    last_error = ""
+    while True:
+        try:
+            cycle(host, here, there)
+            if last_error:
+                print("relay : rétabli", file=sys.stderr)
+            last_error = ""
+        except (RuntimeError, subprocess.TimeoutExpired) as err:
+            if str(err) != last_error:
+                print(f"relay : {err}", file=sys.stderr)
+            last_error = str(err)
+        time.sleep(PERIOD_S)
+
+
+if __name__ == "__main__":
+    main()

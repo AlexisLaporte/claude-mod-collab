@@ -1,4 +1,4 @@
-import { S } from './state'
+import { S, T } from './state'
 import type { Entry, Place } from './state'
 import { key, readJson, since, writeAtomic } from './util'
 
@@ -41,6 +41,7 @@ export async function writeEntry($: any, closedAt?: number) {
     ...waitingOf(),
     isBackground: S.isBackground || undefined,
     pid: S.pid,
+    typedAt: T.personTurnAt || undefined,
   }
   const text = JSON.stringify(entry)
   if (text === lastWritten.text && now - lastWritten.at < REFRESH_MS) return
@@ -84,6 +85,44 @@ export async function entries($: any): Promise<Entry[]> {
   }
   for (const name of registry.keys()) if (!seen.has(name)) registry.delete(name)
   return all
+}
+
+// ---------- L'autre machine ----------
+// bin/relay, lancé sur une machine, recopie l'inscription des sessions de l'autre
+// dans machines/<machine>/sessions/, et porte les lettres déposées pour elle dans
+// outbox/<machine>/<sid>/. Sans relais, ces dossiers n'existent pas : rien ne change.
+
+const MACHINE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/
+export const SID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+export async function machineName($: any): Promise<string> {
+  const name = (await $.fs.read('/etc/hostname')).trim()
+  if (!MACHINE.test(name)) throw new Error(`nom de machine illisible dans /etc/hostname : ${JSON.stringify(name)}`)
+  return name
+}
+
+// Les sessions des autres machines, chacune marquée de la sienne. Ce qu'une autre
+// machine a écrit n'est cru que dans sa forme : un identifiant de session, une date.
+export async function remoteEntries($: any): Promise<Entry[]> {
+  const dir = `${S.base}/machines`
+  if (!(await $.fs.exists(dir))) return []
+  const all: Entry[] = []
+  for (const machine of await $.fs.list(dir)) {
+    if (machine.kind !== 'dir' || !MACHINE.test(machine.name) || machine.name === S.machine) continue
+    const sessions = `${dir}/${machine.name}/sessions`
+    if (!(await $.fs.exists(sessions))) continue
+    for (const one of await $.fs.list(sessions)) {
+      if (one.kind !== 'file' || !one.name.endsWith('.json')) continue
+      const entry: Entry | undefined = await readJson($, `${sessions}/${one.name}`)
+      if (!entry || typeof entry.sid !== 'string' || !SID.test(entry.sid) || typeof entry.at !== 'number') continue
+      all.push({ ...entry, machine: machine.name })
+    }
+  }
+  return all
+}
+
+export function outboxDir(machine: string, sid: string) {
+  return `${S.base}/outbox/${machine}/${sid}`
 }
 
 // T'attend : une question ou une autorisation posée en plein tour (« question »),

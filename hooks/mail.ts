@@ -1,6 +1,6 @@
 import { archivedNamed, archivedOf, findRole } from './cards'
 import { attachCommand, reopen } from './open'
-import { entries, isAlive, who } from './registry'
+import { entries, isAlive, outboxDir, remoteEntries, who } from './registry'
 import { ROLE_TOOL, S } from './state'
 import type { Entry, Letter, Role, Wake } from './state'
 import { key, readJson, since, writeAtomic } from './util'
@@ -72,17 +72,40 @@ function roleInboxDir(role: string) {
   return `${S.base}/inbox/role-${encodeURIComponent(key(role))}`
 }
 
+// « rôle@machine » force la machine ; sans elle, les deux machines comptent.
 async function findTarget($: any, to: string): Promise<Entry> {
-  const asked = to.trim().replace(/^@/, '')
+  const typed = to.trim().replace(/^@/, '')
+  const at = typed.lastIndexOf('@')
+  const machine = at > 0 ? typed.slice(at + 1) : undefined
+  const asked = at > 0 ? typed.slice(0, at) : typed
   const wanted = key(asked)
-  const all = (await entries($)).filter(one => one.sid !== S.sid)
-  // Un rôle (l'identifiant de sa fiche) ou l'identifiant d'une session, jamais son
-  // nom, libre et changeant. Pour un rôle : la session ouverte d'abord, puis la plus récente.
+  const local = machine && machine !== S.machine ? [] : await entries($)
+  const remote = (await remoteEntries($)).filter(one => !machine || one.machine === machine)
+  const all = [...local, ...remote].filter(one => one.sid !== S.sid)
+  if (machine && machine !== S.machine && !remote.length) throw new Error(`Aucune session connue sur la machine « ${machine} » (le relais tourne-t-il ?).`)
+  // Un rôle (l'identifiant de sa fiche) ou l'identifiant d'une session, jamais son nom,
+  // libre et changeant. Pour un rôle : la session ouverte d'abord, et entre deux ouvertes,
+  // celle où la personne a tapé en dernier ; fermées, la plus récente.
   const bySid = asked.length >= 8 ? all.filter(one => one.sid.startsWith(asked)) : []
   const found = bySid.length ? bySid : all.filter(one => one.role && key(one.role) === wanted)
   if (!found.length) throw new Error(`Aucune session du rôle « ${asked} » (ni de cet identifiant). Les rôles : outil ${ROLE_TOOL}, paramètre « search ».`)
   const now = await $.clock.now()
-  return found.sort((a, b) => Number(isAlive(b, now)) - Number(isAlive(a, now)) || b.at - a.at)[0]!
+  return found.sort((a, b) => Number(isAlive(b, now)) - Number(isAlive(a, now)) || (b.typedAt ?? 0) - (a.typedAt ?? 0) || b.at - a.at)[0]!
+}
+
+// Une session de l'autre machine : la lettre attend dans la boîte d'envoi, que le relais vide.
+// Pas encore de réveil d'une machine à l'autre.
+async function mailToMachine($: any, target: Entry, text: string, wake: Wake | undefined) {
+  const now = await $.clock.now()
+  const dir = outboxDir(target.machine!, target.sid)
+  const made = await $.process.run(['mkdir', '-p', dir])
+  if (made.exitCode !== 0) throw new Error(`Boîte d'envoi vers ${target.machine} inaccessible : ${made.stderr.trim()}`)
+  const letter: Letter = { ...sender(), fromMachine: S.machine, at: now, text }
+  await writeAtomic($, `${dir}/${now}-${S.sid.slice(0, 8)}.json`, JSON.stringify(letter))
+  const where = `« ${who(target)} » sur ${target.machine}`
+  const state = isAlive(target, now) ? `${where} (ouverte) : elle le lira à son prochain moment libre` : `${where} est fermée : elle le lira à sa réouverture`
+  return `Déposé pour ${state}. Le relais le porte en quelques secondes ; sans relais, il attend ici.` +
+    (wake ? ' Pas de réveil possible d\'une machine à l\'autre pour l\'instant.' : '')
 }
 
 export function wakeOf(asked: unknown): Wake | undefined {
@@ -114,6 +137,7 @@ export async function sendMail($: any, to: string, text: string, wake: Wake | un
   if (!('sid' in target)) return mailToRole($, target, text, wake)
   const archivedTarget = await archivedOf($, target)
   if (archivedTarget) throw new Error(`« ${who(target)} » tient le rôle archivé « ${archivedTarget.name} » : message refusé, il ne sera pas lu.`)
+  if (target.machine) return mailToMachine($, target, text, wake)
   const now = await $.clock.now()
   const dir = inboxDir(target.sid)
   const made = await $.process.run(['mkdir', '-p', dir])
@@ -201,7 +225,8 @@ export async function wakeDeferred($: any, now: number) {
 
 // Le nom de la session expéditrice, quand il dit autre chose que son rôle.
 function nameOf(letter: Letter) {
-  return letter.fromName && key(letter.fromName) !== key(letter.from) ? ` (session « ${letter.fromName} »)` : ''
+  const name = letter.fromName && key(letter.fromName) !== key(letter.from) ? ` (session « ${letter.fromName} »)` : ''
+  return letter.fromMachine ? `${name} sur ${letter.fromMachine}` : name
 }
 
 export async function deliverMail($: any) {

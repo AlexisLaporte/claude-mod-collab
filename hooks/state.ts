@@ -17,6 +17,10 @@ export type Entry = {
   // Le processus Claude Code qui la tient : une conversation peut garder son identifiant
   // en changeant de processus, ou être tenue sous un autre que celui de son lancement.
   pid?: number
+  // La dernière fois que la personne y a tapé : vers elle va le courrier d'un rôle ouvert sur deux machines.
+  typedAt?: number
+  // L'autre machine qui la porte (inscription recopiée par bin/relay) ; absent : cette machine.
+  machine?: string
 }
 // group : le groupe dont le fichier nomme le rôle ; '' pour un rôle transverse.
 export type Role = { name: string; group: string; path: string }
@@ -42,8 +46,9 @@ export type TaskList = { next: number; tasks: Task[]; unseen?: number[] }
 // en arrière-plan (claude --bg), sans fenêtre, pour une tâche ponctuelle.
 export type Wake = 'tab' | 'background'
 // deferredWake : le réveil demandé, refusé à l'envoi, à rejouer (wakeDeferred).
-// from : le rôle de l'expéditrice (ou son identifiant), par lequel lui répondre ; fromName : son nom de session.
-export type Letter = { from: string; fromSid?: string; fromName?: string; at: number; text: string; isWake?: boolean; deferredWake?: Wake }
+// from : le rôle de l'expéditrice (ou son identifiant), par lequel lui répondre ; fromName : son nom de session ;
+// fromMachine : la machine d'où elle écrit, quand ce n'est pas celle de la destinataire.
+export type Letter = { from: string; fromSid?: string; fromName?: string; fromMachine?: string; at: number; text: string; isWake?: boolean; deferredWake?: Wake }
 // La ligne sous l'invite (status.tsx).
 export type Status = { role?: string; group?: string; warn?: string; memory?: string }
 
@@ -59,6 +64,8 @@ export const TASK_TOOL = 'task'
 // creating : le rôle dont la session rédige la fiche ; pris dès que le fichier existe.
 export const S: {
   sid: string; home: string; base: string; cwd: string; profile: string; transcript: string
+  // Le nom de cette machine (hostname), celui que les autres machines lui connaissent par le relais.
+  machine: string
   name?: string; role?: string; group?: string; dirGroup?: string; rolesDir: string; fiche: Fiche | null
   term?: Place; termAt: number; busy: boolean; pendingName?: string; creating?: string; isOneShot?: boolean
   askingSince?: number; doneAt?: number; renameAt?: number; isMailTurn?: boolean; wokenAt?: number; lastTurnAt?: number; wakeScanAt?: number
@@ -73,7 +80,7 @@ export const S: {
   forkLeft?: string
   // L'identité relue au démarrage (ou après un rechargement du mod).
   isStarted?: boolean
-} = { sid: '', home: '', base: '', cwd: '', profile: '', transcript: '', rolesDir: '', fiche: null, termAt: 0, busy: false }
+} = { sid: '', home: '', base: '', cwd: '', profile: '', transcript: '', machine: '', rolesDir: '', fiche: null, termAt: 0, busy: false }
 
 // Les groupes du poste et ce qui en est tiré pour la session.
 // groupsDir : le dossier des groupes, fixé au démarrage ; groupCache : leurs

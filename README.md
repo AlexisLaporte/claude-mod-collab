@@ -79,6 +79,10 @@ Everything is kept under `~/.local/state/claude-pool/`: one entry per session, o
 
 [`bin/sessions`](bin/sessions) reads the registry for a tool such as a session manager: `sessions list` prints the open sessions in JSON (role, name, group, folder, process, state: working, waiting for the person, or idle, and the tmux session holding it); `sessions stop <role>` stops an idle session cleanly, through the terminal adapter, and refuses one that is working, asking a question or has unread mail. Its conversation stays to be resumed.
 
+## Two machines (trial)
+
+[`bin/relay`](bin/relay) carries the mail between this machine and another one, over SSH, from one side only: `relay alexis@poste-0` on the laptop opens nothing from the server towards it. Every 5 s it copies each machine's registry to the other (`machines/<machine>/sessions/`), takes the letters left for the other machine (`outbox/<machine>/<session>/`) to its inbox, and brings back the letters left for this one, keeping only those shaped like letters. A role is then reached on either machine: the open session first, and between two open ones the one where the person typed last; `role@machine` forces the machine. Waking a session on the other machine is not possible yet. Without the relay, nothing changes.
+
 ## Install
 
 ```

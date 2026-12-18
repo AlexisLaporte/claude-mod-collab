@@ -6,7 +6,7 @@ import { findDirGroup } from './groups'
 import { groupOf, loadIdentity, syncGroup } from './identity'
 import { MAIL_HEAD, WAKE, defaultMaxOpen, sendMail, threshold, wakeOf } from './mail'
 import { isStopping } from './open'
-import { writeEntry } from './registry'
+import { machineName, writeEntry } from './registry'
 import { archiveRole, chooseRole, currentRoleText, ficheText, readRole, refreshFiche, rolesText, takeRole } from './roles'
 import { G, ROLE_TOOL, S, T, ASK_TOOL, TASK_TOOL, WRITE_TOOL } from './state'
 import { statusRow, showStatus } from './status'
@@ -347,6 +347,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     S.home = (await $.env.get('HOME')) ?? ''
     S.base = `${S.home}/.local/state/claude-pool`
+    S.machine = await machineName($)
     S.pid = await claudePid($)
     S.sid = await $.session.id()
     S.cwd = await $.session.root()
