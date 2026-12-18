@@ -117,10 +117,13 @@ export const T: {
   isPersonTurn: boolean; personTurnAt: number; liveTurnAt: number; turnRequest: number | undefined; tasksText: string
   waiting: { toRead: number; toYou: number }; mine: Task[]; band: Task[]; bandAt: number; reread: Task[]
   // otherFor : la tâche du bandeau dont le champ « Autre réponse » est ouvert (touche 0) ;
-  // bandRequest : l'identifiant de rendu du bandeau, pour y placer le curseur (celui du panneau « En grand » est son id).
+  // bandRequest : l'identifiant de rendu du bandeau, pour y placer le curseur (celui de la vue d'ensemble est son id) ;
+  // isBandHidden : le cadre du bandeau masqué par « 8. Annuler », jusqu'à la prochaine question ou
+  // information (refreshTasks) ou l'ouverture de la vue d'ensemble.
   otherFor?: number
   bandRequest?: string
-} = { isPersonTurn: false, personTurnAt: 0, liveTurnAt: 0, turnRequest: undefined, tasksText: '', waiting: { toRead: 0, toYou: 0 }, mine: [], band: [], bandAt: 0, reread: [] }
+  isBandHidden: boolean
+} = { isPersonTurn: false, personTurnAt: 0, liveTurnAt: 0, turnRequest: undefined, tasksText: '', waiting: { toRead: 0, toYou: 0 }, mine: [], band: [], bandAt: 0, reread: [], isBandHidden: false }
 
 // La ligne sous l'invite, telle qu'elle est montrée.
 export const L: { status: Status } = { status: {} }
