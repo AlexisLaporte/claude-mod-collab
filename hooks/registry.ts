@@ -102,10 +102,14 @@ export async function machineName($: any): Promise<string> {
 }
 
 // Les sessions des autres machines, chacune marquée de la sienne. Ce qu'une autre
-// machine a écrit n'est cru que dans sa forme : un identifiant de session, une date.
-export async function remoteEntries($: any): Promise<Entry[]> {
+// machine a écrit n'est cru que dans sa forme : un identifiant de session, des dates
+// jamais plus tard que maintenant (une date à venir la dirait ouverte pour toujours),
+// et jamais l'identifiant d'une session d'ici.
+export async function remoteEntries($: any, local: Entry[]): Promise<Entry[]> {
   const dir = `${S.base}/machines`
   if (!(await $.fs.exists(dir))) return []
+  const now = await $.clock.now()
+  const here = new Set([S.sid, ...local.map(one => one.sid)])
   const all: Entry[] = []
   for (const machine of await $.fs.list(dir)) {
     if (machine.kind !== 'dir' || !MACHINE.test(machine.name) || machine.name === S.machine) continue
@@ -114,8 +118,9 @@ export async function remoteEntries($: any): Promise<Entry[]> {
     for (const one of await $.fs.list(sessions)) {
       if (one.kind !== 'file' || !one.name.endsWith('.json')) continue
       const entry: Entry | undefined = await readJson($, `${sessions}/${one.name}`)
-      if (!entry || typeof entry.sid !== 'string' || !SID.test(entry.sid) || typeof entry.at !== 'number') continue
-      all.push({ ...entry, machine: machine.name })
+      if (!entry || typeof entry.sid !== 'string' || !SID.test(entry.sid) || typeof entry.at !== 'number' || here.has(entry.sid)) continue
+      const typedAt = typeof entry.typedAt === 'number' ? Math.min(entry.typedAt, now) : undefined
+      all.push({ ...entry, at: Math.min(entry.at, now), typedAt, machine: machine.name })
     }
   }
   return all

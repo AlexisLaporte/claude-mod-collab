@@ -79,8 +79,9 @@ async function findTarget($: any, to: string): Promise<Entry> {
   const machine = at > 0 ? typed.slice(at + 1) : undefined
   const asked = at > 0 ? typed.slice(0, at) : typed
   const wanted = key(asked)
-  const local = machine && machine !== S.machine ? [] : await entries($)
-  const remote = (await remoteEntries($)).filter(one => !machine || one.machine === machine)
+  const known = await entries($)
+  const local = machine && machine !== S.machine ? [] : known
+  const remote = (await remoteEntries($, known)).filter(one => !machine || one.machine === machine)
   const all = [...local, ...remote].filter(one => one.sid !== S.sid)
   if (machine && machine !== S.machine && !remote.length) throw new Error(`Aucune session connue sur la machine « ${machine} » (le relais tourne-t-il ?).`)
   // Un rôle (l'identifiant de sa fiche) ou l'identifiant d'une session, jamais son nom,
@@ -90,7 +91,9 @@ async function findTarget($: any, to: string): Promise<Entry> {
   const found = bySid.length ? bySid : all.filter(one => one.role && key(one.role) === wanted)
   if (!found.length) throw new Error(`Aucune session du rôle « ${asked} » (ni de cet identifiant). Les rôles : outil ${ROLE_TOOL}, paramètre « search ».`)
   const now = await $.clock.now()
-  return found.sort((a, b) => Number(isAlive(b, now)) - Number(isAlive(a, now)) || (b.typedAt ?? 0) - (a.typedAt ?? 0) || b.at - a.at)[0]!
+  // À égalité, cette machine d'abord.
+  return found.sort((a, b) => (Number(isAlive(b, now)) - Number(isAlive(a, now))) || ((b.typedAt ?? 0) - (a.typedAt ?? 0)) ||
+    (Number(!b.machine) - Number(!a.machine)) || (b.at - a.at))[0]!
 }
 
 // Une session de l'autre machine : la lettre attend dans la boîte d'envoi, que le relais vide.

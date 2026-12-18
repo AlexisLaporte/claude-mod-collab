@@ -14,6 +14,8 @@ rien ne s'ouvre de l'autre machine vers celle-ci. Toutes les 5 s environ :
      dans inbox/ que celles qui en ont la forme : un identifiant de session pour
      dossier, un nom « <date>-<8 hexa>.json », du JSON avec un texte. Le reste
      est jeté et dit sur stderr : l'autre machine n'est pas crue sur parole.
+     Chaque lettre rangée est réécrite : ses seuls champs d'expéditrice, de
+     date et de texte, la machine d'où elle vient imposée, jamais un réveil.
 
 Le dossier d'état est ~/.local/state/claude-pool des deux côtés. RELAY_SSH
 donne la commande SSH (par défaut : ssh en BatchMode, connexion partagée).
@@ -66,7 +68,7 @@ def machine_name(text, where):
     return name
 
 
-def take_letters(staging):
+def take_letters(staging, there):
     """Range dans inbox/ les lettres rapportées qui en ont la forme ; jette le reste."""
     for sid in os.listdir(staging):
         folder = os.path.join(staging, sid)
@@ -79,7 +81,14 @@ def take_letters(staging):
                 continue
             box = os.path.join(BASE, "inbox", sid)
             os.makedirs(box, exist_ok=True)
-            os.replace(path, os.path.join(box, name))
+            with open(path) as file:
+                letter = json.load(file)
+            kept = {field: letter[field] for field in ("from", "fromSid", "fromName", "at", "text") if field in letter}
+            temporary = os.path.join(box, f".{name}.relay")
+            with open(temporary, "w") as file:
+                json.dump({**kept, "fromMachine": there}, file)
+            os.replace(temporary, os.path.join(box, name))
+            os.remove(path)
         shutil.rmtree(folder) if os.path.isdir(folder) else os.remove(folder)
 
 
@@ -97,6 +106,8 @@ def check(sid, name, path):
         return "JSON illisible"
     if not isinstance(letter, dict) or not isinstance(letter.get("text"), str) or not isinstance(letter.get("from"), str):
         return "pas une lettre"
+    if not isinstance(letter.get("at"), (int, float)) or any(not isinstance(letter.get(f, ""), str) for f in ("fromSid", "fromName")):
+        return "champ mal formé"
     return None
 
 
@@ -111,7 +122,7 @@ def cycle(host, here, there):
     rsync("--remove-source-files", f"{outbox}/", f"{host}:{REMOTE_BASE}/inbox/")
     subprocess.run(["find", outbox, "-mindepth", "1", "-type", "d", "-empty", "-delete"])
     rsync("--remove-source-files", f"{host}:{REMOTE_BASE}/outbox/{here}/", f"{staging}/")
-    take_letters(staging)
+    take_letters(staging, there)
 
 
 def main():
