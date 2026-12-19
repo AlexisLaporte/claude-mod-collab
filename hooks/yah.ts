@@ -102,7 +102,7 @@ type Reply = { status: number; body: any }
 type Held = { token: string; version: number; deadline: number; keptAt: number; isLeader: boolean }
 // as : la session (et son rôle) au nom de qui part un message de la file ; channel : la personne, par le bandeau.
 type CallOptions = {
-  body?: unknown; headers?: Record<string, string>; isWrite?: boolean; isSigned?: boolean; signAs?: string; held?: Held; isForbiddenAnswer?: boolean
+  body?: unknown; headers?: Record<string, string>; isWrite?: boolean; isSession?: boolean; isSigned?: boolean; signAs?: string; held?: Held; isForbiddenAnswer?: boolean
   as?: { sid: string; role?: string }; channel?: 'bandeau'
 }
 export type YahState = 'absent' | 'ready' | 'refused'
@@ -407,7 +407,8 @@ async function call($: any, method: string, path: string, options: CallOptions =
     ...options.headers,
   }
   if (options.body !== undefined) headers['Content-Type'] = 'application/json'
-  if (options.isWrite) {
+  // isSession : une lecture faite au nom de la session (GET /mail/{id} : yah dit ce qu'elle peut voir).
+  if (options.isWrite || options.isSession) {
     headers['Yah-Session'] = options.as?.sid ?? S.sid
     const role = options.channel || options.isSigned === false ? undefined
       : options.as ? (options.as.role && SHORT.test(options.as.role) ? encodeURIComponent(options.as.role) : undefined)
@@ -914,7 +915,7 @@ export async function yahGesture($: any, id: number, gesture: 'read' | 'close' |
 // pour ce qui est adressé à la personne) ; un refus lève une erreur.
 export async function yahMessage($: any, id: number): Promise<any> {
   if ((await yahState($)) !== 'ready') throw new Error(`pas de client yah : ${Y.told || 'coupé'}`)
-  const reply = await call($, 'GET', `/mail/${id}`, { isForbiddenAnswer: true })
+  const reply = await call($, 'GET', `/mail/${id}`, { isSession: true, isForbiddenAnswer: true })
   if (reply.status !== 200 || reply.body?.id !== id) throw new Error(`yah ne montre pas le message ${id} (${reply.status}) : ${detailOf(reply)}`)
   return reply.body
 }
