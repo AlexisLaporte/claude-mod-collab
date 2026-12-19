@@ -3,7 +3,8 @@ import { readTexts } from './store'
 import { twinLabel, twinOf } from './twins'
 import { L, S } from './state'
 import type { Status } from './state'
-import { key } from './util'
+import { hhmm, key } from './util'
+import { mailPause, yahQueued } from './yah'
 
 // ---------- Ligne sous l'invite ----------
 
@@ -23,6 +24,11 @@ export async function showStatus($: any) {
       : (await readTexts($)) ? `rôle « ${S.role} » : fiche introuvable` : 'fiches pas encore relevées de yah sur cette machine'
   }
   if (S.memoryWarn) next.memory = S.memoryWarn
+  // Le courrier : la pause que la personne a posée, et ce qui attend yah dans la file de la machine.
+  const pause = await mailPause($)
+  const queued = await yahQueued($)
+  const mail = [pause ? `courrier en pause depuis ${hhmm(pause.since)}` : '', queued ? `${queued} message(s) en attente de yah` : ''].filter(Boolean)
+  if (mail.length) next.mail = mail.join(' · ')
   if (JSON.stringify(next) === JSON.stringify(L.status)) return
   L.status = next
   $.ui.invalidate('ui.render')
@@ -34,6 +40,7 @@ export function statusRow($: any, e: any) {
   if (L.status.role) items.push(<Text key="role"><Text dimColor>rôle </Text><Text bold>{L.status.role}</Text></Text>)
   if (L.status.group) items.push(<Text key="group"><Text dimColor>groupe </Text>{L.status.group}</Text>)
   if (L.status.warn) items.push(<Text key="warn" color="warning">⚠ {L.status.warn}</Text>)
+  if (L.status.mail) items.push(<Text key="mail" color="warning">✉ {L.status.mail}</Text>)
   if (L.status.memory) items.push(<Text key="memory" color="warning">⚠ {L.status.memory}</Text>)
   if (!items.length) return null
   return (

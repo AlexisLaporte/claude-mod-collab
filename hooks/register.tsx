@@ -5,14 +5,15 @@ import { refreshChantier } from './chantier'
 import { refreshDirectory, searchRoles } from './directory'
 import { findDirGroup } from './groups'
 import { groupOf, loadIdentity, syncGroup } from './identity'
-import { MAIL_HEAD, WAKE, defaultMaxOpen, sendMail, threshold, wakeOf } from './mail'
+import { MAIL_HEAD, WAKE, closeMail, defaultMaxOpen, readMail, refreshMail, sendMail, threshold, wakeOf } from './mail'
 import { isStopping } from './open'
-import { machineName, writeEntry } from './registry'
+import { inboxDir, machineName, writeEntry } from './registry'
 import { archiveRole, chooseRole, currentRoleText, ficheText, readRoleTasks, refreshFiche, rolesText, takeRole } from './roles'
 import { G, ROLE_TOOL, S, T, ASK_TOOL, TASK_TOOL, WRITE_TOOL, type Task } from './state'
 import { SITUATION_HELP, situationReminder, situationTool, situationsText } from './situation'
 import { statusRow, showStatus } from './status'
-import { MINE_SHOWN, bandAct, commentTask, personSays, refreshTasks, signalWaiting, taskOwner, taskTool, tasksPath, todoTool, turnEnds, turnTakes } from './tasks'
+import { MINE_SHOWN, commentTask, personSays, refreshTasks, signalWaiting, taskOwner, tasksPath, todoTool, turnEnds, turnTakes } from './tasks'
+import { NO_ANSWER, bandAct, taskTool } from './person'
 import { where } from './terminal'
 import { adoptGroup, editText, readText, writeText } from './texts'
 import { tick } from './tick'
@@ -79,7 +80,6 @@ function bandLetter(e: any): BandLetter | undefined {
 }
 
 // « 9. Écarter » sur une question : ce que reçoit la session qui l'a posée.
-const NO_ANSWER = 'pas de réponse : la personne a écarté la question. Ne la repose pas ; avance sans, ou laisse tomber ce qui en dépendait.'
 
 // Ce qu'une tâche du bandeau dit : la demande (ou le sujet), et la question ou la réponse de la session.
 // Une demande recouverte montre la réponse que la personne n'a pas vue, sinon ce qu'en dit la session.
@@ -910,8 +910,16 @@ async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'role') {
   if (!S.isStarted) return { deny: 'Le mod collab redémarre : réessaie dans quelques secondes.' }
   try {
     if (tool === 'send') {
-      checkParams(e, WRITE_TOOL, ['to', 'message', 'wake'])
-      return { result: await sendMail($, String(e.to ?? ''), String(e.message ?? ''), wakeOf(e.wake)) }
+      checkParams(e, WRITE_TOOL, ['action', 'to', 'kind', 'subject', 'message', 'reply_to', 'id', 'wake'])
+      const action = String(e.action ?? 'send')
+      if (action !== 'send') {
+        for (const field of ['to', 'kind', 'subject', 'message', 'reply_to', 'wake']) if (e[field] !== undefined) throw new Error(`${field} : seulement pour l'action send.`)
+        if (action === 'read') return { result: await readMail($, e.id) }
+        if (action === 'close' || action === 'withdraw') return { result: await closeMail($, e.id, action) }
+        throw new Error(`Action inconnue « ${action} » : send, read, close, withdraw.`)
+      }
+      if (e.id !== undefined) throw new Error('id : pour les actions read, close et withdraw ; une réponse se donne avec reply_to.')
+      return { result: await sendMail($, { to: String(e.to ?? ''), kind: e.kind, subject: e.subject, text: e.message, wake: wakeOf(e.wake), replyTo: e.reply_to }) }
     }
     if (tool === 'task') {
       checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result', 'text'])
@@ -920,7 +928,7 @@ async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'role') {
       return { result: await todoTool($, e) }
     }
     if (tool === 'ask') {
-      checkParams(e, ASK_TOOL, ['action', 'id', 'subject', 'text', 'options'])
+      checkParams(e, ASK_TOOL, ['action', 'id', 'subject', 'text', 'options', 'kind', 'about'])
       return { result: await taskTool($, e) }
     }
     checkParams(e, ROLE_TOOL, ['name', 'search', 'read', 'write', 'edit', 'text', 'version', 'group', 'old_text', 'new_text', 'tasks', 'etat', 'archive', 'unarchive', 'adopt', 'unadopt'])
@@ -1034,20 +1042,27 @@ export const register: Register = on => {
     await $.tool.register({
       name: 'send',
       isDeferred: false,
-      description: 'Écrit à une autre session Claude Code de ce poste, désignée par son rôle (l\'identifiant de sa fiche, celui de l\'annuaire), ou, pour une session sans rôle, par son identifiant (ses 8 premiers caractères, que montre son /role), même fermée : '
-        + 'le message attend dans sa boîte et elle le lit comme un tour dès qu\'elle est ouverte et libre. wake rouvre une session fermée pour qu\'elle le lise tout de suite : "tab" dans un onglet de la fenêtre de son groupe' + (WAKE.isBackgroundOn ? ', "background" en arrière-plan sans fenêtre (une tâche ponctuelle : compte rendu, brouillon)' : '') + ' ; au-delà de ' + WAKE.maxOpen + ' sessions ouvertes ou sous ' + WAKE.minFreeGb + ' Go de mémoire libre, le réveil est remis à plus tard et part seul dès que le poste repasse sous ces seuils. Réveillée, elle se referme seule après 30 min sans activité si personne ne la reprend : ne réveille que pour un travail qui ne peut pas attendre. '
-        + 'Écris le message nu, sans en-tête « X → Y » ni signature : le mod dit qui l\'envoie. La destinataire répond avec cet outil. '
+      description: 'Écrit à une autre session Claude Code, sur n\'importe quelle machine, désignée par son rôle (l\'identifiant de sa fiche, celui de l\'annuaire), ou, pour une session sans rôle, par son identifiant (ses 8 premiers caractères, que montre son /role), même fermée : '
+        + 'le message passe par yah et attend dans sa boîte. Selon le réglage de la personne, il lui arrive comme un tour dès qu\'elle est libre, ou il lui est d\'abord annoncé (sorte, expéditrice, sujet) et elle le lit quand elle le décide ; en pause, rien ne devient un tour. '
+        + 'kind dit ce que c\'est : tache (une nouvelle tâche pour elle), bloque (tu es bloquée et tu l\'attends), fait (un travail fini), info, reponse (la réponse à un message reçu, avec reply_to, sans to). subject : la ligne que l\'annonce montre. '
+        + 'wake rouvre une session fermée de cette machine pour qu\'elle le reçoive tout de suite : "tab" dans un onglet de la fenêtre de son groupe' + (WAKE.isBackgroundOn ? ', "background" en arrière-plan sans fenêtre (une tâche ponctuelle : compte rendu, brouillon)' : '') + ' ; au-delà de ' + WAKE.maxOpen + ' sessions ouvertes ou sous ' + WAKE.minFreeGb + ' Go de mémoire libre, le réveil est remis à plus tard et part seul dès que le poste repasse sous ces seuils. Réveillée, elle se referme seule après 30 min sans activité si personne ne la reprend : ne réveille que pour un travail qui ne peut pas attendre. '
+        + 'Écris le message nu, sans en-tête « X → Y » ni signature : le mod dit qui l\'envoie. '
+        + 'Ton courrier annoncé : action read (id) pour le lire ; close (id) ferme un message reçu devenu sans objet, withdraw (id) retire le tien encore ouvert. Pour la personne : l\'outil ' + ASK_TOOL + '. '
         + 'À préférer à SendMessage dès que la destinataire peut être fermée.',
       inputSchema: {
         type: 'object',
         properties: {
-          to: { type: 'string', description: 'Rôle de la session destinataire (ex. « ol cto »), ou identifiant d\'une session sans rôle (ex. « 0c2908b1 ») ; jamais son nom, libre et changeant' },
-          message: { type: 'string', description: 'Le message, lisible sans le contexte de cette session' },
+          action: { type: 'string', enum: ['send', 'read', 'close', 'withdraw'], description: 'Défaut : send' },
+          to: { type: 'string', description: 'send : rôle de la session destinataire (ex. « ol cto »), « rôle@machine », ou identifiant d\'une session sans rôle (ex. « 0c2908b1 ») ; jamais son nom, libre et changeant ; absent pour une réponse' },
+          kind: { type: 'string', enum: ['tache', 'bloque', 'fait', 'info', 'reponse'], description: 'send : la sorte du message' },
+          subject: { type: 'string', description: 'send : le sujet, en une ligne (120 caractères au plus), lisible sans le message' },
+          message: { type: 'string', description: 'send : le message, lisible sans le contexte de cette session' },
+          reply_to: { type: 'number', description: 'send, kind reponse : le numéro du message auquel tu réponds (dans son en-tête)' },
+          id: { type: 'number', description: 'read, close, withdraw : le numéro du message' },
           wake: WAKE.isBackgroundOn
             ? { type: 'string', enum: ['tab', 'background'], description: 'Rouvrir la destinataire si elle est fermée : "tab" dans un onglet, "background" en arrière-plan (absent : non, elle lira à sa réouverture)' }
             : { type: 'string', enum: ['tab'], description: 'Rouvrir la destinataire si elle est fermée, dans un onglet (absent : non, elle lira à sa réouverture)' },
         },
-        required: ['to', 'message'],
       },
     })
     await $.tool.register({
@@ -1104,7 +1119,8 @@ export const register: Register = on => {
       name: 'ask',
       isDeferred: false,
       description: 'Ce que tu veux de la personne sans t\'arrêter : une question qui peut attendre (ask, avec les 2 ou 3 réponses que tu proposes, la recommandée d\'abord), '
-        + 'ou ce qu\'elle doit lire et n\'a sans doute pas vu (tell). Affiché dans un bandeau au-dessus de son invite jusqu\'à ce qu\'elle y réponde ; sa réponse t\'arrive comme un message. '
+        + 'ou ce qu\'elle doit lire et n\'a sans doute pas vu (tell : kind info, ou bloque si tu l\'attends pour avancer, ou fait pour un travail fini). Affiché dans un bandeau au-dessus de son invite et sur sa page /boite (téléphone compris) jusqu\'à ce qu\'elle y réponde, d\'un côté ou de l\'autre ; sa réponse t\'arrive comme un message. '
+        + 'Une question ne se pose qu\'une fois : about, une clé stable de son sujet, fait refuser par yah une seconde question ouverte sur le même sujet. '
         + 'Urgent, ou tu ne peux plus avancer sans elle : AskUserQuestion. Tes propres tâches : l\'outil ' + TASK_TOOL + '. '
         + 'Pour une autre session : l\'outil ' + WRITE_TOOL + '. close : retirer ce qui n\'a plus lieu d\'être ; list : ce qui l\'attend.',
       inputSchema: {
@@ -1113,7 +1129,9 @@ export const register: Register = on => {
           action: { type: 'string', enum: ['ask', 'tell', 'close', 'list'], description: 'Défaut : list' },
           subject: { type: 'string', description: 'ask, tell : le sujet, en une ligne' },
           text: { type: 'string', description: 'Lu par la personne hors contexte, au-dessus de son invite : des mots qu\'elle comprend sans le fil, sans jargon. ask : ta question ; tell : ce qu\'elle doit lire ; close : pourquoi, si utile' },
-          options: { type: 'array', items: { type: 'string' }, description: 'ask : 2 ou 3 réponses courtes, la recommandée d\'abord' },
+          options: { type: 'array', items: { type: 'string' }, description: 'ask : 2 ou 3 réponses courtes (80 caractères au plus), la recommandée d\'abord' },
+          kind: { type: 'string', enum: ['info', 'bloque', 'fait'], description: 'tell : info (défaut), bloque (tu l\'attends pour avancer), fait (un travail fini)' },
+          about: { type: 'string', description: 'ask : une clé courte et stable du sujet (ex. « mise-en-ligne-0.63 » ; minuscules, chiffres, « . » et « - », 40 au plus)' },
           id: { type: 'number', description: 'close : le numéro' },
         },
       },
@@ -1196,12 +1214,14 @@ export const register: Register = on => {
     await refreshDirectory($)
     await refreshChantier($)
     await refreshTasks($)
+    await refreshMail($)
     // La fiche de la session, l'annuaire de son groupe, le chantier du groupe et ses tâches, chacun s'il existe.
     const added: { path: string; kind: 'user'; content: string }[] = []
     if (S.fiche) added.push({ path: S.fiche.path, kind: 'user', content: ficheText() })
     if (G.directory) added.push({ path: G.directory.path, kind: 'user', content: G.directory.text })
     if (G.chantier?.text) added.push({ path: G.chantier.path, kind: 'user', content: G.chantier.text })
     if (T.tasksText) added.push({ path: tasksPath(taskOwner()).replace(/\.json$/, '.md'), kind: 'user', content: T.tasksText })
+    if (S.mailText) added.push({ path: `${inboxDir(S.sid)}/annonces.md`, kind: 'user', content: S.mailText })
     const reminder = await situationReminder($).catch(() => undefined)
     if (reminder) added.push({ ...reminder, kind: 'user' })
     const below: readonly any[] = out.instructionFiles ?? e.instructionFiles ?? []

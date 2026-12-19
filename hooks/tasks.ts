@@ -1,5 +1,6 @@
 import { S, T, ASK_TOOL, TASK_TOOL } from './state'
 import type { Task, TaskCounts, TaskList, TaskStatus } from './state'
+import { readLinks, writeLinks } from './links'
 import { clip, cut, hhmm, key, plain, plainText, textBeforeTool, writeAtomic } from './util'
 
 // La réponse gardée pour le bandeau, qui la montre en entier ou réduite.
@@ -26,7 +27,7 @@ const CLOSED_KEEP = 10
 const TASK_STATE: Record<TaskStatus, string> = {
   pending: 'à faire', in_progress: 'en cours', to_read: 'à lire', to_you: 'à toi', completed: 'fait', dropped: 'abandonné',
 }
-const PERSON_HAS_IT: TaskStatus[] = ['to_you', 'to_read']
+export const PERSON_HAS_IT: TaskStatus[] = ['to_you', 'to_read']
 
 // Juste après un rechargement du mod, son état n'est pas encore relu : la liste
 // d'une session sans rôle serait prise pour la sienne, d'où l'erreur.
@@ -44,7 +45,7 @@ export function tasksPath(owner: string) {
 }
 
 // Le fichier absent : aucune tâche. Illisible : une erreur, jamais une liste vide qui le masquerait.
-async function readTasks($: any, owner: string = taskOwner()): Promise<TaskList> {
+export async function readTasks($: any, owner: string = taskOwner()): Promise<TaskList> {
   const path = tasksPath(owner)
   if (!(await $.fs.exists(path))) return { next: 1, tasks: [] }
   const data = JSON.parse(await $.fs.read(path))
@@ -52,7 +53,7 @@ async function readTasks($: any, owner: string = taskOwner()): Promise<TaskList>
   return { next: data.next, tasks: data.tasks, unseen: Array.isArray(data.unseen) ? data.unseen : undefined }
 }
 
-async function writeTasks($: any, list: TaskList, owner: string = taskOwner()) {
+export async function writeTasks($: any, list: TaskList, owner: string = taskOwner()) {
   const closed = list.tasks.filter(isClosed)
   const dropped = new Set(closed.slice(0, Math.max(0, closed.length - CLOSED_KEEP)))
   list.tasks = list.tasks.filter(one => !dropped.has(one))
@@ -65,7 +66,7 @@ function isClosed(task: Task) {
   return task.status === 'completed' || task.status === 'dropped'
 }
 
-function taskLine(task: Task) {
+export function taskLine(task: Task) {
   const notes = [task.isRequest ? `demande de ${task.by}, ${hhmm(task.createdAt)}` : '',
     task.result ? `${task.status === 'to_you' ? 'question' : 'réponse'} : ${task.result}` : ''].filter(Boolean).join(' ; ')
   return `#${task.id} [${TASK_STATE[task.status]}] ${task.subject}${notes ? ` (${notes})` : ''}`
@@ -171,56 +172,19 @@ export async function moveTasksToRole($: any) {
   if (!S.role || !(await $.fs.exists(tasksPath(from)))) return
   const mine = await readTasks($, from)
   const list = await readTasks($)
+  // Une question ou une information pour la personne garde son message dans yah sous son nouveau numéro.
+  const fromLinks = await readLinks($, from)
+  const links = await readLinks($, taskOwner())
   for (const one of mine.tasks) {
     // La demande du tour en cours change de numéro : la fin du tour doit la retrouver.
     if (one.id === T.turnRequest) T.turnRequest = list.next
+    const mail = fromLinks.get(one.id)
+    if (mail !== undefined) links.set(list.next, mail)
     list.tasks.push({ ...one, id: list.next++ })
   }
+  await writeLinks($, taskOwner(), links)
   await writeTasks($, list)
-  await $.process.run(['rm', '-f', tasksPath(from)])
-}
-
-export async function taskTool($: any, e: any): Promise<string> {
-  const action = String(e.action ?? 'list')
-  const now = await $.clock.now()
-  const list = await readTasks($)
-  const add = async (task: Omit<Task, 'id' | 'by' | 'createdAt' | 'updatedAt'>) => {
-    const made: Task = { ...task, id: list.next++, by: 'toi', createdAt: now, updatedAt: now }
-    list.tasks.push(made)
-    await writeTasks($, list)
-    await refreshTasks($)
-    return made
-  }
-  if (action === 'ask') {
-    const options = Array.isArray(e.options) ? e.options.map(String).map((one: string) => one.trim()).filter(Boolean) : []
-    if (!e.subject || !e.text) throw new Error('Il faut subject (le sujet, en une ligne) et text (ta question).')
-    if (options.length < 2 || options.length > 3 || new Set(options).size !== options.length) {
-      throw new Error('Une question se pose avec options : 2 ou 3 réponses distinctes, la recommandée d\'abord (le texte libre est ajouté d\'office).')
-    }
-    const context = await askedAfter($)
-    const task = await add({ subject: String(e.subject), status: 'to_you', result: String(e.text), options, context })
-    return `Question #${task.id} posée : elle s'affiche au-dessus de l'invite de la personne, qui y répond quand elle veut ; continue ton travail.`
-  }
-  if (action === 'tell') {
-    if (!e.subject || !e.text) throw new Error('Il faut subject (le sujet, en une ligne) et text (ce qu\'elle doit lire).')
-    const task = await add({ subject: String(e.subject), status: 'to_read', result: String(e.text) })
-    return `#${task.id} affiché au-dessus de l'invite de la personne, jusqu'à ce qu'elle le marque lu.`
-  }
-  if (action === 'list') {
-    const open = list.tasks.filter(one => PERSON_HAS_IT.includes(one.status))
-    return open.length ? open.map(taskLine).join('\n') : 'Rien n\'attend la personne.'
-  }
-  if (action === 'close') {
-    const task = list.tasks.find(one => one.id === Number(e.id))
-    if (!task) throw new Error(`Pas de #${e.id}.`)
-    task.status = 'completed'
-    if (e.text) task.result = String(e.text)
-    task.updatedAt = now
-    await writeTasks($, list)
-    await refreshTasks($)
-    return `#${task.id} retiré du bandeau.`
-  }
-  throw new Error(`Action inconnue « ${action} » : ask, tell, close, list.`)
+  await $.process.run(['rm', '-f', tasksPath(from), tasksPath(from).replace(/\.json$/, '.mail.json')])
 }
 
 // Les tâches propres de la session : à faire, en cours, faite, abandonnée.
@@ -304,7 +268,7 @@ export async function personSays($: any, text: string, turnAt: number) {
 // d'ensemble le montre sous la question (context), sans que la liste envoyée à la session le reprenne.
 // Le début du tour inconnu (mod rechargé pendant le tour) ou rien d'écrit avant : rien n'est gardé,
 // plutôt que le texte d'un autre tour.
-async function askedAfter($: any): Promise<string | undefined> {
+export async function askedAfter($: any): Promise<string | undefined> {
   if (!T.turnStartAt) return undefined
   const text = plain(await textBeforeTool($, S.transcript, T.turnStartAt))
   return text ? cut(text, CONTEXT_MAX) : undefined
@@ -384,31 +348,6 @@ export async function signalWaiting($: any) {
   if (!cmd) return
   const out = await $.process.run(['sh', '-c', cmd], { timeoutMs: 5000 })
   if (out.exitCode !== 0) throw new Error(`${cmd} : ${out.stderr.trim() || `code ${out.exitCode}`}`)
-}
-
-// Le geste de la personne sur une tâche : la fermer (answer absent) ou lui
-// répondre ; rend la ligne à transmettre à la session, s'il y en a une.
-export async function answerTask($: any, id: number, answer: string | undefined): Promise<string | undefined> {
-  const list = await readTasks($)
-  const task = list.tasks.find(one => one.id === id)
-  if (!task) throw new Error(`La tâche #${id} n'est plus dans la liste.`)
-  const now = await $.clock.now()
-  task.updatedAt = now
-  // Un geste dans le bandeau : la personne est là, ce qui était à l'écran est vu.
-  list.unseen = undefined
-  // Lue, ou répondue : la réponse part à la session, la tâche quitte le bandeau.
-  task.status = 'completed'
-  if (answer !== undefined) task.notes = [...(task.notes ?? []), { at: now, text: answer }]
-  await writeTasks($, list)
-  await refreshTasks($)
-  return answer === undefined ? undefined : `- #${id} « ${task.subject} » : ${answer}`
-}
-
-// Depuis le bandeau : la réponse part aussitôt, juste après le geste (pas depuis lui).
-export async function bandAct($: any, id: number, answer: string | undefined) {
-  const said = await answerTask($, id, answer)
-  if (said) $.clock.after(100, () => void $.prompt.submit({ text: `La personne a répondu sur ta tâche, depuis le bandeau :\n${said}` })
-    .catch((err: any) => $.ui.toast(`Réponse non transmise : ${err?.message ?? err}`)))
 }
 
 // Depuis le panneau « Tâches de la session » : le commentaire de la personne sur une tâche, gardé

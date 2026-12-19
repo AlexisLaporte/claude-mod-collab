@@ -19,7 +19,7 @@ export type Entry = {
   pid?: number
   // La dernière fois que la personne y a tapé : vers elle va le courrier d'un rôle ouvert sur deux machines.
   typedAt?: number
-  // L'autre machine qui la porte (inscription recopiée par bin/relay) ; absent : cette machine.
+  // L'autre machine qui la porte (sa liste publiée dans yah) ; absent : cette machine.
   machine?: string
   // Ce que sa machine a publié dans yah (session d'une autre machine seulement) : les lettres qui
   // l'attendent, ses tâches, les sujets de celles en cours. Ici, on les lit sur le disque.
@@ -62,12 +62,24 @@ export type TaskList = { next: number; tasks: Task[]; unseen?: number[] }
 // Réveiller une session fermée : dans un onglet de la fenêtre de son groupe, ou
 // en arrière-plan (claude --bg), sans fenêtre, pour une tâche ponctuelle.
 export type Wake = 'tab' | 'background'
-// deferredWake : le réveil demandé, refusé à l'envoi, à rejouer (wakeDeferred).
-// from : le rôle de l'expéditrice (ou son identifiant), par lequel lui répondre ; fromName : son nom de session ;
-// fromMachine : la machine d'où elle écrit, quand ce n'est pas celle de la destinataire.
-export type Letter = { from: string; fromSid?: string; fromName?: string; fromMachine?: string; at: number; text: string; isWake?: boolean; deferredWake?: Wake }
+// Les sortes d'un message (yah, « Messages ») : celles qu'une session envoie à une autre ou à la personne.
+export const MAIL_KINDS = ['tache', 'bloque', 'fait', 'info', 'question', 'reponse'] as const
+export type MailKind = typeof MAIL_KINDS[number]
+// La remise d'un message relevé, résolue par yah : un tour dès que la session est libre (remis), une
+// ligne du contexte jusqu'à sa lecture ou announceUntil (annonce), ou rien tant que dure la pause.
+export type Delivery = 'remis' | 'annonce' | 'pause'
+// Un message relevé dans la boîte de la machine, tel que le mod le garde pour la session.
+// id : son numéro dans yah, fixe ; from : le rôle de l'expéditrice, son identifiant, ou « personne » ;
+// channel : par où il a été écrit (session, page, bandeau, connecteur) ; replyTo : le message auquel il répond.
+export type Letter = {
+  id: number; kind: MailKind; subject: string; text: string; at: number
+  from: string; fromSid?: string; fromName?: string; fromMachine?: string; channel: string
+  delivery: Delivery; announceUntil?: number; replyTo?: number; options?: string[]; choice?: number
+  // Quand la machine l'a relevé : un message relevé en pause attend un relevé de la remise plus récent.
+  collectedAt: number
+}
 // La ligne sous l'invite (status.tsx).
-export type Status = { role?: string; group?: string; warn?: string; memory?: string }
+export type Status = { role?: string; group?: string; warn?: string; memory?: string; mail?: string }
 
 // Les outils du mod.
 export const WRITE_TOOL = 'send'
@@ -81,11 +93,11 @@ export const TASK_TOOL = 'task'
 // creating : le rôle dont la session rédige la fiche ; pris dès qu'elle est dans yah.
 export const S: {
   sid: string; home: string; base: string; cwd: string; profile: string; transcript: string
-  // Le nom de cette machine (hostname), celui que les autres machines lui connaissent par le relais.
+  // Le nom de cette machine : celui de yah quand le client tourne, sinon son hostname.
   machine: string
   name?: string; role?: string; group?: string; dirGroup?: string; fiche: Fiche | null
   term?: Place; termAt: number; busy: boolean; pendingName?: string; creating?: string; isOneShot?: boolean
-  askingSince?: number; doneAt?: number; renameAt?: number; isMailTurn?: boolean; wokenAt?: number; lastTurnAt?: number; wakeScanAt?: number
+  askingSince?: number; doneAt?: number; renameAt?: number; isMailTurn?: boolean; wokenAt?: number; lastTurnAt?: number; wakeScanAt?: number; mailText?: string
   isBackground?: boolean; pid?: number
   // L'étape du battement en cours, dite si le battement reste suspendu.
   tickStep?: string

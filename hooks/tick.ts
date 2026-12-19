@@ -1,8 +1,9 @@
 import { measureMemory } from './memory'
 import { refreshDirectory } from './directory'
 import { adoptSession, retryForkRole, syncGroup } from './identity'
-import { deliverMail, wakeDeferred } from './mail'
-import { inboxDir, writeEntry } from './registry'
+import { deliverMail, hasMail, wakeDeferred } from './mail'
+import { syncBand } from './person'
+import { writeEntry } from './registry'
 import { refreshFiche } from './roles'
 import { S } from './state'
 import { showStatus } from './status'
@@ -93,6 +94,9 @@ async function tickSteps($: any) {
   await showStatus($)
   await step($, 'refreshTasks')
   await refreshTasks($)
+  await step($, 'syncBand')
+  // Une erreur ici (des liens illisibles) ne doit retenir ni le courrier ni le bail : dite, une fois.
+  await syncBand($).catch((err: any) => tellOnce($, `collab, bandeau et yah : ${err?.message ?? err}`))
   await step($, 'deliverMail')
   await deliverMail($)
   await step($, 'sleepIfWokenIdle')
@@ -104,12 +108,20 @@ async function tickSteps($: any) {
   await yahBeat($, now)
 }
 
+// Une erreur dite une fois par session, jusqu'à ce qu'elle change.
+let toldError = ''
+function tellOnce($: any, text: string) {
+  if (text === toldError) return
+  toldError = text
+  $.ui.toast(text)
+}
+
 // Une session rouverte par un réveil, que personne n'a reprise, se referme après
 // WOKEN_IDLE_MS sans tour ni question ; sa conversation reste à rouvrir.
 async function sleepIfWokenIdle($: any, now: number) {
   if (!S.wokenAt || S.busy || S.askingSince || (!S.term && !S.isBackground)) return
   if (now - Math.max(S.wokenAt, S.lastTurnAt ?? 0) < WOKEN_IDLE_MS) return
-  if (await $.fs.exists(inboxDir(S.sid)) && (await $.fs.list(inboxDir(S.sid))).length) return
+  if (await hasMail($, S.sid)) return
   S.wokenAt = undefined
   await writeEntry($, now)
   if (S.isBackground) await $.process.run(['claude', 'stop', S.sid.slice(0, 8)], { timeoutMs: 30000 })

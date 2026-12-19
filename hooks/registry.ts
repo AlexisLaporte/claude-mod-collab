@@ -90,10 +90,7 @@ export async function entries($: any): Promise<Entry[]> {
 }
 
 // ---------- L'autre machine ----------
-// Ses sessions viennent de yah (yah.ts) quand le client est configuré ; sinon de bin/relay,
-// lancé sur une machine, qui recopie l'inscription des sessions de l'autre dans
-// machines/<machine>/sessions/ et porte les lettres déposées pour elle dans
-// outbox/<machine>/<sid>/. Sans l'un ni l'autre, ces dossiers n'existent pas : rien ne change.
+// Ses sessions et son courrier viennent de yah (yah.ts), quand le client est configuré.
 
 export const MACHINE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/
 export const SID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -115,23 +112,6 @@ export async function machineName($: any): Promise<string> {
 // d'une session d'ici (registre et archive), dont elle capterait l'adresse abrégée.
 export const SHORT = /^[\p{L}\p{N} _.@-]{1,80}$/u
 const CLOCK_SKEW_MS = 2 * 60_000
-
-// Ce que bin/relay a recopié des autres machines.
-export async function remoteEntries($: any): Promise<Entry[]> {
-  const dir = `${S.base}/machines`
-  if (!S.machine || !(await $.fs.exists(dir))) return []
-  const found: { machine: string; entry: any }[] = []
-  for (const machine of await $.fs.list(dir)) {
-    if (machine.kind !== 'dir' || !MACHINE.test(machine.name) || machine.name === S.machine) continue
-    const sessions = `${dir}/${machine.name}/sessions`
-    if (!(await $.fs.exists(sessions))) continue
-    for (const one of await $.fs.list(sessions)) {
-      if (one.kind !== 'file' || !one.name.endsWith('.json')) continue
-      found.push({ machine: machine.name, entry: await readJson($, `${sessions}/${one.name}`) })
-    }
-  }
-  return saneRemote($, found)
-}
 
 // Les inscriptions d'autres machines qui ont la forme attendue, marquées de leur machine.
 export async function saneRemote($: any, found: { machine: string; entry: any }[]): Promise<Entry[]> {
@@ -157,10 +137,6 @@ export async function saneRemote($: any, found: { machine: string; entry: any }[
 
 export function inboxDir(sid: string) {
   return `${S.base}/inbox/${sid}`
-}
-
-export function outboxDir(machine: string, sid: string) {
-  return `${S.base}/outbox/${machine}/${sid}`
 }
 
 // T'attend : une question ou une autorisation posée en plein tour (« question »),

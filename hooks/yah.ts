@@ -2,23 +2,25 @@ import { MACHINE, SHORT, SID, entries, inboxDir, isAlive, isWaiting, saneRemote,
 import { parseGroup } from './groups'
 import { FILES, GROUP, GROUP_KINDS, TRANSVERSE, addressOf, adoptedGroups, docId, idOfDoc, isRoleKind, originOf, readTexts, textsPath } from './store'
 import type { Doc, Kind, Texts } from './store'
-import { S } from './state'
-import type { Entry, Letter, TaskCounts, Wake } from './state'
-import { DOING_LENGTH, DOING_MAX, taskLoad } from './tasks'
+import { MAIL_KINDS, S } from './state'
+import type { Delivery, Entry, Letter, MailKind, TaskCounts } from './state'
+import { linkMail } from './links'
+import type { Link } from './links'
+import { DOING_LENGTH, DOING_MAX, readTasks, taskLoad } from './tasks'
 import { hashOf, key, plainText, readJson, writeAtomic } from './util'
 
 // ---------- yah : le service partagé entre les machines ----------
-// yah (https://yah.oto.zone, dépôt AlexisLaporte/yah) remplace le relais SSH (bin/relay) entre
-// les machines de la personne (le portable, le serveur vps-0) : la liste des sessions de chaque
-// machine, le courrier d'une machine à l'autre, les textes de groupe (description, chantier, fiche),
+// yah (https://yah.oto.zone, dépôt AlexisLaporte/yah) relie les machines de la personne (le portable,
+// le serveur vps-0) : la liste des sessions de chaque machine, tout le courrier (entre sessions, et
+// avec la personne), les textes de groupe (description, chantier, fiche),
 // les fiches de rôle et les fichiers du dossier de travail d'un groupe (CLAUDE.md, .mcp.json).
 //
 // yah tient les fiches de rôle et les textes de groupe : aucun fichier n'en est la source. Le mod les
 // lit dans un cache privé (store.ts) et les écrit dans yah par l'outil role (yahPut, yahDelete).
 //
 // Le client ne tourne que si ~/.config/yah/client.json existe (url, machine, token, accessId,
-// accessSecret ; mode 600, sans ACL) : sans lui, la machine n'a ni rôles ni groupes. Dès qu'il existe, le relais ne sert
-// plus jamais : illisible ou incomplet, il est dit une fois, et un envoi vers une autre machine échoue.
+// accessSecret ; mode 600, sans ACL) : sans lui, la machine n'a ni rôles, ni groupes, ni courrier.
+// Illisible ou incomplet, il est dit une fois, et tout envoi échoue.
 //
 // Une seule session de la machine parle à yah : celle qui tient le bail (yah/leader.json). Chaque
 // échange se fait sous un verrou commun à la machine (yah/lock : sa session, son processus, un jeton),
@@ -30,12 +32,15 @@ import { hashOf, key, plainText, readJson, writeAtomic } from './util'
 //   sessions d'ici lisent pour adresser une lettre), relève le courrier et les textes.
 // Chaque étape a sa propre erreur : une étape qui échoue n'empêche pas les suivantes.
 //
-// Une lettre pour une session d'une autre machine part par POST /mail, de la session qui l'écrit,
-// avec une Idempotency-Key : restée incertaine (délai, erreur du serveur), elle se renvoie sous la
-// même clé sans être doublée. Une lettre relevée est déposée dans la boîte locale comme bin/relay le
-// faisait : mêmes contrôles, seuls les champs d'expéditrice, de date et de texte, la machine d'où elle
-// vient, jamais un réveil ; deliverMail l'encadre de « │ » comme toute lettre d'une autre machine.
-// Une lettre qui n'a pas cette forme va en quarantaine (yah/quarantaine), avec une alerte.
+// Tout message part par POST /mail, même vers une session de cette machine : yah le garde, le remet à
+// la machine de la destinataire, et la personne le voit (/boite). Il part de la session qui l'écrit,
+// avec une Idempotency-Key ; yah injoignable ou la réponse perdue, il attend dans la file
+// (yah/file), que la session qui tient le bail renvoie sous la même clé, au nom de l'expéditrice,
+// sans doublon, 7 jours au plus. Un message relevé est déposé dans la boîte locale de sa
+// destinataire, contrôlé et réécrit (ses seuls champs connus, jamais un réveil) ; deliverMail le
+// remet selon sa remise. Un message qui n'a pas cette forme va en quarantaine (yah/quarantaine),
+// avec une alerte. La session tient aussi le réglage de remise et la pause (yah/remise.json), et
+// l'état de ce qui attend la personne (yah/personne.json).
 //
 // Le réseau ne retient jamais un battement ni un tour : chaque échange part à côté, attend au plus
 // TIMEOUT_MS, et reprend RETRY_MS plus tard ; les erreurs vont, une fois chacune, au journal du poste,
@@ -73,8 +78,6 @@ const MAX_TEXT = 256 * 1024
 // Une page de relève, en éléments ; yah en rend aussi 2 Mio au plus, et dit more: true s'il en reste.
 const PAGE = 100
 const DELIVERED_MS = 7 * 24 * 3600_000
-// yah garde une Idempotency-Key 24 h : une lettre restée incertaine se renvoie sous la même clé.
-const UNCERTAIN_MS = 24 * 3600_000
 const ALERTS_MAX = 1024 * 1024
 // Ce qu'un toast ou le journal montre au plus de ce que dit le serveur.
 const DETAIL_MAX = 200
@@ -97,7 +100,11 @@ type MailState = { source: string; since: number; fullAt: number; delivered: [nu
 type Reply = { status: number; body: any }
 // Le verrou que tient cette session : son jeton, sa version ($.fs), la fin permise du cycle.
 type Held = { token: string; version: number; deadline: number; keptAt: number; isLeader: boolean }
-type CallOptions = { body?: unknown; headers?: Record<string, string>; isWrite?: boolean; isSigned?: boolean; signAs?: string; held?: Held; isForbiddenAnswer?: boolean }
+// as : la session (et son rôle) au nom de qui part un message de la file ; channel : la personne, par le bandeau.
+type CallOptions = {
+  body?: unknown; headers?: Record<string, string>; isWrite?: boolean; isSigned?: boolean; signAs?: string; held?: Held; isForbiddenAnswer?: boolean
+  as?: { sid: string; role?: string }; channel?: 'bandeau'
+}
 export type YahState = 'absent' | 'ready' | 'refused'
 
 // Ce qui se reprend plus tard. isMaybeDone : yah a pu traiter la requête (délai, coupure, erreur du
@@ -155,8 +162,8 @@ function source() {
   return `${Y.config!.url}|${Y.config!.machine}`
 }
 
-// Le client, lu à la demande (avant un envoi) : absent (le relais sert), prêt, ou présent mais refusé
-// (yahRefusal dit pourquoi) : ni yah ni le relais alors.
+// Le client, lu à la demande (avant un envoi) : absent, prêt, ou présent mais refusé (yahRefusal dit
+// pourquoi). Absent ou refusé, rien ne part : tout le courrier passe par yah.
 export async function yahState($: any): Promise<YahState> {
   if (S.isOneShot || !S.base) return 'absent'
   await refreshConfig($, await $.clock.now(), true)
@@ -401,9 +408,13 @@ async function call($: any, method: string, path: string, options: CallOptions =
   }
   if (options.body !== undefined) headers['Content-Type'] = 'application/json'
   if (options.isWrite) {
-    headers['Yah-Session'] = S.sid
-    const role = options.isSigned === false ? undefined : options.signAs ? encodeURIComponent(options.signAs) : headerRole()
+    headers['Yah-Session'] = options.as?.sid ?? S.sid
+    const role = options.channel || options.isSigned === false ? undefined
+      : options.as ? (options.as.role && SHORT.test(options.as.role) ? encodeURIComponent(options.as.role) : undefined)
+      : options.signAs ? encodeURIComponent(options.signAs) : headerRole()
     if (role) headers['Yah-Role'] = role
+    // La personne, par le bandeau du poste : sans rôle, yah la tient pour « personne » (README de yah).
+    if (options.channel) headers['Yah-Channel'] = options.channel
   }
   let answer: any
   try {
@@ -522,7 +533,9 @@ async function leaderCycle($: any, now: number) {
   const snapshot = await snapshotOf($, now)
   const isChanged = snapshot.sig !== Y.published.sig
   const isPublish = now - Y.published.at >= (isChanged ? PUBLISH_GAP_MS : PUBLISH_MS)
-  const isPull = now - Y.pulledAt >= SYNC_MS
+  const isSoon = await $.fs.exists(soonPath())
+  if (isSoon) await $.fs.remove(soonPath())
+  const isPull = isSoon || now - Y.pulledAt >= SYNC_MS
   if (!isPublish && !isPull) return
   Y.isCycling = true
   void withLock($, async held => {
@@ -531,7 +544,10 @@ async function leaderCycle($: any, now: number) {
     const steps: [boolean, () => Promise<void>][] = [
       [isPublish, () => publish($, snapshot, held, now)],
       [isPull, () => pullSessions($, held, now)],
+      [isPull, () => flushQueue($, held, now)],
+      [isPull, () => pullDelivery($, held, now)],
       [isPull, () => pullMail($, held, now)],
+      [isPull, () => pullPerson($, held)],
       [isPull, () => syncTexts($, held, now)],
       [isPull, () => pullReservations($, held)],
     ]
@@ -769,113 +785,204 @@ export async function roleReservedElsewhere($: any, name: string, ficheGroup: st
 
 // ---------- Courrier ----------
 
-function uncertainPath() {
-  return `${dir()}/incertaines/${S.sid}.json`
+// yah garde une Idempotency-Key 7 jours : au-delà, un message de la file n'est plus renvoyé.
+const QUEUE_MS = 7 * 24 * 3600_000
+const SUBJECT_MAX = 120
+// L'adresse de la personne, et l'expéditrice de ce qu'elle écrit.
+export const PERSON = 'personne'
+const CHANNELS = ['session', 'page', 'bandeau', 'connecteur']
+const DELIVERIES: Delivery[] = ['remis', 'annonce', 'pause']
+// Ce que yah garde de l'état des messages adressés à la personne, au plus.
+const PERSON_KEPT = 5000
+
+// Le corps de POST /mail (README de yah, « Messages »).
+export type Outgoing = { kind: MailKind; subject: string; to?: string; text?: string; options?: string[]; replyTo?: number; choice?: number; about?: string }
+// Un message en attente de yah : sa clé, son corps, l'expéditrice (session, rôle, ou la personne par le
+// bandeau) et la tâche du bandeau qu'il faut relier à son numéro une fois parti.
+type Queued = { key: string; body: Outgoing & { fromName?: string }; at: number; sid: string; role?: string; channel?: 'bandeau'; where: string; link?: Link }
+
+// Une question ou une information partie de la file, reliée à sa tâche du bandeau ; close entre-temps
+// (la personne a répondu dans le bandeau, ou la session l'a retirée), elle est retirée dans yah aussitôt,
+// pour ne pas attendre sur /boite une seconde réponse.
+async function linkQueued($: any, one: Queued, id: number, held: Held) {
+  await linkMail($, one.link!, id)
+  const task = (await readTasks($, one.link!.owner).catch(() => undefined))?.tasks.find(item => item.id === one.link!.task)
+  if (task && (task.status === 'to_you' || task.status === 'to_read')) return
+  const reply = await call($, 'POST', `/mail/${id}/withdraw`, { isWrite: true, held, isForbiddenAnswer: true, as: { sid: one.sid, ...(one.role ? { role: one.role } : {}) } })
+  if (reply.status !== 200) await logOnce($, `yah : message ${id}, clos ici avant de partir, non retiré (${reply.status}) : ${detailOf(reply)}`)
 }
 
-// La clé d'une lettre : celle d'un envoi resté incertain de la même lettre depuis moins de 24 h
-// (yah rend alors la même réponse, sans seconde lettre), sinon une neuve.
-async function letterKey($: any, digest: string, now: number): Promise<{ key: string; isRetry: boolean }> {
-  const one = (await readJson($, uncertainPath()))?.[digest]
-  const isRetry = typeof one?.key === 'string' && typeof one.at === 'number' && now - one.at < UNCERTAIN_MS
-  return { key: isRetry ? one.key : crypto.randomUUID(), isRetry }
+function queueDir() {
+  return `${dir()}/file`
 }
 
-// Note (key) ou oublie (undefined) l'envoi incertain d'une lettre de cette session ; les notes de
-// plus de 24 h tombent, et le fichier avec elles.
-async function noteUncertain($: any, digest: string, key: string | undefined, now: number) {
-  const kept: Record<string, any> = (await readJson($, uncertainPath())) ?? {}
-  const fresh: Record<string, { key: string; at: number }> = {}
-  for (const [name, one] of Object.entries(kept)) {
-    if (name !== digest && typeof one?.key === 'string' && typeof one.at === 'number' && now - one.at < UNCERTAIN_MS) fresh[name] = one
+function outgoingRefusal(body: Outgoing): string | undefined {
+  if (!body.subject.trim() || /[\n\r]/.test(body.subject)) return 'il faut un sujet, sur une ligne'
+  if ([...body.subject].length > SUBJECT_MAX) return `sujet de ${[...body.subject].length} caractères, ${SUBJECT_MAX} au plus`
+  const bytes = utf8Length(body.text ?? '')
+  if (bytes > MAX_TEXT) return `texte de ${bytes} octets UTF-8, yah en prend ${MAX_TEXT} au plus`
+  return undefined
+}
+
+// Envoie un message de cette session (ou de la personne, channel « bandeau ») ; rend la réponse de yah
+// (201 : {id, to}), ou undefined s'il attend dans la file : yah injoignable, ou la réponse perdue (yah
+// l'a peut-être reçu ; renvoyé sous la même clé, il n'est pas doublé). Un refus de yah lève une erreur.
+export async function yahSend($: any, body: Outgoing, where: string, extra: { channel?: 'bandeau'; link?: Link } = {}): Promise<any | undefined> {
+  if ((await yahState($)) !== 'ready') throw new Error(`Message pour ${where} non envoyé : ${Y.told || `pas de client yah (${configPath()}) : tout le courrier passe par yah.`} Rien n'est parti.`)
+  const refusal = outgoingRefusal(body)
+  if (refusal) throw new Error(`Message pour ${where} non envoyé : ${refusal}. Rien n'est parti.`)
+  const fromName = !extra.channel && S.name && SHORT.test(S.name) && key(S.name) !== PERSON ? S.name : undefined
+  const queued: Queued = {
+    key: crypto.randomUUID(), body: { ...body, ...(fromName ? { fromName } : {}) }, at: await $.clock.now(),
+    sid: S.sid, ...(extra.channel ? { channel: extra.channel } : { role: S.role }), where, ...(extra.link ? { link: extra.link } : {}),
   }
-  if (key) fresh[digest] = { key, at: typeof kept[digest]?.at === 'number' ? kept[digest].at : now }
-  if (Object.keys(fresh).length) await writeAtomic($, uncertainPath(), JSON.stringify(fresh))
-  else if (await $.fs.exists(uncertainPath())) await $.fs.remove(uncertainPath())
-}
-
-// Une lettre pour une session d'une autre machine, par yah, adressée par son identifiant complet :
-// la destinataire choisie ici (findTarget), sans que yah en choisisse une autre.
-export async function yahMail($: any, target: Entry, text: string, wake: Wake | undefined): Promise<string> {
-  const where = `« ${who(target)} » sur ${target.machine}`
-  const reply = await postLetter($, target.sid, false, text, where)
-  const state = reply.body?.to?.open ? `${where} (ouverte) : elle le lira à son prochain moment libre` : `${where} est fermée : elle le lira à sa réouverture`
-  return `Envoyé par yah à ${state}. Sa machine relève son courrier toutes les 30 s environ.` +
-    (wake ? ' Pas de réveil possible d\'une machine à l\'autre pour l\'instant.' : '')
-}
-
-// Une lettre pour un rôle d'un groupe réservé à une autre machine : par yah seulement, adressée au
-// rôle, que yah ne remet qu'à une session de la machine réservée, ou garde dans la boîte du rôle (hold).
-export async function yahMailReserved($: any, role: string, machine: string, text: string, wake: Wake | undefined): Promise<string> {
-  const where = `« ${role} » (rôle réservé à la machine ${machine})`
-  await postLetter($, role, true, text, where)
-  return `Envoyé par yah à ${where} : yah ne le remet qu'à sa session sur ${machine}, ou le garde pour elle si elle n'est pas ouverte.` +
-    (wake ? ' Pas de réveil possible d\'une machine à l\'autre.' : '')
-}
-
-async function postLetter($: any, to: string, hold: boolean, text: string, where: string): Promise<Reply> {
-  if (!Y.config) throw new Error(`Lettre non envoyée à ${where} : ${Y.told || 'le client yah est coupé.'} Rien n'est parti, et le relais ne sert pas tant que ${configPath()} existe.`)
-  const bytes = utf8Length(text)
-  if (bytes > MAX_TEXT) throw new Error(`Lettre pour ${where} trop longue : ${bytes} octets UTF-8, yah en prend ${MAX_TEXT} au plus. Rien n'est parti.`)
-  const fromName = S.name && SHORT.test(S.name) ? S.name : undefined
-  const body = { to, text, ...(fromName ? { fromName } : {}), ...(hold ? { hold: true } : {}) }
-  const now = await $.clock.now()
-  const digest = hashOf(JSON.stringify(body))
-  const { key: idempotencyKey, isRetry } = await letterKey($, digest, now)
   let reply: Reply
   try {
-    reply = await call($, 'POST', '/mail', { body, headers: { 'Idempotency-Key': idempotencyKey }, isWrite: true })
+    reply = await call($, 'POST', '/mail', { body: queued.body, headers: { 'Idempotency-Key': queued.key }, isWrite: true, channel: extra.channel, isForbiddenAnswer: true })
   } catch (err: any) {
-    const why = String(err?.message ?? err)
-    if (err instanceof Unreachable && err.isMaybeDone) {
-      await noteUncertain($, digest, idempotencyKey, now)
-      throw new Error(`Lettre pour ${where} : peut-être partie (${why}). Peut-être parti : vérifie avant de renvoyer. Renvoyée telle quelle dans les 24 h, elle ne sera pas doublée (yah reconnaît sa clé).`)
-    }
-    throw new Error(`Lettre non envoyée à ${where} : ${why}. Rien n'est parti ; réessaie plus tard.`)
+    // Le geste de la personne dans le bandeau ne passe jamais par la file : un fichier de la file
+    // déposé par une session ne doit pas pouvoir partir en son nom.
+    if (!(err instanceof Unreachable) || extra.channel) throw err
+    await writeAtomic($, `${queueDir()}/${queued.at}-${queued.key}.json`, JSON.stringify(queued))
+    await logLine($, `yah : message pour ${where} mis en file (${clip(err.message, DETAIL_MAX)})`)
+    return undefined
   }
-  if (isRetry) await noteUncertain($, digest, undefined, now)
-  if (reply.status !== 201) throw new Error(`Lettre pour ${where} refusée par yah (${reply.status}) : ${detailOf(reply)}`)
-  return reply
+  if (reply.status !== 201 || !Number.isSafeInteger(reply.body?.id)) throw new Error(`Message pour ${where} refusé par yah (${reply.status}) : ${detailOf(reply)}. Rien n'est parti.`)
+  if (extra.link) await linkMail($, extra.link, reply.body.id)
+  return reply.body
+}
+
+// Un message vient de partir vers une session de cette machine : la session qui tient le bail relève
+// la boîte à son prochain battement, sans attendre SYNC_MS.
+function soonPath() {
+  return `${dir()}/tot`
+}
+
+export async function yahSoon($: any) {
+  await writeAtomic($, soonPath(), '')
+}
+
+// Les messages de la machine qui attendent yah (la ligne sous l'invite les compte).
+export async function yahQueued($: any): Promise<number> {
+  if (!S.base || !(await $.fs.exists(queueDir()))) return 0
+  return (await $.fs.list(queueDir())).filter((one: any) => one.kind === 'file' && one.name.endsWith('.json')).length
+}
+
+// La file, du plus ancien au plus récent : chaque message renvoyé sous sa clé, au nom de son
+// expéditrice. Parti, ou refusé par yah (dit à la personne), il quitte la file ; resté QUEUE_MS, il
+// est abandonné, et dit. yah injoignable : la suite au prochain cycle.
+async function flushQueue($: any, held: Held, now: number) {
+  if (!(await $.fs.exists(queueDir()))) return
+  const names = (await $.fs.list(queueDir())).filter((one: any) => one.kind === 'file' && one.name.endsWith('.json')).map((one: any) => one.name).sort()
+  for (const name of names) {
+    const path = `${queueDir()}/${name}`
+    const one: Queued | undefined = await readJson($, path)
+    if (!one || typeof one.key !== 'string' || typeof one.sid !== 'string' || !SID.test(one.sid) || typeof one.at !== 'number' || !one.body || 'channel' in one) {
+      await alert($, `message illisible dans la file (${path}) : non envoyé, laissé là.`)
+      await $.process.run(['mv', '-f', path, `${path}.illisible`])
+      continue
+    }
+    if (now - one.at > QUEUE_MS) {
+      await alert($, `message pour ${one.where} (« ${clip(one.body.subject, SUBJECT_MAX)} ») resté 7 jours dans la file sans joindre yah : abandonné, jamais parti.`)
+      await $.fs.remove(path)
+      continue
+    }
+    const reply = await call($, 'POST', '/mail', {
+      body: one.body, headers: { 'Idempotency-Key': one.key }, isWrite: true, held, isForbiddenAnswer: true,
+      as: { sid: one.sid, ...(one.role ? { role: one.role } : {}) },
+    })
+    if (reply.status === 201 && Number.isSafeInteger(reply.body?.id)) {
+      if (one.link) await linkQueued($, one, reply.body.id, held)
+    } else {
+      await alert($, `message pour ${one.where} (« ${clip(one.body.subject, SUBJECT_MAX)} ») refusé par yah au renvoi (${reply.status}) : ${detailOf(reply)} ; retiré de la file, jamais parti.`)
+    }
+    await $.fs.remove(path)
+  }
+}
+
+// Un geste de la session sur un message : lu (la destinataire), fermé, retiré (l'expéditrice) ;
+// channel « bandeau » : la personne ferme ce qui lui est adressé. Un refus de yah lève une erreur.
+export async function yahGesture($: any, id: number, gesture: 'read' | 'close' | 'withdraw', channel?: 'bandeau') {
+  if ((await yahState($)) !== 'ready') throw new Error(`pas de client yah : ${Y.told || 'coupé'}`)
+  const reply = await call($, 'POST', `/mail/${id}/${gesture}`, { isWrite: true, channel, isForbiddenAnswer: true })
+  if (reply.status !== 200) throw new Error(`yah refuse (${reply.status}) : ${detailOf(reply)}`)
+}
+
+// Un message, tel que yah le montre à cette session (l'expéditrice, la destinataire, ou tout poste
+// pour ce qui est adressé à la personne) ; un refus lève une erreur.
+export async function yahMessage($: any, id: number): Promise<any> {
+  if ((await yahState($)) !== 'ready') throw new Error(`pas de client yah : ${Y.told || 'coupé'}`)
+  const reply = await call($, 'GET', `/mail/${id}`, { isForbiddenAnswer: true })
+  if (reply.status !== 200 || reply.body?.id !== id) throw new Error(`yah ne montre pas le message ${id} (${reply.status}) : ${detailOf(reply)}`)
+  return reply.body
+}
+
+// Lu : sans attendre, et sans rien retenir si yah ne répond pas (l'état « lu » n'est qu'un repère).
+export function yahRead($: any, ids: number[]) {
+  for (const id of ids) {
+    void yahGesture($, id, 'read').catch((err: any) => logOnce($, `yah : message ${id} non marqué lu (${clip(err?.message ?? err, DETAIL_MAX)})`))
+  }
 }
 
 function mailPath() {
   return `${dir()}/mail.json`
 }
 
-// Pourquoi une lettre relevée est rejetée ; undefined si elle a la forme d'une lettre.
-// Les contrôles de bin/relay (check), plus la machine, que yah tire du jeton de l'expéditrice ;
-// la taille, comme yah la mesure : les octets UTF-8 du seul texte.
+const isOptional = (value: unknown, test: (one: any) => boolean) => value === undefined || value === null || test(value)
+
+// Pourquoi un message relevé est rejeté ; undefined s'il a la forme attendue. La machine et le canal
+// viennent de yah (du jeton ou d'Access) ; la taille, comme yah la mesure : les octets UTF-8 du texte.
 function letterRefusal(raw: any): string | undefined {
-  if (!raw || typeof raw !== 'object') return 'pas une lettre'
+  if (!raw || typeof raw !== 'object') return 'pas un message'
   if (typeof raw.to?.sid !== 'string' || !SID.test(raw.to.sid)) return 'destinataire qui n\'est pas un identifiant de session'
-  if (typeof raw.text !== 'string' || !raw.text) return 'pas de texte'
-  if (utf8Length(raw.text) > MAX_TEXT) return 'trop longue'
+  if (typeof raw.text !== 'string') return 'pas de texte'
+  if (utf8Length(raw.text) > MAX_TEXT) return 'trop long'
   if (typeof raw.from !== 'string' || !SHORT.test(raw.from)) return 'expéditrice mal formée'
-  if ('fromName' in raw && (typeof raw.fromName !== 'string' || !SHORT.test(raw.fromName))) return 'nom de session mal formé'
-  if (typeof raw.fromSid !== 'string' || !SID.test(raw.fromSid)) return 'identifiant d\'expéditrice mal formé'
+  if (!CHANNELS.includes(raw.channel)) return 'canal inconnu'
+  if ((raw.from === PERSON) !== (raw.channel !== 'session')) return 'la personne ne s\'écrit que par la page, le bandeau ou le connecteur'
+  if (raw.channel === 'session' && !isOptional(raw.fromName, one => typeof one === 'string' && SHORT.test(one))) return 'nom de session mal formé'
+  if ((raw.channel === 'session' || raw.channel === 'bandeau') && !isOptional(raw.fromSid, one => typeof one === 'string' && SID.test(one))) return 'identifiant d\'expéditrice mal formé'
+  if (!isOptional(raw.fromMachine, one => typeof one === 'string' && MACHINE.test(one))) return 'machine mal formée'
+  if (raw.channel !== 'page' && raw.channel !== 'connecteur' && !raw.fromMachine) return 'machine absente'
   if (typeof raw.at !== 'number' || !Number.isFinite(raw.at)) return 'date mal formée'
-  if (typeof raw.fromMachine !== 'string' || !MACHINE.test(raw.fromMachine)) return 'machine mal formée'
+  if (!DELIVERIES.includes(raw.delivery)) return 'remise inconnue'
+  if (raw.delivery === 'annonce' && (typeof raw.announceUntil !== 'number' || !Number.isFinite(raw.announceUntil))) return 'annonce sans échéance'
+  // L'ancien format (sans kind), admis par yah le temps que les mods basculent : à retirer avec lui.
+  if (raw.kind === undefined) return raw.text ? undefined : 'pas de texte'
+  if (!MAIL_KINDS.includes(raw.kind)) return 'sorte inconnue'
+  if (typeof raw.subject !== 'string' || !raw.subject || /[\n\r]/.test(raw.subject) || [...raw.subject].length > SUBJECT_MAX) return 'sujet mal formé'
+  if (!isOptional(raw.replyTo, one => Number.isSafeInteger(one))) return 'réponse à un message mal désigné'
+  if (raw.kind === 'reponse' && !Number.isSafeInteger(raw.replyTo)) return 'réponse sans le message auquel elle répond'
+  if (!isOptional(raw.options, one => Array.isArray(one) && one.length <= 3 && one.every((option: unknown) => typeof option === 'string'))) return 'options mal formées'
+  if (!isOptional(raw.choice, one => Number.isSafeInteger(one))) return 'choix mal formé'
   return undefined
 }
 
-// Dans la boîte de la destinataire, réécrite : ses seuls champs d'expéditrice, de date et de texte,
-// et la machine d'où elle vient ; jamais un réveil. Le nom vient du numéro de la lettre dans yah :
-// une lettre relevée deux fois retombe sur le même fichier.
-async function deposit($: any, raw: any) {
+// Dans la boîte de la destinataire, réécrit : ses seuls champs connus, jamais un réveil. Le nom vient
+// de son numéro dans yah : un message relevé deux fois retombe sur le même fichier.
+async function deposit($: any, raw: any, now: number) {
+  const firstLine = clip(String(raw.text).split('\n').find((line: string) => line.trim()) ?? '', SUBJECT_MAX)
   const letter: Letter = {
-    from: raw.from, fromSid: raw.fromSid, ...('fromName' in raw ? { fromName: raw.fromName } : {}),
-    at: raw.at, text: raw.text, fromMachine: raw.fromMachine,
+    id: raw.id, kind: raw.kind ?? 'info', subject: raw.subject ?? firstLine, text: raw.text, at: raw.at,
+    from: raw.from, channel: raw.channel, delivery: raw.delivery, collectedAt: now,
+    // L'identifiant et le nom d'une session ; pas ceux de la personne (son compte Access, sur /boite).
+    ...(raw.channel !== 'page' && raw.channel !== 'connecteur' && raw.fromSid ? { fromSid: raw.fromSid } : {}),
+    ...(raw.channel === 'session' && raw.fromName ? { fromName: raw.fromName } : {}),
+    ...(raw.fromMachine ? { fromMachine: raw.fromMachine } : {}),
+    ...(raw.delivery === 'annonce' ? { announceUntil: raw.announceUntil } : {}),
+    ...(Number.isSafeInteger(raw.replyTo) ? { replyTo: raw.replyTo } : {}),
+    ...(Array.isArray(raw.options) ? { options: raw.options } : {}),
+    ...(Number.isSafeInteger(raw.choice) ? { choice: raw.choice } : {}),
   }
-  const name = `${Math.max(0, Math.floor(raw.at))}-${(raw.id % 0x100000000).toString(16).padStart(8, '0')}.json`
-  await writeAtomic($, `${inboxDir(raw.to.sid)}/${name}`, JSON.stringify(letter))
+  await writeAtomic($, `${inboxDir(raw.to.sid)}/${raw.id}.json`, JSON.stringify(letter))
 }
 
-// Une lettre qui n'a pas la forme attendue : gardée telle quelle dans yah/quarantaine, jamais remise,
-// et dite ; acquittée ensuite.
+// Un message qui n'a pas la forme attendue : gardé tel quel dans yah/quarantaine, jamais remis, et
+// dit ; acquitté ensuite.
 async function quarantine($: any, raw: any, refusal: string) {
   const path = `${dir()}/quarantaine/${raw.id}.json`
   await writeAtomic($, path, JSON.stringify(raw))
-  await alert($, `lettre ${raw.id} de « ${clip(raw?.from, 80)} » sur ${clip(raw?.fromMachine, 63)} refusée (${refusal}) : non remise, gardée dans ${path}.`)
+  await alert($, `message ${raw.id} de « ${clip(raw?.from, 80)} » sur ${clip(raw?.fromMachine, 63)} refusé (${refusal}) : non remis, gardé dans ${path}.`)
 }
 
 async function readMailState($: any, now: number): Promise<MailState> {
@@ -883,14 +990,15 @@ async function readMailState($: any, now: number): Promise<MailState> {
   const isSane = saved?.source === source() && Number.isSafeInteger(saved.since) && typeof saved.fullAt === 'number' &&
     Array.isArray(saved.delivered) && saved.delivered.every((one: any) => Array.isArray(one) && Number.isSafeInteger(one[0]) && typeof one[1] === 'number')
   const state: MailState = isSane ? saved : { source: source(), since: 0, fullAt: 0, delivered: [] }
-  // Une lettre déposée n'est redonnée que si son acquittement s'est perdu : 7 jours suffisent.
+  // Un message déposé n'est redonné que si son acquittement s'est perdu : 7 jours suffisent.
   state.delivered = state.delivered.filter(([, at]) => now - at < DELIVERED_MS)
   return state
 }
 
-// La boîte de la machine, page par page (PAGE lettres, 2 Mio au plus) : chaque lettre déposée ici (ou
-// mise en quarantaine), notée, puis la page acquittée. Une lettre notée et relevée de nouveau
-// (acquittement perdu) n'est pas redonnée. Le repère (since, pour le 304) ne change qu'à la dernière page.
+// La boîte de la machine, page par page (PAGE messages, 2 Mio au plus) : chaque message déposé ici (ou
+// mis en quarantaine), noté par son numéro, puis la page acquittée. Un message noté et relevé de
+// nouveau (acquittement perdu) n'est pas redonné. Les pages se suivent par seq (after) ; le repère
+// (since, pour le 304) ne change qu'à la dernière page.
 async function pullMail($: any, held: Held, now: number) {
   const state = await readMailState($, now)
   const isFull = now - state.fullAt >= FULL_MS
@@ -906,20 +1014,22 @@ async function pullMail($: any, held: Held, now: number) {
       throw new Error(`relève du courrier : réponse inattendue (${reply.status}) : ${detailOf(reply)}`)
     }
     const done: number[] = []
+    let last = after
     for (const raw of letters) {
-      const id = raw?.id
-      if (!Number.isSafeInteger(id) || id <= after) {
-        await logOnce($, `yah : lettre sans numéro valable, laissée dans yah : ${clip(JSON.stringify(raw), DETAIL_MAX)}`)
+      if (!Number.isSafeInteger(raw?.id) || !Number.isSafeInteger(raw?.seq) || raw.seq <= after) {
+        await logOnce($, `yah : message sans numéro valable, laissé dans yah : ${clip(JSON.stringify(raw), DETAIL_MAX)}`)
         continue
       }
-      if (!delivered.has(id)) {
+      if (!delivered.has(raw.id)) {
         const refusal = letterRefusal(raw)
+        // Fermé ou retiré avant d'être relevé : sans objet, acquitté sans être remis.
         if (refusal) await quarantine($, raw, refusal)
-        else await deposit($, raw)
-        delivered.set(id, now)
+        else if (raw.state !== 'fermé' && raw.state !== 'retiré') await deposit($, raw, now)
+        delivered.set(raw.id, now)
         await save()
       }
-      done.push(id)
+      done.push(raw.id)
+      last = Math.max(last, raw.seq)
     }
     for (let at = 0; at < done.length; at += 1000) {
       const ack = await call($, 'POST', `${box}/ack`, { body: { ids: done.slice(at, at + 1000) }, isWrite: true, held })
@@ -932,9 +1042,84 @@ async function pullMail($: any, held: Held, now: number) {
       await save()
       break
     }
-    after = Math.max(...done)
+    after = last
     await save()
   }
+}
+
+// ---------- Remise et pause ----------
+
+function deliveryPath() {
+  return `${dir()}/remise.json`
+}
+
+// Le réglage de remise et la pause, tels que yah les donne (seule la personne les change, sur /boite).
+async function pullDelivery($: any, held: Held, now: number) {
+  const reply = await call($, 'GET', '/delivery', { held })
+  const paused = reply.body?.paused
+  if (reply.status !== 200 || !Number.isSafeInteger(reply.body?.version) ||
+    !(paused === null || (typeof paused?.since === 'number' && typeof paused?.by === 'string'))) {
+    throw new Error(`GET /delivery : réponse inattendue (${reply.status}) : ${detailOf(reply)}`)
+  }
+  await writeAtomic($, deliveryPath(), JSON.stringify({ source: source(), version: reply.body.version, paused, at: now }))
+}
+
+// La pause telle que la machine l'a relevée en dernier : paused ({since, by}, ou null : pas de pause)
+// et at, l'heure du relevé ; undefined sans relevé de ce serveur et de cette machine (client absent,
+// pas encore chargé, ou jamais relevé).
+export async function mailDelivery($: any): Promise<{ paused: { since: number; by: string } | null; at: number } | undefined> {
+  if (!Y.config) return undefined
+  const cache = await readJson($, deliveryPath())
+  return cache?.source === source() && typeof cache.at === 'number' && cache.paused !== undefined ? { paused: cache.paused, at: cache.at } : undefined
+}
+
+export async function mailPause($: any): Promise<{ since: number; by: string } | undefined> {
+  return (await mailDelivery($))?.paused ?? undefined
+}
+
+// ---------- Ce qui attend la personne ----------
+
+function personPath() {
+  return `${dir()}/personne.json`
+}
+
+// L'état de chaque message adressé à la personne, changé depuis le dernier relevé (répondu, fermé ou
+// retiré compris) : le bandeau de chaque session retire ce qui est clos ailleurs (/boite, un autre poste).
+async function pullPerson($: any, held: Held) {
+  const saved = await readJson($, personPath())
+  const isSane = saved?.source === source() && Number.isSafeInteger(saved.seq) && Array.isArray(saved.states)
+  const states = new Map<number, string>(isSane ? saved.states : [])
+  let since = isSane ? saved.seq : 0
+  let after = 0
+  for (;;) {
+    // since garde son sens d'une page à l'autre (0 : ce qui est ouvert ; sinon tout ce qui a changé) ;
+    // after suit les pages ; le 304 ne vaut que pour une première page.
+    const reply = await call($, 'GET', `/person/mail?since=${since}${after ? `&after=${after}` : ''}&limit=${PAGE}`, { held })
+    if (reply.status === 304) return
+    const { seq, letters, more } = reply.body ?? {}
+    if (reply.status !== 200 || !Number.isSafeInteger(seq) || !Array.isArray(letters)) {
+      throw new Error(`GET /person/mail : réponse inattendue (${reply.status}) : ${detailOf(reply)}`)
+    }
+    for (const raw of letters) {
+      if (!Number.isSafeInteger(raw?.id) || !Number.isSafeInteger(raw?.seq) || typeof raw?.state !== 'string') continue
+      states.delete(raw.id)
+      states.set(raw.id, raw.state)
+      after = Math.max(after, raw.seq)
+    }
+    if (more !== true || !letters.length) {
+      since = seq
+      break
+    }
+  }
+  const kept = [...states].slice(-PERSON_KEPT)
+  await writeAtomic($, personPath(), JSON.stringify({ source: source(), seq: since, states: kept }))
+}
+
+// L'état connu de ces messages adressés à la personne (nouveau, remis, lu, répondu, fermé, retiré).
+export async function personStates($: any): Promise<Map<number, string>> {
+  if (!Y.config) return new Map()
+  const cache = await readJson($, personPath())
+  return cache?.source === source() && Array.isArray(cache.states) ? new Map(cache.states) : new Map()
 }
 
 // ---------- Textes ----------
