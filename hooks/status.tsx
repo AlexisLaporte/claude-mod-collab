@@ -1,6 +1,6 @@
 import { archivedNamed, titleOf } from './cards'
 import { readTexts } from './store'
-import { twinOf, who } from './registry'
+import { twinLabel, twinOf } from './twins'
 import { L, S } from './state'
 import type { Status } from './state'
 import { key } from './util'
@@ -16,7 +16,7 @@ export async function showStatus($: any) {
     const title = titleOf(S.fiche)
     next.role = `${key(title) === key(S.fiche.name) ? title : `${title} (${S.fiche.name})`}${S.fiche.isManager ? ' · manager' : ''}`
     const twin = await twinOf($, S.fiche.name)
-    if (twin) next.warn = `aussi tenu par « ${who(twin)} »`
+    if (twin) next.warn = `aussi tenu par ${twinLabel(twin)}`
     else if (S.fiche.isOutOfTree) next.warn = `rôle « ${S.fiche.name} » absent de l'arbre du groupe « ${S.fiche.group} » : l'y ajouter sous son superviseur (outil role, edit « ${S.fiche.group}/description »)`
   } else if (S.role) {
     next.warn = (await archivedNamed($, S.role)) ? `rôle « ${S.role} » archivé`

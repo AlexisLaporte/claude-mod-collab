@@ -1,10 +1,11 @@
 import { archivedNamed, findRole, focusGroup, isTransverse, readFiche, roleDoc, roleLabel, roles, rolesOf } from './cards'
 import { descendantsOf, groupOfRole, isManagerOf } from './groups'
-import { entries, isAlive, twinOf, who, writeEntry } from './registry'
+import { entries, isAlive, writeEntry } from './registry'
 import { G, ROLE_TOOL, S } from './state'
 import type { Role } from './state'
 import { showStatus } from './status'
 import { TRANSVERSE } from './store'
+import { twinLabel, twinOf } from './twins'
 import { moveTasksToRole, refreshTasks, roleTasksText } from './tasks'
 import { key } from './util'
 import { yahDelete, yahLastLive, yahPut } from './yah'
@@ -154,9 +155,14 @@ export async function chooseRole($: any, asked: string): Promise<string> {
   const role = (await findRole($, name))?.name
   if (!role && (await archivedNamed($, name))) return `Le rôle « ${name} » est archivé : rien n'est changé.`
   if (role) {
+    // Déjà ouvert ailleurs : la personne tranche avant, les messages iraient à l'une ou l'autre.
     const twin = await twinOf($, role, true)
+    if (twin) {
+      const answer = await $.ui.ask(`Le rôle « ${role} » est déjà ouvert : ${twinLabel(twin)}. Le prendre aussi dans cette session ? Les messages adressés à « ${role} » risquent d'arriver à l'une ou l'autre.`, { options: ['Annuler', 'Le prendre quand même'], header: 'Rôle' }).catch(() => 'Annuler')
+      if (answer !== 'Le prendre quand même') throw new Error(`Le rôle « ${role} » est déjà ouvert (${twinLabel(twin)}) et la personne n'a pas voulu le prendre ici : rien n'est changé.`)
+    }
     await setRole($, role)
-    const warn = twin ? `\n⚠ « ${who(twin)} » tient déjà ce rôle : les messages adressés à « ${role} » risquent d'arriver à l'une ou l'autre.` : ''
+    const warn = twin ? `\n⚠ ${twinLabel(twin)} tient aussi ce rôle : les messages adressés à « ${role} » risquent d'arriver à l'une ou l'autre.` : ''
     return `Rôle « ${role} » pris : la session reçoit sa fiche (${S.fiche!.origin}).${warn}`
   }
   const answer = await $.ui.ask(`Pas de fiche « ${name} ». La créer avec cette session ?`, { options: ['Créer la fiche', 'Annuler'], header: 'Rôle' }).catch(() => 'Annuler')

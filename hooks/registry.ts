@@ -204,14 +204,3 @@ export function stateOf(entry: Entry, now: number) {
   return entry.closedAt ? `○ fermée ${when}` : `○ perdue ${when}`
 }
 
-// Une autre session vivante qui tient ce rôle.
-// Le registre tel qu'il était il y a moins de TWIN_CACHE_MS : la ligne sous l'invite
-// cherche un doublon de rôle à chaque battement, sans relire tout le registre.
-const TWIN_CACHE_MS = 15000
-let cached = { at: 0, list: [] as Entry[] }
-
-export async function twinOf($: any, role: string, isFresh = false): Promise<Entry | undefined> {
-  const now = await $.clock.now()
-  if (isFresh || now - cached.at > TWIN_CACHE_MS) cached = { at: now, list: await entries($) }
-  return cached.list.find(one => one.sid !== S.sid && isAlive(one, now) && one.role && key(one.role) === key(role))
-}
