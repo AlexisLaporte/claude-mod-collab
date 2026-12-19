@@ -1,6 +1,6 @@
 {
   "name": "collab",
-  "version": "0.59.4",
+  "version": "0.59.5",
   "description": "Each Claude Code session gets a role (its role card, .claude/roles/[<group>/]<role>.md) and the group of that role, separate from its free name: /role shows the card, the session, the instructions it receives and its memory; mail between sessions by role, a task list and a band above the prompt for what waits for the person",
   "license": "MIT",
   "author": {

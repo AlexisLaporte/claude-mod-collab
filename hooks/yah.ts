@@ -1292,7 +1292,9 @@ async function pushText($: any, state: GroupsState, text: Text, spot: Spot, held
   // Une fiche de rôle, un chantier, un fichier de dossier : sous le rôle de la session ; une description,
   // une fiche de groupe : relayées.
   const isSigned = text.kind === 'role' || text.kind === 'chantier' || text.kind === 'file'
-  const reply = await call($, 'PUT', urlOf(text), { body: { body: local }, headers, isWrite: true, isSigned, held, isForbiddenAnswer: text.kind === 'chantier' })
+  // Un 403 sur un chantier ou une fiche de groupe (dont le dossier de travail ne change que par un
+  // manager) est la réponse de yah à ce texte, pas un accès refusé : le reste continue de passer.
+  const reply = await call($, 'PUT', urlOf(text), { body: { body: local }, headers, isWrite: true, isSigned, held, isForbiddenAnswer: text.kind === 'chantier' || text.kind === 'fiche' })
   if (reply.status === 200 && Number.isSafeInteger(reply.body?.version)) {
     state.texts[id] = { version: reply.body.version, hash, path: spot.path, from: fromOf(Y.config!.machine, isSigned ? headerRole() : undefined) }
     return 'sent'

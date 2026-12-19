@@ -15,6 +15,10 @@ onglet kitty chacune. Un nom ne garde que lettres, chiffres, espace, - et _
           s'il est donné, sinon sur celui par défaut ; « title » (le groupe)
           n'est pas utilisé. Elles s'ouvrent sans prendre la main (-d). Écrit
           où, pour la personne : « dans la session tmux « r » (tmux attach -t r) ».
+          Si le dossier $XDG_STATE_HOME/kitty-vps existe (~/.local/state par
+          défaut), ajoute à son fichier a-ouvrir une ligne par session ouverte,
+          son nom tmux : un veilleur sur la machine de la personne en ouvre
+          l'onglet. Le dossier absent, rien n'est écrit.
 """
 import json
 import os
@@ -103,7 +107,17 @@ def open_tabs(request):
         if out.returncode != 0:
             sys.exit(out.stderr.strip() or "tmux new-session a échoué")
         names.append(name)
+    announce(names)
     said(names)
+
+
+def announce(names):
+    """Les sessions ouvertes, pour le veilleur qui en ouvre les onglets chez la personne, s'il est branché."""
+    folder = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "kitty-vps")
+    if not os.path.isdir(folder):
+        return
+    with open(os.path.join(folder, "a-ouvrir"), "a", encoding="utf-8") as out:
+        out.write("".join(f"{name}\n" for name in names))
 
 
 def said(names):
