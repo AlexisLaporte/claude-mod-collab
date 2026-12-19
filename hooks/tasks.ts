@@ -1,6 +1,6 @@
 import { S, T, ASK_TOOL, TASK_TOOL } from './state'
-import type { Task, TaskList, TaskStatus } from './state'
-import { cut, hhmm, key, plain, textBeforeTool, writeAtomic } from './util'
+import type { Task, TaskCounts, TaskList, TaskStatus } from './state'
+import { clip, cut, hhmm, key, plain, plainText, textBeforeTool, writeAtomic } from './util'
 
 // La réponse gardée pour le bandeau, qui la montre en entier ou réduite.
 const ANSWER_MAX = 6000
@@ -32,7 +32,11 @@ const PERSON_HAS_IT: TaskStatus[] = ['to_you', 'to_read']
 // d'une session sans rôle serait prise pour la sienne, d'où l'erreur.
 export function taskOwner(role: string | undefined = S.role): string {
   if (!S.base || !S.sid || !S.isStarted) throw new Error('Le mod collab redémarre : réessaie dans quelques secondes.')
-  return role ? `role-${key(role)}` : `sid-${S.sid}`
+  return ownerOf(role, S.sid)
+}
+
+function ownerOf(role: string | undefined, sid: string) {
+  return role ? `role-${key(role)}` : `sid-${sid}`
 }
 
 export function tasksPath(owner: string) {
@@ -92,6 +96,28 @@ function mineOf(list: TaskList): Task[] {
   return list.tasks.filter(one => order.includes(one.status)).sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.id - b.id)
 }
 
+// Les tâches d'une session (de son rôle, sinon les siennes), telles que sa machine les publie dans yah
+// et qu'un manager les lit : comptées, avec les sujets de celles en cours, dans les mots de la session
+// (jamais les messages de la personne). undefined : aucune liste. Relues seulement quand le fichier change.
+export const DOING_MAX = 3
+export const DOING_LENGTH = 120
+const loads = new Map<string, { mtimeMs: number; load: { tasks: TaskCounts; doing: string[] } }>()
+
+export async function taskLoad($: any, role: string | undefined, sid: string): Promise<{ tasks: TaskCounts; doing: string[] } | undefined> {
+  const owner = ownerOf(role, sid)
+  const stat = await $.fs.stat(tasksPath(owner)).catch(() => undefined)
+  if (stat?.kind !== 'file') return undefined
+  const known = loads.get(owner)
+  if (known && known.mtimeMs === stat.mtimeMs) return known.load
+  const list = await readTasks($, owner)
+  const count = (status: TaskStatus) => list.tasks.filter(one => one.status === status).length
+  const doing = list.tasks.filter(one => one.status === 'in_progress' && !one.isRequest)
+    .map(one => clip(plainText(String(one.subject ?? '')), DOING_LENGTH)).filter(Boolean).slice(0, DOING_MAX)
+  const load = { tasks: { in_progress: count('in_progress'), pending: count('pending'), to_you: count('to_you') }, doing }
+  loads.set(owner, { mtimeMs: stat.mtimeMs, load })
+  return load
+}
+
 // Les tâches d'un autre rôle, telles que sa session les reçoit ; en lecture seule (l'outil role, paramètre tasks).
 export async function roleTasksText($: any, role: string): Promise<string> {
   const owner = taskOwner(role)
@@ -107,6 +133,11 @@ export async function refreshTasks($: any) {
   // de la personne restent notés pour la session, sans s'afficher comme tâches.
   const nextMine = mineOf(list).filter(one => !one.isRequest)
   const isMineChanged = JSON.stringify(nextMine) !== JSON.stringify(T.mine)
+  // Pour le rappel de la situation : ce qui change ses tâches à elle (ouvertes, fermées, renommées) ;
+  // la première lecture après un chargement du mod n'est pas un changement.
+  const mineSig = JSON.stringify(nextMine.map(one => [one.id, one.status, one.subject]))
+  if (T.mineSig !== undefined && mineSig !== T.mineSig) T.mineChangedAt = await $.clock.now()
+  T.mineSig = mineSig
   T.mine = nextMine
   // Le bandeau : les questions, puis ce que la session pousse elle-même (tell). Les demandes de la
   // personne à relire n'y sont qu'une ligne ; elles se lisent dans la vue d'ensemble (T.reread).

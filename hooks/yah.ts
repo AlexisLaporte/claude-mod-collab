@@ -1,8 +1,9 @@
 import { MACHINE, SHORT, SID, entries, inboxDir, isAlive, isWaiting, saneRemote, who } from './registry'
-import { FILES, GROUP, GROUP_KINDS, TRANSVERSE, adoptedGroups, docId, idOfDoc, originOf, textsPath } from './store'
+import { FILES, GROUP, GROUP_KINDS, TRANSVERSE, adoptedGroups, docId, idOfDoc, isRoleKind, originOf, textsPath } from './store'
 import type { Doc, Kind, Texts } from './store'
 import { S } from './state'
-import type { Entry, Letter, Wake } from './state'
+import type { Entry, Letter, TaskCounts, Wake } from './state'
+import { DOING_LENGTH, DOING_MAX, taskLoad } from './tasks'
 import { hashOf, key, plainText, readJson, writeAtomic } from './util'
 
 // ---------- yah : le service partagé entre les machines ----------
@@ -61,6 +62,11 @@ const OUTAGE_MS = 10 * 60_000
 const MACHINE_STALE_MS = 5 * 60_000
 // Les sessions d'une machine que yah prend au plus.
 const MAX_SESSIONS = 200
+// Ce que yah admet au plus, par session publiée : lettres en attente, tâches de chaque sorte.
+const MAX_INBOX = 10_000
+const MAX_TASKS = 1000
+// La situation d'un rôle, en caractères (yah la refuse au-delà).
+export const MAX_SITUATION = 1000
 // Ce que yah admet au plus, en octets UTF-8 : le seul texte d'une lettre, le corps d'un texte.
 const MAX_TEXT = 256 * 1024
 // Une page de relève, en éléments ; yah en rend aussi 2 Mio au plus, et dit more: true s'il en reste.
@@ -574,15 +580,60 @@ function sessionOf(entry: Entry, now: number) {
 }
 
 // La liste de la machine, ouvertes d'abord, MAX_SESSIONS au plus ; une inscription sans battement
-// (at) lisible est omise. sig : ce qui la change, hors du battement des sessions ouvertes, qui bouge sans cesse.
+// (at) lisible est omise. Chacune avec les lettres qui l'attendent (inbox), et ses tâches (tasks,
+// doing) : celles d'un rôle ne vont qu'à la plus récente des sessions qui l'ont tenu.
+// sig : ce qui la change, hors du battement des sessions ouvertes, qui bouge sans cesse.
 async function snapshotOf($: any, now: number) {
-  const sessions = (await entries($))
+  const listed = (await entries($))
     .filter(one => typeof one.sid === 'string' && SID.test(one.sid) && time(one.at) !== null)
-    .map(one => sessionOf(one, now))
-    .sort((a, b) => (Number(a.closedAt !== null) - Number(b.closedAt !== null)) || b.at - a.at)
+    .map(entry => ({ entry, session: sessionOf(entry, now) }))
+    .sort((a, b) => (Number(a.session.closedAt !== null) - Number(b.session.closedAt !== null)) || b.session.at - a.session.at)
     .slice(0, MAX_SESSIONS)
+  const boxes = await inboxCounts($)
+  const held = new Set<string>()
+  const sessions = []
+  for (const { entry, session } of listed) {
+    const isHolder = !entry.role || !held.has(key(entry.role))
+    if (entry.role) held.add(key(entry.role))
+    const load = isHolder ? await taskLoad($, entry.role, entry.sid).catch(async (err: any) => {
+      await logOnce($, `yah : tâches de ${entry.role ?? entry.sid} illisibles, pas publiées : ${err?.message ?? err}`)
+      return undefined
+    }) : undefined
+    sessions.push({
+      ...session,
+      inbox: Math.min(boxes.get(entry.sid) ?? 0, MAX_INBOX),
+      ...(load ? { tasks: clampCounts(load.tasks) } : {}),
+      ...(load?.doing.length ? { doing: load.doing } : {}),
+    })
+  }
   const sig = JSON.stringify(sessions.map(one => ({ ...one, at: one.closedAt === null ? 0 : one.at })))
   return { sessions, sig }
+}
+
+function clampCounts(tasks: TaskCounts): TaskCounts {
+  const one = (n: number) => Math.min(Math.max(0, Math.trunc(n)), MAX_TASKS)
+  return { in_progress: one(tasks.in_progress), pending: one(tasks.pending), to_you: one(tasks.to_you) }
+}
+
+// Les lettres qui attendent dans la boîte de chaque session de la machine (inbox/<sid>), recomptées
+// seulement quand une boîte change.
+const boxCounts = new Map<string, { mtimeMs: number; count: number }>()
+async function inboxCounts($: any): Promise<Map<string, number>> {
+  const counts = new Map<string, number>()
+  const dir = `${S.base}/inbox`
+  if (!(await $.fs.exists(dir))) return counts
+  for (const one of await $.fs.list(dir)) {
+    if (one.kind !== 'dir' || !SID.test(one.name)) continue
+    const known = boxCounts.get(one.name)
+    let count = known?.count ?? 0
+    if (!known || known.mtimeMs !== one.mtimeMs) {
+      const files = await $.fs.list(`${dir}/${one.name}`).catch(() => [])
+      count = files.filter((file: any) => file.kind === 'file' && file.name.endsWith('.json')).length
+      boxCounts.set(one.name, { mtimeMs: one.mtimeMs, count })
+    }
+    if (count) counts.set(one.name, count)
+  }
+  return counts
 }
 
 async function publish($: any, snapshot: { sessions: unknown[]; sig: string }, held: Held, now: number) {
@@ -634,11 +685,27 @@ export async function yahRemoteEntries($: any): Promise<Entry[]> {
           waiting: one.waiting === 'question' || one.waiting === 'reply' ? one.waiting : undefined,
           closedAt: one.closedAt ?? undefined, typedAt: one.typedAt ?? undefined,
           at: isOpen ? now : one.at,
+          ...loadOf(one),
         },
       })
     }
   }
   return saneRemote($, found)
+}
+
+// Les lettres et les tâches qu'une autre machine publie pour une session, crues dans leur forme seulement.
+function loadOf(one: any): Pick<Entry, 'inbox' | 'tasks' | 'doing'> {
+  const isCount = (value: unknown, max: number) => Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= max
+  const tasks = one.tasks
+  const isTasks = !!tasks && typeof tasks === 'object' && (['in_progress', 'pending', 'to_you'] as const).every(name => isCount(tasks[name], MAX_TASKS))
+  const doing = Array.isArray(one.doing) && one.doing.length <= DOING_MAX &&
+    one.doing.every((text: unknown) => typeof text === 'string' && text.length >= 1 && text.length <= DOING_LENGTH && plainText(text) === text && !text.includes('\n'))
+    ? one.doing as string[] : undefined
+  return {
+    ...(isCount(one.inbox, MAX_INBOX) ? { inbox: one.inbox } : {}),
+    ...(isTasks ? { tasks: { in_progress: tasks.in_progress, pending: tasks.pending, to_you: tasks.to_you } } : {}),
+    ...(doing?.length ? { doing } : {}),
+  }
 }
 
 // ---------- Courrier ----------
@@ -826,11 +893,14 @@ function isCardName(name: unknown): name is string {
 function docOf(raw: any, previous: Doc | undefined): Doc | undefined {
   if (!raw || !Number.isSafeInteger(raw.version) || raw.version <= 0 || typeof raw.deleted !== 'boolean') return undefined
   if (!raw.deleted && typeof raw.body !== 'string') return undefined
-  if (typeof raw.group !== 'string' || !(raw.group === TRANSVERSE ? raw.kind === 'role' : GROUP.test(raw.group))) return undefined
+  if (typeof raw.group !== 'string' || !(raw.group === TRANSVERSE ? isRoleKind(raw.kind) : GROUP.test(raw.group))) return undefined
   let name = ''
   if (raw.kind === 'role') {
     if (!isCardName(raw.role)) return undefined
     name = raw.role.normalize('NFC')
+  } else if (raw.kind === 'situation') {
+    if (!isCardName(raw.name)) return undefined
+    name = raw.name.normalize('NFC')
   } else if (raw.kind === 'file') {
     // Un autre nom (.claude/session.json, retiré de yah) n'est pas de ceux que le mod lit.
     if (!FILES.includes(raw.name)) return undefined
@@ -917,6 +987,7 @@ async function readyClient($: any) {
 function urlOf(group: string, kind: Kind, name: string) {
   if (kind === 'role') return `/groups/${group}/roles/${encodeURIComponent(name)}`
   if (kind === 'file') return `/groups/${group}/files/${encodeURIComponent(name)}`
+  if (kind === 'situation') return `/groups/${group}/situations/${encodeURIComponent(name)}`
   return `/groups/${group}/${kind}`
 }
 

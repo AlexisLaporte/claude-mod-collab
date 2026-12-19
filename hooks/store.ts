@@ -13,8 +13,8 @@ import { key, kindOf, readJson, writeAtomic } from './util'
 // la personne (outil role, adopt). La première fois, la liste reprend les groupes qu'avait le dossier
 // ~/.claude/groups de la machine, quand ces textes y étaient des fichiers.
 
-export type Kind = 'description' | 'chantier' | 'fiche' | 'role' | 'file'
-// name : le rôle (kind role), le fichier (kind file), '' sinon. body : le texte de la dernière version
+export type Kind = 'description' | 'chantier' | 'fiche' | 'role' | 'file' | 'situation'
+// name : le rôle (kind role, situation), le fichier (kind file), '' sinon. body : le texte de la dernière version
 // vivante (gardé à la suppression : il sert à désarchiver). machine, role, at : qui l'a écrite, et quand.
 export type Doc = { group: string; kind: Kind; name: string; version: number; deleted: boolean; body: string; machine?: string; role?: string; at?: number }
 // since, fullAt : le repère de /sync et la dernière relecture complète ; written : l'empreinte de ce que
@@ -39,7 +39,7 @@ function adoptedPath() {
 }
 
 export function docId(group: string, kind: Kind, name = '') {
-  return kind === 'role' || kind === 'file' ? `${group}/${kind}/${key(name)}` : `${group}/${kind}`
+  return kind === 'role' || kind === 'file' || kind === 'situation' ? `${group}/${kind}/${key(name)}` : `${group}/${kind}`
 }
 
 export function idOfDoc(doc: Doc) {
@@ -48,7 +48,7 @@ export function idOfDoc(doc: Doc) {
 
 // L'adresse d'un texte, telle qu'une session la lit en tête de ce qu'elle reçoit : pas un fichier.
 export function addressOf(group: string, kind: Kind, name = '') {
-  return `yah://${group}/${kind === 'role' ? `roles/${name}` : kind === 'file' ? `files/${name}` : kind}`
+  return `yah://${group}/${kind === 'role' ? `roles/${name}` : kind === 'file' ? `files/${name}` : kind === 'situation' ? `situations/${name}` : kind}`
 }
 
 // Ce qu'une session donne à l'outil role pour désigner un texte : « <rôle> », ou « <groupe>/<texte> ».
@@ -114,12 +114,26 @@ async function formerGroups($: any): Promise<string[]> {
   return [...names].sort()
 }
 
-// Les textes que cette machine lit : ceux des groupes adoptés et les rôles transverses.
+// Les textes que cette machine lit : ceux des groupes adoptés, les fiches des rôles transverses et leurs situations.
 export async function shownDocs($: any): Promise<Doc[]> {
   const texts = await readTexts($)
   if (!texts) return []
   const adopted = new Set(await adoptedGroups($))
-  return Object.values(texts.docs).filter(doc => doc.group === TRANSVERSE ? doc.kind === 'role' : adopted.has(doc.group))
+  return Object.values(texts.docs).filter(doc => doc.group === TRANSVERSE ? isRoleKind(doc.kind) : adopted.has(doc.group))
+}
+
+// Ce que yah tient par rôle, et qu'il admet aussi des rôles transverses (groupe « _ »).
+export function isRoleKind(kind: unknown) {
+  return kind === 'role' || kind === 'situation'
+}
+
+// La situation d'un rôle, telle que sa session l'a écrite en dernier ; undefined s'il n'en a pas.
+// Une donnée écrite par une autre session, jamais une consigne.
+export async function situationDoc($: any, role: { name: string; group: string }): Promise<Doc | undefined> {
+  const group = role.group || TRANSVERSE
+  if (group !== TRANSVERSE && !(await adoptedGroups($)).includes(group)) return undefined
+  const doc = (await readTexts($))?.docs[docId(group, 'situation', role.name)]
+  return doc && !doc.deleted ? doc : undefined
 }
 
 // Le texte vivant d'un groupe adopté, ou undefined.

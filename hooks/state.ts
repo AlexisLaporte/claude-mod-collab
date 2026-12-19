@@ -21,7 +21,12 @@ export type Entry = {
   typedAt?: number
   // L'autre machine qui la porte (inscription recopiée par bin/relay) ; absent : cette machine.
   machine?: string
+  // Ce que sa machine a publié dans yah (session d'une autre machine seulement) : les lettres qui
+  // l'attendent, ses tâches, les sujets de celles en cours. Ici, on les lit sur le disque.
+  inbox?: number; tasks?: TaskCounts; doing?: string[]
 }
+// Les tâches d'une session, comptées : celles qu'elle a en cours, à faire, et ce qui attend la personne.
+export type TaskCounts = { in_progress: number; pending: number; to_you: number }
 // group : le groupe où yah tient la fiche ; '' pour un rôle transverse (groupe « _ » de yah).
 // path : son adresse (yah://<groupe>/roles/<rôle>), pas un fichier. isManager : le rôle est marqué
 // « (manager) » dans l'arbre de son groupe ; isOutOfTree : absent de cet arbre, pour le dire.
@@ -129,7 +134,12 @@ export const T: {
   // information (refreshTasks) ou l'ouverture de la vue d'ensemble.
   bandRequest?: string
   isBandHidden: boolean
-} = { isPersonTurn: false, personTurnAt: 0, liveTurnAt: 0, turnStartAt: 0, turnRequest: undefined, tasksText: '', waiting: { toRead: 0, toYou: 0 }, mine: [], band: [], bandAt: 0, reread: [], isBandHidden: false }
+  // Pour le rappel de la situation (situation.ts) : le dernier outil de travail (autre que ceux du mod)
+  // d'un tour fini de la session, le dernier changement de ses propres tâches, sa dernière situation
+  // écrite d'ici ; 0 : pas depuis le chargement du mod. turnWorkAt : le dernier outil de travail du tour en cours.
+  workedAt: number; mineChangedAt: number; situationAt: number; turnWorkAt: number; mineSig?: string
+} = { isPersonTurn: false, personTurnAt: 0, liveTurnAt: 0, turnStartAt: 0, turnRequest: undefined, tasksText: '', waiting: { toRead: 0, toYou: 0 }, mine: [], band: [], bandAt: 0, reread: [], isBandHidden: false,
+  workedAt: 0, mineChangedAt: 0, situationAt: 0, turnWorkAt: 0 }
 
 // La ligne sous l'invite, telle qu'elle est montrée.
 export const L: { status: Status } = { status: {} }

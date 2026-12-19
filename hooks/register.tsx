@@ -10,6 +10,7 @@ import { isStopping } from './open'
 import { machineName, writeEntry } from './registry'
 import { archiveRole, chooseRole, currentRoleText, ficheText, readRoleTasks, refreshFiche, rolesText, takeRole } from './roles'
 import { G, ROLE_TOOL, S, T, ASK_TOOL, TASK_TOOL, WRITE_TOOL, type Task } from './state'
+import { SITUATION_HELP, situationReminder, situationTool, situationsText } from './situation'
 import { statusRow, showStatus } from './status'
 import { MINE_SHOWN, bandAct, commentTask, personSays, refreshTasks, signalWaiting, taskOwner, taskTool, tasksPath, todoTool, turnEnds, turnTakes } from './tasks'
 import { where } from './terminal'
@@ -913,14 +914,16 @@ async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'role') {
       return { result: await sendMail($, String(e.to ?? ''), String(e.message ?? ''), wakeOf(e.wake)) }
     }
     if (tool === 'task') {
-      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result'])
+      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result', 'text'])
+      if (e.action === 'situation') return { result: await situationTool($, e.text === undefined ? undefined : String(e.text)) }
+      if (e.text !== undefined) throw new Error('text : seulement pour l\'action situation.')
       return { result: await todoTool($, e) }
     }
     if (tool === 'ask') {
       checkParams(e, ASK_TOOL, ['action', 'id', 'subject', 'text', 'options'])
       return { result: await taskTool($, e) }
     }
-    checkParams(e, ROLE_TOOL, ['name', 'search', 'read', 'write', 'edit', 'text', 'version', 'group', 'old_text', 'new_text', 'tasks', 'archive', 'unarchive', 'adopt', 'unadopt'])
+    checkParams(e, ROLE_TOOL, ['name', 'search', 'read', 'write', 'edit', 'text', 'version', 'group', 'old_text', 'new_text', 'tasks', 'etat', 'archive', 'unarchive', 'adopt', 'unadopt'])
     if (e.search !== undefined) return { result: await searchRoles($, String(e.search)) }
     if (e.read !== undefined) return { result: await readText($, String(e.read)) }
     if (e.write !== undefined) {
@@ -935,6 +938,7 @@ async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'role') {
     if (e.adopt !== undefined) return { result: await adoptGroup($, String(e.adopt), true) }
     if (e.unadopt !== undefined) return { result: await adoptGroup($, String(e.unadopt), false) }
     if (e.tasks !== undefined) return { result: await readRoleTasks($, String(e.tasks)) }
+    if (e.etat !== undefined) return { result: await situationsText($, String(e.etat)) }
     if (e.archive !== undefined) return { result: await archiveRole($, String(e.archive), true) }
     if (e.unarchive !== undefined) return { result: await archiveRole($, String(e.unarchive), false) }
     return { result: await takeRole($, String(e.name ?? '')) }
@@ -1049,7 +1053,7 @@ export const register: Register = on => {
     await $.tool.register({
       name: 'role',
       isDeferred: false,
-      description: 'Les rôles des sessions du poste : prendre le sien (name), chercher qui tient quoi (search), lire les tâches d\'un exécutant (tasks, pour un manager). '
+      description: 'Les rôles des sessions du poste : prendre le sien (name), chercher qui tient quoi (search), lire les tâches d\'un exécutant (tasks, pour un manager), l\'état de tout son arbre sans interrompre personne (etat, pour un manager). '
         + 'Les fiches de rôle et les textes des groupes vivent dans yah, pas dans des fichiers : les lire (read), les changer (edit : un passage ; write : tout le texte, ou un texte neuf). '
         + 'Un texte se désigne par « <rôle> » (sa fiche) ou « <groupe>/<texte> » : description (l\'arbre des rôles et ce qui est donné à tout le groupe), chantier (managers seuls), fiche (du groupe), CLAUDE.md et .mcp.json (de son dossier de travail). '
         + 'Sans nom : le rôle en place et les fiches disponibles. Avec un nom : prend ce rôle ; changer de rôle demande l\'accord de la personne. '
@@ -1068,6 +1072,7 @@ export const register: Register = on => {
           version: { type: 'number', description: 'write : la version lue par read, que ton texte remplace ; absente pour un texte neuf' },
           group: { type: 'string', description: 'write d\'une fiche neuve : son groupe (« _ » : transverse) ; défaut, celui de la session' },
           tasks: { type: 'string', description: 'Au lieu de prendre un rôle : la liste de tâches de ce rôle, en lecture seule. Réservé au manager d\'un groupe (« (manager) » dans son arbre), pour un rôle sous lui dans l\'arbre, directement ou non' },
+          etat: { type: 'string', description: 'Au lieu de prendre un rôle : l\'état des rôles sous toi dans l\'arbre, toutes machines, en un appel (vide : tous ; un nom : ce rôle, ou le tien) : session ouverte ou fermée, machine, lettres en attente, tâches, et la situation que chacune écrit (outil task, action situation). Réservé au manager pour les autres rôles' },
           archive: { type: 'string', description: 'Au lieu de prendre un rôle : archive ce rôle sur toutes les machines (la personne confirme) ; sa session ne s\'ouvre plus, ne se réveille plus, ne reçoit plus de messages ; yah garde sa fiche' },
           unarchive: { type: 'string', description: 'Au lieu de prendre un rôle : remet ce rôle archivé en service (la personne confirme)' },
           adopt: { type: 'string', description: 'Au lieu de prendre un rôle : adopte ce groupe de yah sur cette machine (la personne confirme) : ses rôles y deviennent disponibles, ses textes des consignes' },
@@ -1081,16 +1086,17 @@ export const register: Register = on => {
       description: 'Tes tâches, remises sous tes yeux à chaque tour ; celles que tu crées s\'affichent au-dessus de l\'invite de la personne, ses messages non. '
         + 'Chaque message qu\'elle tape y entre comme demande, et se ferme seul à la fin du tour qui y répond s\'il est encore à faire. '
         + 'Un travail qui dure : découpe-le en tâches (create), à l\'impératif et dans tes mots, passe chacune en cours puis faite (completed) ; dropped si tu y renonces. '
-        + 'Ce que tu attends de la personne : l\'outil ' + ASK_TOOL + ', pas celui-ci. create, update, list, get.',
+        + 'Ce que tu attends de la personne : l\'outil ' + ASK_TOOL + ', pas celui-ci. create, update, list, get. ' + SITUATION_HELP,
       inputSchema: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['create', 'update', 'list', 'get'], description: 'Défaut : list' },
+          action: { type: 'string', enum: ['create', 'update', 'list', 'get', 'situation'], description: 'Défaut : list' },
           id: { type: 'number', description: 'update, get : le numéro' },
           subject: { type: 'string', description: 'create : la tâche en une ligne, à l\'impératif, lisible par la personne sans le fil' },
           description: { type: 'string', description: 'create : le détail, si besoin' },
           status: { type: 'string', enum: ['pending', 'in_progress', 'completed', 'dropped'], description: 'create (défaut pending), update' },
           result: { type: 'string', description: 'update : ce qui a été fait, ou pourquoi tu y renonces' },
+          text: { type: 'string', description: 'situation : ta situation, qui remplace la précédente ; absent, la rend' },
         },
       },
     })
@@ -1158,6 +1164,8 @@ export const register: Register = on => {
   // Ceux d'un sous-agent ne disent rien de la session : ils ne touchent pas à son inscription.
   on('tool.call', async ($, e, next) => {
     if (e.agentId !== undefined) return next(e)
+    // Un tour de travail : un outil autre que ceux du mod (le rappel de la situation, situation.ts).
+    if (!/^mcp__(collab|session)__/.test(String(e.tool))) T.turnWorkAt = await $.clock.now()
     const isAsking = e.tool === 'AskUserQuestion' || e.tool === 'ExitPlanMode'
     S.askingSince = isAsking ? await $.clock.now() : undefined
     await writeEntry($).catch(() => undefined)
@@ -1194,6 +1202,8 @@ export const register: Register = on => {
     if (G.directory) added.push({ path: G.directory.path, kind: 'user', content: G.directory.text })
     if (G.chantier?.text) added.push({ path: G.chantier.path, kind: 'user', content: G.chantier.text })
     if (T.tasksText) added.push({ path: tasksPath(taskOwner()).replace(/\.json$/, '.md'), kind: 'user', content: T.tasksText })
+    const reminder = await situationReminder($).catch(() => undefined)
+    if (reminder) added.push({ ...reminder, kind: 'user' })
     const below: readonly any[] = out.instructionFiles ?? e.instructionFiles ?? []
     const files = [...below.filter((one: any) => !added.some(mine => mine.path === one.path)), ...added]
     injected = files.map((one: any) => ({ path: one.path, kind: one.kind, content: one.content, ...(one.parent ? { parent: one.parent } : {}) }))
@@ -1207,6 +1217,7 @@ export const register: Register = on => {
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       S.busy = true
+      T.turnWorkAt = 0
       T.turnStartAt = await $.clock.now()
       await writeEntry($).catch(() => undefined)
       // Un tour qui part d'une demande mise en file pendant le précédent est un tour de la personne,
@@ -1229,6 +1240,8 @@ export const register: Register = on => {
       // Un tour ouvert par le courrier d'une autre session a répondu à elle, pas à la personne.
       S.doneAt = e.reason === 'aborted' || S.isMailTurn ? undefined : await $.clock.now()
       S.lastTurnAt = await $.clock.now()
+      if (T.turnWorkAt) T.workedAt = T.turnWorkAt
+      T.turnWorkAt = 0
       await writeEntry($).catch(() => undefined)
       const since = await read($, personTurn)
       T.isPersonTurn = since > 0
