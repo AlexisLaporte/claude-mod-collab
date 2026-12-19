@@ -94,14 +94,11 @@ async function placed($: any, path: string): Promise<string | undefined> {
   }
 }
 
-// Le dossier des groupes, résolu (~/.claude/groups est d'ordinaire un lien), gardé pour ce dossier.
-let realGroups = { dir: '', real: undefined as string | undefined }
+// Le dossier des groupes, résolu à chaque appel : un lien (~/.claude/groups vers un dépôt) peut devenir
+// un vrai dossier, ou l'inverse, sans que la session redémarre.
 async function realGroupsDir($: any): Promise<string | undefined> {
-  if (realGroups.dir !== G.groupsDir) {
-    const real: string | undefined = (await $.fs.stat(G.groupsDir, { resolve: true }).catch(() => undefined))?.realPath
-    realGroups = { dir: G.groupsDir, real: real?.replace(/\/$/, '') }
-  }
-  return realGroups.real
+  const real: string | undefined = (await $.fs.stat(G.groupsDir, { resolve: true }).catch(() => undefined))?.realPath
+  return real?.replace(/\/$/, '')
 }
 
 // Le refus d'un Write, Edit ou MultiEdit sur le chantier d'un groupe dont le rôle de la
