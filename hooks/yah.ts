@@ -1021,7 +1021,7 @@ async function sessionFile($: any, group: string, root: string) {
   const made = await $.process.run(['mkdir', '-p', `${root}/.claude`])
   if (made.exitCode !== 0) throw new Error(`${root}/.claude n'a pas pu être créé (${clip(made.stderr, DETAIL_MAX)})`)
   if ((await realOf($, `${root}/.claude`)) !== `${root}/.claude`) throw new Error(`${root}/.claude mène hors du dossier de travail`)
-  await writeAtomic($, path, `${JSON.stringify({ group })}\n`)
+  await writeAtomic($, path, `${JSON.stringify({ group })}\n`, WORK_MODE)
   await logLine($, `yah : ${path} écrit (groupe « ${group} »)`)
 }
 
@@ -1061,6 +1061,9 @@ async function placeOf($: any, path: string, root: string): Promise<{ real: stri
   if (!real || !real.startsWith(`${root}/`) || stat.kind !== 'file') return { refusal: `${path} mène hors du dossier de travail, ou n'est pas un fichier` }
   return { real, text: String(await $.fs.read(real)), isLink: !!stat.isLink }
 }
+
+// Les fichiers d'un dossier de travail, lus comme ceux qu'on y écrit à la main ; rien de secret n'y passe (fileRefusal).
+const WORK_MODE = '644'
 
 async function setAside($: any, folder: string, name: string, text: string) {
   const base = `${folder}/_${name}.ecrase-${stamp(await $.clock.now())}`
@@ -1121,7 +1124,7 @@ async function syncFile($: any, texts: Texts, group: string, name: string, place
     return
   }
   const aside = isChanged ? await setAside($, place.root, name, local.text!) : undefined
-  await writeAtomic($, local.real, doc.body)
+  await writeAtomic($, local.real, doc.body, WORK_MODE)
   texts.written[id] = hashOf(doc.body)
   if (aside) await alert($, `${label} : la copie d'ici ne disait pas ce que yah tient ; remplacée par la ${originOf(doc)}, la sienne gardée dans ${aside}. Ce fichier se change par l'outil role (edit ou write « ${group}/${name} »).`)
 }

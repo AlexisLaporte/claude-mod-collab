@@ -21,11 +21,16 @@ export function plainText(text: string) {
 // Écrit un fichier d'un coup : un fichier temporaire, puis renommé. Une extinction
 // en pleine écriture laisse l'ancien contenu, jamais un fichier vide ou tronqué
 // (le registre et les lettres sont lus par toutes les sessions).
-export async function writeAtomic($: any, path: string, text: string) {
+// mode : celui du fichier écrit (chmod), sinon celui que donne $.fs.write (600).
+export async function writeAtomic($: any, path: string, text: string, mode?: string) {
   // Propre à chaque écriture, dans le dossier de la cible (mv reste un renommage) : deux processus
   // peuvent tenir la même conversation (un réveil en double), et un même processus écrire deux fois à la fois.
   const temp = `${path}.tmp-${S.pid ?? 'x'}-${crypto.randomUUID().slice(0, 8)}`
   await $.fs.write(temp, text)
+  if (mode) {
+    const changed = await $.process.run(['chmod', mode, temp])
+    if (changed.exitCode !== 0) throw new Error(`${path} : mode ${mode} refusé (${changed.stderr.trim()})`)
+  }
   const moved = await $.process.run(['mv', '-f', temp, path])
   if (moved.exitCode !== 0) throw new Error(`${path} : écriture refusée (${moved.stderr.trim()})`)
 }
