@@ -10,7 +10,7 @@ import { showStatus } from './status'
 import { refreshTasks } from './tasks'
 import { terminal, where } from './terminal'
 import { CHUNK, lastTitle } from './util'
-import { yahBeat } from './yah'
+import { flushOwn, yahBeat } from './yah'
 
 // ---------- Battement ----------
 
@@ -94,6 +94,9 @@ async function tickSteps($: any) {
   await showStatus($)
   await step($, 'refreshTasks')
   await refreshTasks($)
+  await step($, 'flushOwn')
+  // La file de la session : seule elle renvoie ce qu'elle a écrit ; une erreur ne retient pas le reste.
+  await flushOwn($).catch((err: any) => tellOnce($, `collab, file du courrier : ${err?.message ?? err}`))
   await step($, 'syncBand')
   // Une erreur ici (des liens illisibles) ne doit retenir ni le courrier ni le bail : dite, une fois.
   await syncBand($).catch((err: any) => tellOnce($, `collab, bandeau et yah : ${err?.message ?? err}`))

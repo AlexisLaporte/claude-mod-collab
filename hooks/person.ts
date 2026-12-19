@@ -104,8 +104,8 @@ async function answerTask($: any, id: number, answer: string | undefined): Promi
   return answer === undefined ? undefined : `- #${id} « ${task.subject} » : ${answer}`
 }
 
-// La réponse ou la fermeture, dans yah ; sans attendre (le bandeau ne reste pas suspendu au réseau),
-// yah injoignable : la réponse attend dans la file ; un refus est dit en toast.
+// La réponse ou la fermeture, dans yah ; sans attendre (le bandeau ne reste pas suspendu au réseau).
+// Elle ne passe jamais par la file : yah injoignable, ou un refus, est dit en toast.
 async function toYah($: any, mail: number, task: Task, answer: string | undefined) {
   try {
     // Le lien vient d'un fichier du poste : avant de parler au nom de la personne, yah doit confirmer
@@ -113,6 +113,10 @@ async function toYah($: any, mail: number, task: Task, answer: string | undefine
     const asked = await yahMessage($, mail)
     if (!asked.to?.person || !(asked.fromSid === S.sid || (S.role && asked.from === S.role))) {
       throw new Error(`le message ${mail} relié à #${task.id} n'est pas une question de cette session à la personne : rien n'est parti`)
+    }
+    // yah n'admet du bandeau que les réponses aux questions de sa machine.
+    if (asked.fromMachine !== S.machine) {
+      throw new Error(`la question ${mail} vient de la machine ${asked.fromMachine} : réponds sur https://yah.oto.zone/boite ; rien n'est parti`)
     }
     if (answer === undefined || answer === NO_ANSWER) {
       await yahGesture($, mail, 'close', 'bandeau')

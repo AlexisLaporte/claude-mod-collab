@@ -4,7 +4,7 @@ import { entries, inboxDir, isAlive, who } from './registry'
 import { MAIL_KINDS, ROLE_TOOL, S, WRITE_TOOL } from './state'
 import type { Entry, Letter, MailKind, Wake } from './state'
 import { clip, hhmm, key, plainText, readJson, since, writeAtomic } from './util'
-import { PERSON, mailDelivery, yahGesture, yahRead, yahSend, yahSoon } from './yah'
+import { PERSON, alertOnce, letterOf, logOnce, mailDelivery, yahGesture, yahRead, yahSend, yahShown, yahSoon } from './yah'
 
 // ---------- Courrier entre sessions ----------
 // Une session écrit à une autre par son rôle ou son identifiant, ouverte ou fermée, sur n'importe
@@ -238,6 +238,45 @@ async function inboxLetters($: any): Promise<{ path: string; letter: Letter }[]>
   return found.sort((a, b) => a.letter.id - b.letter.id)
 }
 
+// Les lettres que yah a confirmées à cette session (numéro → empreinte). Un fichier de la boîte n'est
+// qu'un dépôt sur le poste, que toute session de la machine peut écrire : une lettre n'est annoncée,
+// remise ni lue qu'une fois que yah la montre à cette session, adressée à elle (ou à son rôle), telle
+// quelle. yah injoignable, elle attend ; démentie, elle est mise de côté et dite.
+const confirmed = new Map<number, string>()
+
+function printOf(letter: Letter) {
+  return JSON.stringify([letter.id, letter.from, letter.channel, letter.fromMachine ?? '', letter.fromSid ?? '', letter.fromName ?? '',
+    letter.kind, letter.subject, letter.text, letter.replyTo ?? null, letter.options ?? null, letter.choice ?? null])
+}
+
+async function confirmLetters($: any, found: { path: string; letter: Letter }[]) {
+  const kept: { path: string; letter: Letter }[] = []
+  for (const one of found) {
+    const print = printOf(one.letter)
+    if (confirmed.get(one.letter.id) === print) {
+      kept.push(one)
+      continue
+    }
+    let shown: any
+    try {
+      shown = await yahShown($, one.letter.id)
+    } catch (err: any) {
+      await logOnce($, `yah : lettre n° ${one.letter.id} pas encore confirmée, elle attend (${clip(err?.message ?? err, 200)})`)
+      continue
+    }
+    const to = shown?.to ?? {}
+    const isMine = !!shown && to.person !== true && (to.sid === S.sid || (!!S.role && typeof to.role === 'string' && key(to.role) === key(S.role)))
+    if (isMine && printOf(letterOf(shown, 0)) === print) {
+      confirmed.set(one.letter.id, print)
+      kept.push(one)
+      continue
+    }
+    await $.process.run(['mv', '-f', one.path, `${one.path}.refuse`])
+    await alertOnce($, `lettre n° ${one.letter.id} dans la boîte de « ${S.role ?? S.sid.slice(0, 8)} » : yah ne la confirme pas${shown ? ' telle quelle' : ''} ; jamais remise, mise de côté dans ${one.path}.refuse.`)
+  }
+  return kept
+}
+
 // Ce qui devient un tour maintenant : rien en pause. Hors pause : ce qui est remis, l'annonce échue,
 // et ce qui avait été relevé pendant une pause, une fois qu'un relevé plus récent de la remise la
 // dit levée (sans relevé sûr, il attend).
@@ -272,7 +311,8 @@ function letterText(letter: Letter, now: number) {
   const subject = plainText(letter.subject).replace(/\s+/g, ' ')
   if (letter.from === PERSON) {
     const about = letter.replyTo ? ` au message ${letter.replyTo}` : ''
-    return `[${KIND_LABEL[letter.kind]} n° ${letter.id}] de la personne${about}, par ${CHANNEL_LABEL[letter.channel] ?? letter.channel}${when} : « ${subject} »\n${letter.text}`
+    const machine = letter.channel === 'bandeau' && letter.fromMachine ? ` de ${letter.fromMachine}` : ''
+    return `[${KIND_LABEL[letter.kind]} n° ${letter.id}] de la personne${about}, par ${CHANNEL_LABEL[letter.channel] ?? letter.channel}${machine}${when} : « ${subject} »\n${letter.text}`
   }
   const head = `[${KIND_LABEL[letter.kind]} n° ${letter.id}${letter.replyTo ? `, en réponse au n° ${letter.replyTo}` : ''}]`
   const answer = `y répondre : outil ${WRITE_TOOL}, kind « reponse », reply_to ${letter.id}`
@@ -296,7 +336,7 @@ export async function refreshMail($: any): Promise<{ path: string; letter: Lette
   const echoes = all.filter(one => one.letter.kind === 'reponse' && one.letter.from === PERSON && known.includes(one.letter.id))
   for (const one of echoes) await drop($, one.path)
   yahRead($, echoes.map(one => one.letter.id))
-  const kept = all.filter(one => !echoes.includes(one))
+  const kept = await confirmLetters($, all.filter(one => !echoes.includes(one)))
   const delivery = await mailDelivery($)
   const due = kept.filter(one => isDue(one.letter, now, delivery))
   await refreshAnnounced($, kept.filter(one => !due.includes(one)).map(one => one.letter), !!delivery?.paused, now)
@@ -350,8 +390,10 @@ async function refreshAnnounced($: any, letters: Letter[], isPaused: boolean, no
 // L'outil send, action read : le message entier, retiré de la boîte et marqué lu dans yah.
 export async function readMail($: any, id: unknown): Promise<string> {
   const wanted = Number(id)
-  const found = (await inboxLetters($)).find(one => one.letter.id === wanted)
-  if (!found) throw new Error(`Pas de message n° ${id} dans ta boîte : déjà lu, ou remis comme un tour.`)
+  const inBox = (await inboxLetters($)).find(one => one.letter.id === wanted)
+  if (!inBox) throw new Error(`Pas de message n° ${id} dans ta boîte : déjà lu, ou remis comme un tour.`)
+  const [found] = await confirmLetters($, [inBox])
+  if (!found) throw new Error(`Message n° ${id} pas encore confirmé par yah (injoignable, ou démenti) : non lu.`)
   await $.fs.remove(found.path)
   yahRead($, [wanted])
   await refreshMail($)
