@@ -4,7 +4,7 @@ import { SHORT, entries, inboxDir, isAlive, outboxDir, remoteEntries, who } from
 import { ROLE_TOOL, S } from './state'
 import type { Entry, Letter, Role, Wake } from './state'
 import { key, plainText, readJson, since, writeAtomic } from './util'
-import { yahMail, yahRefusal, yahRemoteEntries, yahState } from './yah'
+import { roleReservedElsewhere, yahMail, yahMailReserved, yahRefusal, yahRemoteEntries, yahState } from './yah'
 
 // ---------- Courrier entre sessions ----------
 // Une session écrit à une autre par son nom ou son rôle, ouverte ou fermée :
@@ -141,6 +141,13 @@ export async function sendMail($: any, to: string, text: string, wake: Wake | un
   if (!text.trim()) throw new Error('Message vide.')
   const archivedAsked = await archivedNamed($, to.trim().replace(/^@/, ''))
   if (archivedAsked) throw new Error(`Le rôle « ${archivedAsked.name} » est archivé : message refusé, il ne sera pas lu. Le désarchiver : outil ${ROLE_TOOL}, paramètre « unarchive ».`)
+  // Un rôle d'un groupe réservé à une autre machine : jamais en local, même si une session d'ici s'en
+  // dit (« rôle@machine » compris) ; par yah seulement, qui ne le remet qu'à la machine réservée.
+  // Un rôle sans fiche que l'arbre d'un groupe réservé nomme l'est aussi.
+  const askedName = to.trim().replace(/^@/, '').replace(/@[^@]*$/, '').trim()
+  const askedRole = await findRole($, askedName)
+  const reserved = askedName && await roleReservedElsewhere($, askedRole?.name ?? askedName, askedRole?.group)
+  if (reserved) return mailReserved($, askedRole?.name ?? askedName.normalize('NFC'), reserved, text, wake)
   const target = await findTarget($, to).catch(async (err: Error) => {
     const role = await findRole($, to.trim().replace(/^@/, ''))
     // yah refusé : la session du rôle est peut-être sur une autre machine, la boîte du rôle ici l'ignorerait.
@@ -148,6 +155,10 @@ export async function sendMail($: any, to: string, text: string, wake: Wake | un
     return role
   })
   if (!('sid' in target)) return mailToRole($, target, text, wake)
+  // Une session désignée par son identifiant, qui se dit d'un rôle réservé ailleurs : de même.
+  const targetRole = target.role ? await findRole($, target.role) : undefined
+  const targetReserved = target.role && await roleReservedElsewhere($, targetRole?.name ?? target.role, targetRole?.group)
+  if (targetReserved) return mailReserved($, targetRole?.name ?? target.role!, targetReserved, text, wake)
   const archivedTarget = await archivedOf($, target)
   if (archivedTarget) throw new Error(`« ${who(target)} » tient le rôle archivé « ${archivedTarget.name} » : message refusé, il ne sera pas lu.`)
   if (target.machine) return mailToMachine($, target, text, wake)
@@ -165,6 +176,11 @@ export async function sendMail($: any, to: string, text: string, wake: Wake | un
   if (!isWaking) return `« ${who(target)} » est fermée : le message l'attend et sera lu à sa réouverture.`
   if (wake === 'background') return wakeInBackground($, target)
   return `« ${who(target)} » était fermée. ${await reopen($, [target])} Elle lira le message en démarrant.`
+}
+
+async function mailReserved($: any, role: string, machine: string, text: string, wake: Wake | undefined) {
+  if ((await yahState($)) !== 'ready') throw new Error(`Le rôle « ${role} » est réservé à la machine ${machine} : une lettre pour lui ne part que par yah, et le client yah d'ici ne répond pas (${yahRefusal() || 'coupé'}). Rien n'est parti.`)
+  return yahMailReserved($, role, machine, text, wake)
 }
 
 // Un rôle qui a une fiche mais aucune session : la lettre attend dans sa boîte.

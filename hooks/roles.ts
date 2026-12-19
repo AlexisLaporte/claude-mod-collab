@@ -8,7 +8,7 @@ import { TRANSVERSE } from './store'
 import { twinLabel, twinOf } from './twins'
 import { moveTasksToRole, refreshTasks, roleTasksText } from './tasks'
 import { key } from './util'
-import { yahDelete, yahLastLive, yahPut } from './yah'
+import { roleReservedElsewhere, yahDelete, yahLastLive, yahPut } from './yah'
 
 // ---------- Rôles ----------
 // Prendre, créer, archiver un rôle ; la fiche de la session. Les fiches vivent dans yah (cards.ts).
@@ -152,8 +152,11 @@ async function createRole($: any, name: string) {
 export async function chooseRole($: any, asked: string): Promise<string> {
   const name = asked.trim()
   if (!name) return ''
-  const role = (await findRole($, name))?.name
+  const found = await findRole($, name)
+  const role = found?.name
   if (!role && (await archivedNamed($, name))) return `Le rôle « ${name} » est archivé : rien n'est changé.`
+  const reserved = await roleReservedElsewhere($, role ?? name, found?.group)
+  if (reserved) return `Le rôle « ${role ?? name} » est d'un groupe réservé à la machine ${reserved} : il ne se prend que là-bas ; rien n'est changé.`
   if (role) {
     // Déjà ouvert ailleurs : la personne tranche avant, les messages iraient à l'une ou l'autre.
     const twin = await twinOf($, role, true)
@@ -197,6 +200,8 @@ export async function takeRole($: any, asked: string): Promise<string> {
   }
   const role = await findRole($, name)
   if (!role && (await archivedNamed($, name))) throw new Error(`Le rôle « ${name} » est archivé : le désarchiver d'abord (paramètre « unarchive »).`)
+  const reserved = await roleReservedElsewhere($, role?.name ?? name, role?.group)
+  if (reserved) throw new Error(`Le rôle « ${role?.name ?? name} » est d'un groupe réservé à la machine ${reserved} : il ne se prend que là-bas.`)
   if (!role) {
     const group = newGroupOf(all)
     throw new Error(`Pas de fiche « ${name} ». Rédige-la avec la personne, ${howToWrite(all, name, group)}\n\n${howToSave(name, group, 'son accord')} Puis rappelle cet outil avec name « ${name} ».`)

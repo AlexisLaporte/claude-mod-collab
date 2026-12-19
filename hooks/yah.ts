@@ -1,5 +1,6 @@
 import { MACHINE, SHORT, SID, entries, inboxDir, isAlive, isWaiting, saneRemote, who } from './registry'
-import { FILES, GROUP, GROUP_KINDS, TRANSVERSE, adoptedGroups, docId, idOfDoc, isRoleKind, originOf, textsPath } from './store'
+import { parseGroup } from './groups'
+import { FILES, GROUP, GROUP_KINDS, TRANSVERSE, addressOf, adoptedGroups, docId, idOfDoc, isRoleKind, originOf, readTexts, textsPath } from './store'
 import type { Doc, Kind, Texts } from './store'
 import { S } from './state'
 import type { Entry, Letter, TaskCounts, Wake } from './state'
@@ -532,6 +533,7 @@ async function leaderCycle($: any, now: number) {
       [isPull, () => pullSessions($, held, now)],
       [isPull, () => pullMail($, held, now)],
       [isPull, () => syncTexts($, held, now)],
+      [isPull, () => pullReservations($, held)],
     ]
     const failures: unknown[] = []
     for (const [isDue, step] of steps) {
@@ -708,6 +710,63 @@ function loadOf(one: any): Pick<Entry, 'inbox' | 'tasks' | 'doing'> {
   }
 }
 
+// ---------- Groupes réservés ----------
+// Un groupe peut être réservé à une machine (décision de la personne du 19/12/2026) : yah refuse
+// alors tout ce qui part, d'une autre machine, sous un de ses rôles, et ne remet une lettre pour un de
+// ses rôles qu'à la machine réservée. Le mod n'en prend pas le rôle ailleurs (roles.ts) et ne remet
+// jamais en local une lettre pour un tel rôle (mail.ts). La liste est relevée avec le reste, dans
+// yah/reservations.json ; sans client, aucune réservation n'est connue (ni rôles ni courrier de yah).
+
+function reservationsPath() {
+  return `${dir()}/reservations.json`
+}
+
+async function pullReservations($: any, held: Held) {
+  const reply = await call($, 'GET', '/reservations', { held })
+  const list = reply.body?.reservations
+  if (reply.status !== 200 || !Array.isArray(list) || !list.every((one: any) => typeof one?.group === 'string' && GROUP.test(one.group) && typeof one?.machine === 'string' && MACHINE.test(one.machine))) {
+    throw new Error(`GET /reservations : réponse inattendue (${reply.status}) : ${detailOf(reply)}`)
+  }
+  await writeAtomic($, reservationsPath(), JSON.stringify({ source: source(), reservations: list.map((one: any) => ({ group: one.group, machine: one.machine })) }))
+}
+
+// Les groupes réservés à une autre machine que celle-ci, groupe → machine. Le cache d'un autre serveur
+// ou d'une autre machine ne vaut pas ; client refusé, le dernier relevé vaut encore.
+async function reservedAway($: any): Promise<Map<string, string>> {
+  const away = new Map<string, string>()
+  if ((await yahState($)) === 'absent') return away
+  const cache = await readJson($, reservationsPath())
+  if (!Array.isArray(cache?.reservations) || (Y.config && cache.source !== source())) return away
+  const here = Y.config?.machine ?? (typeof cache.source === 'string' ? cache.source.split('|').pop() : undefined)
+  for (const one of cache.reservations) {
+    if (typeof one?.group === 'string' && typeof one?.machine === 'string' && one.machine !== here) away.set(one.group, one.machine)
+  }
+  return away
+}
+
+// La machine à laquelle ce groupe est réservé, si ce n'est pas celle-ci ; undefined sinon.
+export async function reservedElsewhere($: any, group: string | undefined): Promise<string | undefined> {
+  if (!group || group === TRANSVERSE) return undefined
+  return (await reservedAway($)).get(group)
+}
+
+// La machine à laquelle ce rôle est réservé, si ce n'est pas celle-ci. Comme yah : le groupe de sa
+// fiche l'emporte ; sans fiche, le rôle est réservé dès que l'arbre d'un groupe réservé le nomme,
+// que ce groupe soit adopté ici ou non. Un arbre illisible lève une erreur : on ne sait pas trancher.
+export async function roleReservedElsewhere($: any, name: string, ficheGroup: string | undefined): Promise<string | undefined> {
+  if (ficheGroup !== undefined) return reservedElsewhere($, ficheGroup)
+  const away = await reservedAway($)
+  if (!away.size) return undefined
+  const docs = (await readTexts($))?.docs ?? {}
+  for (const [group, machine] of away) {
+    const doc = docs[docId(group, 'description')]
+    if (!doc || doc.deleted) continue
+    const tree = parseGroup(group, addressOf(group, 'description'), doc.body)
+    if (tree.members.some(member => key(member) === key(name))) return machine
+  }
+  return undefined
+}
+
 // ---------- Courrier ----------
 
 function uncertainPath() {
@@ -739,11 +798,27 @@ async function noteUncertain($: any, digest: string, key: string | undefined, no
 // la destinataire choisie ici (findTarget), sans que yah en choisisse une autre.
 export async function yahMail($: any, target: Entry, text: string, wake: Wake | undefined): Promise<string> {
   const where = `« ${who(target)} » sur ${target.machine}`
+  const reply = await postLetter($, target.sid, false, text, where)
+  const state = reply.body?.to?.open ? `${where} (ouverte) : elle le lira à son prochain moment libre` : `${where} est fermée : elle le lira à sa réouverture`
+  return `Envoyé par yah à ${state}. Sa machine relève son courrier toutes les 30 s environ.` +
+    (wake ? ' Pas de réveil possible d\'une machine à l\'autre pour l\'instant.' : '')
+}
+
+// Une lettre pour un rôle d'un groupe réservé à une autre machine : par yah seulement, adressée au
+// rôle, que yah ne remet qu'à une session de la machine réservée, ou garde dans la boîte du rôle (hold).
+export async function yahMailReserved($: any, role: string, machine: string, text: string, wake: Wake | undefined): Promise<string> {
+  const where = `« ${role} » (rôle réservé à la machine ${machine})`
+  await postLetter($, role, true, text, where)
+  return `Envoyé par yah à ${where} : yah ne le remet qu'à sa session sur ${machine}, ou le garde pour elle si elle n'est pas ouverte.` +
+    (wake ? ' Pas de réveil possible d\'une machine à l\'autre.' : '')
+}
+
+async function postLetter($: any, to: string, hold: boolean, text: string, where: string): Promise<Reply> {
   if (!Y.config) throw new Error(`Lettre non envoyée à ${where} : ${Y.told || 'le client yah est coupé.'} Rien n'est parti, et le relais ne sert pas tant que ${configPath()} existe.`)
   const bytes = utf8Length(text)
   if (bytes > MAX_TEXT) throw new Error(`Lettre pour ${where} trop longue : ${bytes} octets UTF-8, yah en prend ${MAX_TEXT} au plus. Rien n'est parti.`)
   const fromName = S.name && SHORT.test(S.name) ? S.name : undefined
-  const body = { to: target.sid, text, ...(fromName ? { fromName } : {}) }
+  const body = { to, text, ...(fromName ? { fromName } : {}), ...(hold ? { hold: true } : {}) }
   const now = await $.clock.now()
   const digest = hashOf(JSON.stringify(body))
   const { key: idempotencyKey, isRetry } = await letterKey($, digest, now)
@@ -760,9 +835,7 @@ export async function yahMail($: any, target: Entry, text: string, wake: Wake | 
   }
   if (isRetry) await noteUncertain($, digest, undefined, now)
   if (reply.status !== 201) throw new Error(`Lettre pour ${where} refusée par yah (${reply.status}) : ${detailOf(reply)}`)
-  const state = reply.body?.to?.open ? `${where} (ouverte) : elle le lira à son prochain moment libre` : `${where} est fermée : elle le lira à sa réouverture`
-  return `Envoyé par yah à ${state}. Sa machine relève son courrier toutes les 30 s environ.` +
-    (wake ? ' Pas de réveil possible d\'une machine à l\'autre pour l\'instant.' : '')
+  return reply
 }
 
 function mailPath() {
