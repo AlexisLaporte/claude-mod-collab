@@ -73,10 +73,11 @@ def where():
     if not value or not pane:
         return
     socket, server = value.split(",")[:2]
-    session, window, index = tmux(socket, "display-message", "-p", "-t", pane, "#{session_id}\t#{window_id}\t#{window_index}").strip().split("\t")
+    session, window, index, attached = tmux(socket, "display-message", "-p", "-t", pane, "#{session_id}\t#{window_id}\t#{window_index}\t#{session_attached}").strip().split("\t")
     start = started(server)
     place = {"socket": socket, "server": server, "started": start, "session": session, "window": window}
-    print(json.dumps({"place": place, "window": f"tmux:{socket}#{start}#{session}", "order": int(index)}))
+    # Visible : un client tmux est attaché à sa session (un onglet de Kitty VPS, par exemple).
+    print(json.dumps({"place": place, "window": f"tmux:{socket}#{start}#{session}", "order": int(index), "visible": int(attached) > 0}))
 
 
 def close(place):

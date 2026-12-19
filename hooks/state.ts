@@ -7,7 +7,9 @@
 
 // Où tourne une session, selon l'adaptateur : « place » lui est opaque et lui
 // revient tel quel ; « window » nomme la fenêtre ; « order » range les onglets.
-export type Place = { place: unknown; window: string; order: number }
+// visible : la session est sous les yeux de la personne (tmux : un client attaché à sa session ;
+// kitty : sa fenêtre existe) ; absent, l'adaptateur ne le sait pas.
+export type Place = { place: unknown; window: string; order: number; visible?: boolean }
 export type Entry = {
   sid: string; name?: string; role?: string; group?: string; cwd: string
   profile: string; transcript: string; term?: Place; at: number; busy: boolean; closedAt?: number

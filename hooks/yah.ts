@@ -594,6 +594,8 @@ function sessionOf(entry: Entry, now: number) {
     closedAt: time(entry.closedAt) ?? (isOpen ? null : Math.round(entry.at)),
     at: Math.round(entry.at),
     typedAt: time(entry.typedAt),
+    // Affichée chez la personne (onglet tmux attaché, fenêtre kitty) ; absent : inconnu, ou fermée.
+    visible: isOpen && typeof entry.term?.visible === 'boolean' ? entry.term.visible : undefined,
   }
 }
 

@@ -54,7 +54,8 @@ def where():
             if any(one["id"] == win for one in tab["windows"]):
                 start = started(os.environ.get("KITTY_PID", ""))
                 place = {"listen": listen, "win": win, "os": os_window["id"], "tabIndex": index, "started": start}
-                print(json.dumps({"place": place, "window": f"{listen}#{start}#{os_window['id']}", "order": index}))
+                # Visible : sa fenêtre kitty existe.
+                print(json.dumps({"place": place, "window": f"{listen}#{start}#{os_window['id']}", "order": index, "visible": True}))
                 return
 
 

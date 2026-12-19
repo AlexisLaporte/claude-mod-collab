@@ -107,7 +107,7 @@ export async function sendMail($: any, asked: Sent): Promise<string> {
   if (kind === 'reponse') {
     const replyTo = Number(asked.replyTo)
     if (!Number.isSafeInteger(replyTo) || replyTo <= 0) throw new Error('Une réponse se donne avec reply_to : le numéro du message auquel tu réponds (dans son en-tête), sans to.')
-    if (to) throw new Error('Une réponse part vers qui t\'a écrit : pas de to, seulement reply_to.')
+    if (to) throw new Error('Une réponse part vers qui t\'a écrit : pas de to (ou to vide, si ton outil l\'exige encore), seulement reply_to.')
     if (asked.wake) throw new Error('Pas de réveil pour une réponse.')
     const reply = await yahSend($, { kind, subject, text, replyTo }, `la réponse au message ${replyTo}`)
     return reply ? `Réponse au message ${replyTo} envoyée par yah.` : queuedText('la réponse')
