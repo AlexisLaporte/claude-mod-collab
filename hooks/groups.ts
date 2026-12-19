@@ -1,19 +1,18 @@
+import { addressOf, adoptedGroups, groupDoc, textsStamp } from './store'
 import { G, S } from './state'
 import type { Group } from './state'
-import { findUp, isFiche, key, readJson } from './util'
+import { findUp, key, readJson } from './util'
 
 // ---------- Groupes ----------
-// Un groupe est un fichier « <groupe>.md » du dossier des groupes (SESSION_GROUPS_DIR,
-// sinon ~/.claude/groups), propre au poste :
-// - « Fiches : » les dossiers des fiches de ses rôles, séparés par des virgules
-//   (une nouvelle fiche va dans le premier) ;
+// Un groupe est la description que yah en tient (store.ts), pour un groupe que cette machine a adopté :
 // - l'arbre, une liste à puces indentée : chaque rôle sous son superviseur ; une
 //   racine suivie de « (groupe X) » est un superviseur membre d'un autre groupe ;
 //   un rôle suivi de « (manager) » est manager du groupe : il tient son chantier
 //   (chantier.ts) et lit les tâches de ceux qui sont sous lui dans l'arbre ;
-// - sous un titre « ## <rôle> », ce que le poste ajoute à la fiche de ce rôle ;
-// - le reste du texte avant ces titres (hors titre « # » du fichier) : la
-//   description du groupe, donnée à toutes ses sessions en tête de l'annuaire.
+// - sous un titre « ## <rôle> », ce que le groupe ajoute à la fiche de ce rôle ;
+// - le reste du texte avant ces titres (hors titre « # ») : la description du groupe,
+//   donnée à toutes ses sessions en tête de l'annuaire.
+// Le groupe d'un rôle est celui où yah tient sa fiche ; l'arbre dit son superviseur et ses managers.
 
 export const DIR_CONFIG = '.claude/session.json'
 
@@ -31,7 +30,7 @@ function unquote(text: string) {
 const MARK = /\((manager|groupe\b[^)]*)\)$/i
 
 export function parseGroup(name: string, path: string, text: string): Group {
-  const group: Group = { name, path, about: '', folders: [], members: [], parent: new Map(), extra: new Map(), managers: new Set() }
+  const group: Group = { name, path, about: '', members: [], parent: new Map(), extra: new Map(), managers: new Set() }
   const about: string[] = []
   const stack: { indent: number; name: string }[] = []
   let section: string | undefined
@@ -45,11 +44,6 @@ export function parseGroup(name: string, path: string, text: string): Group {
     }
     if (section !== undefined) {
       sections.get(key(section))!.push(raw)
-      continue
-    }
-    const folders = /^\s*Fiches\s*:\s*(.+)$/.exec(raw)
-    if (folders) {
-      group.folders = folders[1]!.split(',').map(one => one.trim().replace(/^~(?=\/)/, S.home)).filter(Boolean)
       continue
     }
     const node = /^(\s*)[-*]\s+(.+?)\s*$/.exec(raw)
@@ -86,23 +80,18 @@ export function parseGroup(name: string, path: string, text: string): Group {
   return group
 }
 
-// Les groupes du poste, relus quand un fichier change. Un fichier fautif est
-// écarté et signalé (son erreur dit quoi corriger), jamais lu à moitié.
+// Les groupes adoptés ici dont yah tient une description, relus quand le cache change. Une description
+// fautive est écartée et signalée (son erreur dit quoi corriger), jamais lue à moitié.
 export async function loadGroups($: any): Promise<Group[]> {
-  if (!G.groupsDir || !(await $.fs.exists(G.groupsDir))) return []
-  const files: { name: string; path: string; mtimeMs: number }[] = []
-  for (const one of await $.fs.list(G.groupsDir)) {
-    if (!(await isFiche($, G.groupsDir, one))) continue
-    const path = `${G.groupsDir}/${one.name}`
-    files.push({ name: one.name.slice(0, -3).normalize('NFC'), path, mtimeMs: (await $.fs.stat(path)).mtimeMs })
-  }
-  const signature = files.map(one => `${one.path}:${one.mtimeMs}`).join('|')
+  const signature = await textsStamp($)
   if (signature === G.groupCache.signature) return G.groupCache.groups
   const groups: Group[] = []
   const errors: string[] = []
-  for (const one of files) {
+  for (const name of await adoptedGroups($)) {
+    const doc = await groupDoc($, name, 'description')
+    if (!doc) continue
     try {
-      groups.push(parseGroup(one.name, one.path, await $.fs.read(one.path)))
+      groups.push(parseGroup(name, addressOf(name, 'description'), doc.body))
     } catch (err: any) {
       errors.push(err?.message ?? String(err))
     }
@@ -111,11 +100,11 @@ export async function loadGroups($: any): Promise<Group[]> {
   for (const group of groups) {
     for (const role of group.members) {
       const other = owner.get(key(role))
-      if (other) errors.push(`« ${role} » est dans deux groupes, « ${other} » et « ${group.name} » : il reste dans « ${other} ».`)
+      if (other) errors.push(`« ${role} » est dans deux arbres, « ${other} » et « ${group.name} » : il reste dans « ${other} ».`)
       else owner.set(key(role), group.name)
     }
   }
-  if (errors.length) $.ui.toast(`session, groupes : ${errors.join(' ; ')}`)
+  if (errors.length) $.ui.toast(`collab, groupes : ${errors.join(' ; ')}`)
   G.groupCache = { signature, groups }
   return groups
 }

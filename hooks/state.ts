@@ -9,7 +9,7 @@
 // revient tel quel ; « window » nomme la fenêtre ; « order » range les onglets.
 export type Place = { place: unknown; window: string; order: number }
 export type Entry = {
-  sid: string; name?: string; role?: string; rolesDir?: string; group?: string; cwd: string
+  sid: string; name?: string; role?: string; group?: string; cwd: string
   profile: string; transcript: string; term?: Place; at: number; busy: boolean; closedAt?: number
   waiting?: 'question' | 'reply'; waitingSince?: number
   // Lancée en arrière-plan (claude --bg) : pas d'onglet, « claude attach » pour la voir.
@@ -22,16 +22,16 @@ export type Entry = {
   // L'autre machine qui la porte (inscription recopiée par bin/relay) ; absent : cette machine.
   machine?: string
 }
-// group : le groupe dont le fichier nomme le rôle ; '' pour un rôle transverse.
-// isManager : le rôle est marqué « (manager) » dans l'arbre de son groupe. strayOf : absent de tout arbre,
-// le groupe dont le dossier « Fiches : » tient pourtant sa fiche (et le fichier de ce groupe), pour le dire.
-export type Role = { name: string; group: string; path: string; isManager?: boolean; strayOf?: { group: string; path: string } }
-// extra : ce que le fichier de groupe ajoute à la fiche sur ce poste ; origin : sa provenance (origin.ts).
-export type Fiche = Role & { text: string; mtimeMs: number; extra: string; origin: string }
-// Un fichier de groupe lu (son format : groups.ts). managers : les clés (key) des rôles marqués « (manager) » dans l'arbre.
-export type Group = { name: string; path: string; about: string; folders: string[]; members: string[]; parent: Map<string, string>; extra: Map<string, string>; managers: Set<string> }
-// Le chantier du groupe injecté (chantier.ts). signature : le chemin, l'heure du fichier et
-// les managers ; text vide quand le fichier est absent ou vide (rien n'est injecté).
+// group : le groupe où yah tient la fiche ; '' pour un rôle transverse (groupe « _ » de yah).
+// path : son adresse (yah://<groupe>/roles/<rôle>), pas un fichier. isManager : le rôle est marqué
+// « (manager) » dans l'arbre de son groupe ; isOutOfTree : absent de cet arbre, pour le dire.
+export type Role = { name: string; group: string; path: string; isManager?: boolean; isOutOfTree?: boolean }
+// version : celle de yah ; extra : ce que la description du groupe ajoute à la fiche ; origin : sa provenance.
+export type Fiche = Role & { text: string; version: number; extra: string; origin: string }
+// La description d'un groupe lue (son format : groups.ts). managers : les clés (key) des rôles marqués « (manager) » dans l'arbre.
+export type Group = { name: string; path: string; about: string; members: string[]; parent: Map<string, string>; extra: Map<string, string>; managers: Set<string> }
+// Le chantier du groupe injecté (chantier.ts). signature : sa version et les managers ; text vide
+// sans chantier (rien n'est injecté).
 export type Chantier = { path: string; text: string; signature: string }
 // L'annuaire injecté : les rôles du groupe de la session (sans état, qui change
 // sans cesse et ferait renvoyer le texte). '' sans groupe de fiches.
@@ -73,12 +73,12 @@ export const TASK_TOOL = 'task'
 
 // pendingName : le nom à donner par /rename, lancé par la minuterie (d'un
 // hook de commande, /rename attendrait la fin du tour qui le lance).
-// creating : le rôle dont la session rédige la fiche ; pris dès que le fichier existe.
+// creating : le rôle dont la session rédige la fiche ; pris dès qu'elle est dans yah.
 export const S: {
   sid: string; home: string; base: string; cwd: string; profile: string; transcript: string
   // Le nom de cette machine (hostname), celui que les autres machines lui connaissent par le relais.
   machine: string
-  name?: string; role?: string; group?: string; dirGroup?: string; rolesDir: string; fiche: Fiche | null
+  name?: string; role?: string; group?: string; dirGroup?: string; fiche: Fiche | null
   term?: Place; termAt: number; busy: boolean; pendingName?: string; creating?: string; isOneShot?: boolean
   askingSince?: number; doneAt?: number; renameAt?: number; isMailTurn?: boolean; wokenAt?: number; lastTurnAt?: number; wakeScanAt?: number
   isBackground?: boolean; pid?: number
@@ -92,15 +92,14 @@ export const S: {
   forkLeft?: string
   // L'identité relue au démarrage (ou après un rechargement du mod).
   isStarted?: boolean
-} = { sid: '', home: '', base: '', cwd: '', profile: '', transcript: '', machine: '', rolesDir: '', fiche: null, termAt: 0, busy: false }
+} = { sid: '', home: '', base: '', cwd: '', profile: '', transcript: '', machine: '', fiche: null, termAt: 0, busy: false }
 
-// Les groupes du poste et ce qui en est tiré pour la session.
-// groupsDir : le dossier des groupes, fixé au démarrage ; groupCache : leurs
-// fichiers lus, à leur signature. directory : l'annuaire injecté ; team : les
-// règles du travail entre sessions, injectées sous la fiche (teamRules) ; chantier : le
-// chantier du groupe de la session (chantier.ts).
-export const G: { groupsDir: string; groupCache: { signature: string; groups: Group[] }; directory: Directory | null; team: string; chantier: Chantier | null } = {
-  groupsDir: '', groupCache: { signature: '', groups: [] }, directory: null, team: '', chantier: null,
+// Les groupes adoptés ici et ce qui en est tiré pour la session.
+// groupCache : leurs descriptions lues, à la signature du cache (store.ts). directory : l'annuaire
+// injecté ; team : les règles du travail entre sessions, injectées sous la fiche (teamRules) ;
+// chantier : le chantier du groupe de la session (chantier.ts).
+export const G: { groupCache: { signature: string; groups: Group[] }; directory: Directory | null; team: string; chantier: Chantier | null } = {
+  groupCache: { signature: '', groups: [] }, directory: null, team: '', chantier: null,
 }
 
 // Les tâches et le tour en cours.

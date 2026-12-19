@@ -1,8 +1,8 @@
-import { archivedRoles, focusGroup, roles } from './cards'
+import { archivedRoles, focusGroup, roleDoc, roles } from './cards'
 import { loadGroups, supervisorOf } from './groups'
-import { originOf } from './origin'
 import { entries, isAlive } from './registry'
 import { G, ROLE_TOOL, S, ASK_TOOL, WRITE_TOOL } from './state'
+import { groupDoc, originOf } from './store'
 import type { Directory, Entry, Role } from './state'
 import { key } from './util'
 
@@ -12,7 +12,7 @@ const PHRASE_MAX = 160
 
 // La phrase « Rôle : … » d'une fiche, coupée ; '' si la fiche n'en a pas.
 async function phraseOf($: any, role: Role): Promise<string> {
-  const text: string = await $.fs.read(role.path).catch(() => '')
+  const text = (await roleDoc($, role))?.body ?? ''
   const line = text.split('\n').find(one => /^Rôle\s*:/.test(one.trim()))
   const phrase = (line ?? '').replace(/^\s*Rôle\s*:\s*/, '').trim()
   return phrase.length > PHRASE_MAX ? `${phrase.slice(0, PHRASE_MAX - 1)}…` : phrase
@@ -34,7 +34,7 @@ async function directoryLines($: any, list: Role[], withState: boolean): Promise
   for (const one of list) {
     const phrase = await phraseOf($, one)
     const state = withState ? ` · ${holderOf(one, all, now)}` : ''
-    const where = one.group ? `${one.group}${one.isManager ? ', manager' : ''}` : one.strayOf ? `transverse, hors de l'arbre de ${one.strayOf.group}` : 'transverse'
+    const where = one.group ? `${one.group}${one.isManager ? ', manager' : ''}${one.isOutOfTree ? ', absent de son arbre' : ''}` : 'transverse'
     lines.push(`- ${one.name} (${where})${state}${phrase ? ` — ${phrase}` : ''}`)
   }
   return lines
@@ -48,7 +48,8 @@ async function buildDirectory($: any): Promise<{ directory: Directory | null; re
   const mine = all.filter(one => one.group === group && one.path !== S.fiche?.path)
   const own = (await loadGroups($)).find(one => one.name === group)
   const about = own?.about ?? ''
-  const origin = own && about ? await originOf($, own.path, String(await $.fs.read(own.path))) : ''
+  const described = own && about ? await groupDoc($, group, 'description') : undefined
+  const origin = described ? originOf(described) : ''
   if (!mine.length && !about) return { directory: null, reports: 0 }
   // Le superviseur de la session, même hors du groupe (transverse, autre groupe).
   const bossName = await supervisorOf($, S.fiche?.name)
@@ -66,10 +67,11 @@ async function buildDirectory($: any): Promise<{ directory: Directory | null; re
   for (const [title, list] of sections) if (list.length) body.push(`## ${title}\n${(await directoryLines($, list, false)).join('\n')}`)
   const text = `# Annuaire des rôles du groupe « ${group} »\n` +
     `(les autres sessions de ton groupe, par leur rôle, rangées d'après l'arbre du groupe ; écris-leur avec l'outil ${WRITE_TOOL}. ` +
-    `Leur état et les rôles des autres groupes : outil ${ROLE_TOOL}, paramètre « search » ; une fiche entière : paramètre « read ».)\n\n` +
+    `Leur état et les rôles des autres groupes : outil ${ROLE_TOOL}, paramètre « search » ; une fiche entière : paramètre « read ». ` +
+    `Fiches, description et chantier vivent dans yah, pas dans des fichiers : on les change par l'outil ${ROLE_TOOL}, edit ou write.)\n\n` +
     [about && `## Le groupe « ${group} »${origin ? ` (description : ${origin})` : ''}\n${about}`, ...body].filter(Boolean).join('\n\n')
   // Renvoyé seulement quand ce texte change : la description, l'arbre, la liste des rôles ou leur phrase.
-  return { directory: { path: `${G.groupsDir}/${group}/_DIRECTORY.md`, text, signature: text }, reports: reports.length }
+  return { directory: { path: `yah://${group}/annuaire`, text, signature: text }, reports: reports.length }
 }
 
 // Les règles du travail entre sessions, injectées sous la fiche : communes, puis

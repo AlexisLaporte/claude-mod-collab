@@ -113,10 +113,6 @@ export async function kindOf($: any, dir: string, one: any): Promise<string> {
   return (await $.fs.stat(`${dir}/${one.name}`).catch(() => ({ kind: 'other' }))).kind
 }
 
-export async function isFiche($: any, dir: string, one: any) {
-  return one.name.endsWith('.md') && !one.name.startsWith('_') && (await kindOf($, dir, one)) === 'file'
-}
-
 export function hhmm(ms: number) {
   return new Date(ms).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
 }

@@ -1,18 +1,19 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
-import { findRolesDir, focusGroup, isTransverse, roleLabel, roles, rolesOf, titleOf } from './cards'
-import { chantierGuard, refreshChantier } from './chantier'
+import { focusGroup, isTransverse, roleLabel, roles, rolesOf, titleOf } from './cards'
+import { refreshChantier } from './chantier'
 import { refreshDirectory, searchRoles } from './directory'
 import { findDirGroup } from './groups'
 import { groupOf, loadIdentity, syncGroup } from './identity'
 import { MAIL_HEAD, WAKE, defaultMaxOpen, sendMail, threshold, wakeOf } from './mail'
 import { isStopping } from './open'
 import { machineName, writeEntry } from './registry'
-import { archiveRole, chooseRole, currentRoleText, ficheText, readRole, readRoleTasks, refreshFiche, rolesText, takeRole } from './roles'
+import { archiveRole, chooseRole, currentRoleText, ficheText, readRoleTasks, refreshFiche, rolesText, takeRole } from './roles'
 import { G, ROLE_TOOL, S, T, ASK_TOOL, TASK_TOOL, WRITE_TOOL, type Task } from './state'
 import { statusRow, showStatus } from './status'
 import { MINE_SHOWN, bandAct, commentTask, personSays, refreshTasks, signalWaiting, taskOwner, taskTool, tasksPath, todoTool, turnEnds, turnTakes } from './tasks'
 import { where } from './terminal'
+import { adoptGroup, editText, readText, writeText } from './texts'
 import { tick } from './tick'
 import { checkMemory, memoryDir, memoryReport, type MemoryReport } from './memory'
 import { clip, hhmm, key, launchArgs, plain } from './util'
@@ -662,12 +663,11 @@ async function tasksPane($: any, e: any) {
 // Mod « collab » : chaque session Claude Code a un nom, un rôle et un groupe,
 // attachés à son identifiant (ils survivent à la reprise et au résumé).
 // - Le nom : celui de /rename, par lequel les autres sessions la trouvent.
-// - Le rôle : sa fiche « <rôle>.md », dans un dossier « .claude/roles » (ceux
-//   trouvés en remontant depuis son dossier, et ceux que nomment les groupes),
-//   envoyée comme un fichier d'instructions et renvoyée quand elle change sur
-//   disque. /role propose les fiches de son groupe et les transverses.
-// - Le groupe : celui dont le fichier (~/.claude/groups/<groupe>.md) nomme son
-//   rôle, avec l'arbre de supervision et ce que le poste ajoute à chaque fiche ;
+// - Le rôle : sa fiche, que yah tient (store.ts, cards.ts) pour toutes les machines,
+//   envoyée comme un fichier d'instructions et renvoyée quand elle change ; elle se
+//   change par l'outil role. /role propose les fiches de son groupe et les transverses.
+// - Le groupe : celui où yah tient sa fiche, s'il est adopté sur cette machine, avec
+//   l'arbre de supervision de sa description et ce qu'elle ajoute à chaque fiche ;
 //   sans rôle groupé, celui du dossier (« .claude/session.json », { "group": "<nom>" },
 //   cherché en remontant) ; aucun pour un rôle transverse. La fenêtre n'en donne pas.
 // Le terminal n'est connu que par un adaptateur, un exécutable externe
@@ -679,7 +679,7 @@ async function tasksPane($: any, e: any) {
 // /role : la session et son rôle en un panneau (fiche, groupe, consignes reçues, mémoire), ou le choix d'un rôle.
 // Ce fichier branche les hooks et dessine les panneaux (seul à lire et écrire les
 // atomes) ; le reste vit dans un module par responsabilité : state, util, terminal,
-// groups, cards, directory, chantier, roles, tasks, registry, mail, identity, status, tick, open, memory.
+// store, yah, texts, groups, cards, directory, chantier, roles, tasks, registry, mail, identity, status, tick, open, memory.
 
 const BEAT_MS = 5000
 const ROLE_PANE = 'role'
@@ -731,7 +731,7 @@ async function rolePicker($: any, e: any, pane: string) {
   const others = all.length - mine.length
   return (
     <Box flexDirection="column">
-      <Text dimColor>{S.fiche ? `Rôle actuel : ${roleLabel(S.fiche)}` : 'Pas de rôle'}{S.rolesDir ? ` · ${S.rolesDir}` : ' · aucun dossier .claude/roles'}</Text>
+      <Text dimColor>{S.fiche ? `Rôle actuel : ${roleLabel(S.fiche)}` : 'Pas de rôle'}{all.length ? '' : ' · aucune fiche sur cette machine'}</Text>
       <Input key="role" label="Rôle" placeholder="filtrer, ou nom d'un nouveau rôle" autoFocus submitLabel={isNew ? 'créer' : 'prendre'}
         value={typed}
         onInput={(value: string) => void update($, filter, () => value)}
@@ -788,7 +788,7 @@ async function editFile($: any, path: string) {
 
 // Les fichiers que le mod écrit lui-même (annuaire, tâches) : réécrits sans cesse, pas à modifier à la main.
 function isEditable(path: string) {
-  return path.endsWith('.md') && !path.endsWith('/_DIRECTORY.md') && !path.startsWith(`${S.base}/`)
+  return path.startsWith('/') && path.endsWith('.md') && !path.startsWith(`${S.base}/`)
 }
 
 // La fiche du rôle en place, en pleine largeur, et ce qu'on peut en faire.
@@ -799,8 +799,7 @@ async function ficheView($: any, e: any) {
     <Box flexDirection="column">
       <Text dimColor>{titleOf(fiche)} · {fiche.group ? `groupe ${fiche.group}` : 'transverse'} · {fiche.path}</Text>
       <Box gap={2}>
-        <Button key="fiche:edit" plain autoFocus onPress={() => editFile($, S.fiche!.path)}>✎ modifier</Button>
-        <Button key="fiche:other" plain onPress={() => update($, view, () => 'role')}><Text dimColor>▸ changer de rôle</Text></Button>
+        <Button key="fiche:other" plain autoFocus onPress={() => update($, view, () => 'role')}><Text dimColor>▸ changer de rôle</Text></Button>
       </Box>
       {sessionLine($, e)}
       <Box gap={2}>{sessionButtons($, e)}</Box>
@@ -921,9 +920,20 @@ async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'role') {
       checkParams(e, ASK_TOOL, ['action', 'id', 'subject', 'text', 'options'])
       return { result: await taskTool($, e) }
     }
-    checkParams(e, ROLE_TOOL, ['name', 'search', 'read', 'tasks', 'archive', 'unarchive'])
+    checkParams(e, ROLE_TOOL, ['name', 'search', 'read', 'write', 'edit', 'text', 'version', 'group', 'old_text', 'new_text', 'tasks', 'archive', 'unarchive', 'adopt', 'unadopt'])
     if (e.search !== undefined) return { result: await searchRoles($, String(e.search)) }
-    if (e.read !== undefined) return { result: await readRole($, String(e.read)) }
+    if (e.read !== undefined) return { result: await readText($, String(e.read)) }
+    if (e.write !== undefined) {
+      if (typeof e.text !== 'string') throw new Error('write : il faut text, le texte entier.')
+      if (e.version !== undefined && !Number.isSafeInteger(e.version)) throw new Error('version : un nombre, celui que read donne.')
+      return { result: await writeText($, String(e.write), e.text, e.version, e.group === undefined ? undefined : String(e.group)) }
+    }
+    if (e.edit !== undefined) {
+      if (typeof e.old_text !== 'string' || typeof e.new_text !== 'string') throw new Error('edit : il faut old_text et new_text.')
+      return { result: await editText($, String(e.edit), e.old_text, e.new_text) }
+    }
+    if (e.adopt !== undefined) return { result: await adoptGroup($, String(e.adopt), true) }
+    if (e.unadopt !== undefined) return { result: await adoptGroup($, String(e.unadopt), false) }
     if (e.tasks !== undefined) return { result: await readRoleTasks($, String(e.tasks)) }
     if (e.archive !== undefined) return { result: await archiveRole($, String(e.archive), true) }
     if (e.unarchive !== undefined) return { result: await archiveRole($, String(e.unarchive), false) }
@@ -1000,9 +1010,7 @@ export const register: Register = on => {
     S.memoryDir = memoryDir(injected)
     S.profile = ((await $.env.get('CLAUDE_CONFIG_DIR')) ?? `${S.home}/.claude`).replace(/^.*\/\.claude-?/, '') || 'claude'
     const transcript = (await $.session.info()).transcriptPath ?? ''
-    S.rolesDir = await findRolesDir($)
     S.dirGroup = await findDirGroup($)
-    G.groupsDir = ((await $.env.get('SESSION_GROUPS_DIR')) || `${S.home}/.claude/groups`).replace(/\/$/, '')
     const args = await launchArgs($)
     S.isOneShot = args.includes('-p') || args.includes('--print')
     S.isBackground = (await $.env.get('CLAUDE_CODE_SESSION_KIND')) === 'bg'
@@ -1041,19 +1049,29 @@ export const register: Register = on => {
     await $.tool.register({
       name: 'role',
       isDeferred: false,
-      description: 'Les rôles des sessions du poste : prendre le sien (name), chercher qui tient quoi (search), lire une fiche (read), lire les tâches d\'un exécutant (tasks, pour un manager). '
-        + 'Le rôle de cette session (sa fiche .claude/roles/[<groupe>/]<rôle>.md, chargée comme consigne, indépendante du nom de la session). '
+      description: 'Les rôles des sessions du poste : prendre le sien (name), chercher qui tient quoi (search), lire les tâches d\'un exécutant (tasks, pour un manager). '
+        + 'Les fiches de rôle et les textes des groupes vivent dans yah, pas dans des fichiers : les lire (read), les changer (edit : un passage ; write : tout le texte, ou un texte neuf). '
+        + 'Un texte se désigne par « <rôle> » (sa fiche) ou « <groupe>/<texte> » : description (l\'arbre des rôles et ce qui est donné à tout le groupe), chantier (managers seuls), fiche (du groupe), CLAUDE.md et .mcp.json (de son dossier de travail). '
         + 'Sans nom : le rôle en place et les fiches disponibles. Avec un nom : prend ce rôle ; changer de rôle demande l\'accord de la personne. '
-        + 'Fiche absente : l\'outil dit où l\'écrire, à rédiger avec la personne avant de rappeler l\'outil.',
+        + 'Fiche absente : l\'outil dit comment la créer, à rédiger avec la personne avant de l\'écrire.',
       inputSchema: {
         type: 'object',
         properties: {
           name: { type: 'string', description: 'Nom du rôle à prendre (ex. « ol cto ») ; vide pour voir le rôle en place et les fiches' },
           search: { type: 'string', description: 'Au lieu de prendre un rôle : les rôles de tous les groupes dont le nom, le groupe ou la phrase contient ce texte (« * » : tous), avec leur état (ouverte, fermée, personne)' },
-          read: { type: 'string', description: 'Au lieu de prendre un rôle : le texte entier de la fiche de ce rôle' },
+          read: { type: 'string', description: 'Au lieu de prendre un rôle : le texte entier et sa version, « <rôle> » ou « <groupe>/<texte> »' },
+          edit: { type: 'string', description: 'Au lieu de prendre un rôle : remplace dans ce texte old_text (présent une seule fois) par new_text' },
+          old_text: { type: 'string', description: 'edit : le passage à remplacer, exactement tel qu\'il est' },
+          new_text: { type: 'string', description: 'edit : ce qui le remplace' },
+          write: { type: 'string', description: 'Au lieu de prendre un rôle : écrit tout ce texte (text), sur la version lue (version) ; sans version, crée un texte neuf' },
+          text: { type: 'string', description: 'write : le texte entier' },
+          version: { type: 'number', description: 'write : la version lue par read, que ton texte remplace ; absente pour un texte neuf' },
+          group: { type: 'string', description: 'write d\'une fiche neuve : son groupe (« _ » : transverse) ; défaut, celui de la session' },
           tasks: { type: 'string', description: 'Au lieu de prendre un rôle : la liste de tâches de ce rôle, en lecture seule. Réservé au manager d\'un groupe (« (manager) » dans son arbre), pour un rôle sous lui dans l\'arbre, directement ou non' },
-          archive: { type: 'string', description: 'Au lieu de prendre un rôle : archive ce rôle (la personne confirme) ; sa session ne s\'ouvre plus, ne se réveille plus, ne reçoit plus de messages ; sa fiche est gardée' },
+          archive: { type: 'string', description: 'Au lieu de prendre un rôle : archive ce rôle sur toutes les machines (la personne confirme) ; sa session ne s\'ouvre plus, ne se réveille plus, ne reçoit plus de messages ; yah garde sa fiche' },
           unarchive: { type: 'string', description: 'Au lieu de prendre un rôle : remet ce rôle archivé en service (la personne confirme)' },
+          adopt: { type: 'string', description: 'Au lieu de prendre un rôle : adopte ce groupe de yah sur cette machine (la personne confirme) : ses rôles y deviennent disponibles, ses textes des consignes' },
+          unadopt: { type: 'string', description: 'Au lieu de prendre un rôle : quitte ce groupe sur cette machine (la personne confirme) ; rien n\'est supprimé dans yah' },
         },
       },
     })
@@ -1138,12 +1156,7 @@ export const register: Register = on => {
   // Une question ou un plan posés à la personne : la session l'attend jusqu'à
   // la réponse. Un outil fini : une autorisation demandée a reçu sa réponse.
   // Ceux d'un sous-agent ne disent rien de la session : ils ne touchent pas à son inscription.
-  // Avant tout, sous-agents compris : le chantier d'un groupe ne s'écrit que par ses managers
-  // (chantierGuard ; une garde de bon usage, Bash la contourne, pas une frontière de sécurité).
   on('tool.call', async ($, e, next) => {
-    // Une garde en panne est dite, sans bloquer toutes les écritures du poste.
-    const refused = await chantierGuard($, e).catch(err => void $.ui.toast(`collab, garde du chantier : ${err?.message ?? err}`))
-    if (refused) return { deny: refused }
     if (e.agentId !== undefined) return next(e)
     const isAsking = e.tool === 'AskUserQuestion' || e.tool === 'ExitPlanMode'
     S.askingSince = isAsking ? await $.clock.now() : undefined
@@ -1261,7 +1274,7 @@ export const register: Register = on => {
   // à sa place, une ligne grisée, le nombre de ce qui attend et Maj+A.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
-    const isRoleless = !S.fiche && !!S.rolesDir
+    const isRoleless = !S.fiche && (await roles($)).length > 0
     const task = T.band[T.bandAt]
     const isHidden = !!task && T.isBandHidden
     if (!isRoleless && !task && !T.mine.length && !T.reread.length) return next(e)

@@ -1,4 +1,5 @@
-import { archivedNamed, isTransverse, titleOf } from './cards'
+import { archivedNamed, titleOf } from './cards'
+import { readTexts } from './store'
 import { twinOf, who } from './registry'
 import { L, S } from './state'
 import type { Status } from './state'
@@ -7,7 +8,7 @@ import { key } from './util'
 // ---------- Ligne sous l'invite ----------
 
 // La ligne sous l'invite : le rôle et le groupe de la session, et une alerte
-// (rôle archivé, fiche introuvable, rôle tenu par une autre session, rôle sans groupe). Les sessions qui
+// (rôle archivé, fiche introuvable, rôle tenu par une autre session, rôle absent de l'arbre de son groupe). Les sessions qui
 // attendent la personne sont signalées par les titres d'onglets du terminal.
 export async function showStatus($: any) {
   const next: Status = { group: S.group }
@@ -16,9 +17,11 @@ export async function showStatus($: any) {
     next.role = `${key(title) === key(S.fiche.name) ? title : `${title} (${S.fiche.name})`}${S.fiche.isManager ? ' · manager' : ''}`
     const twin = await twinOf($, S.fiche.name)
     if (twin) next.warn = `aussi tenu par « ${who(twin)} »`
-    else if (isTransverse() && S.fiche.strayOf) next.warn = `rôle « ${S.fiche.name} » absent de l'arbre du groupe « ${S.fiche.strayOf.group} » : l'ajouter sous son superviseur dans ${S.fiche.strayOf.path}`
-    else if (isTransverse()) next.warn = `rôle « ${S.fiche.name} » sans groupe : ajoute-le à l'arbre d'un groupe`
-  } else if (S.role) next.warn = (await archivedNamed($, S.role)) ? `rôle « ${S.role} » archivé` : `rôle « ${S.role} » : fiche introuvable`
+    else if (S.fiche.isOutOfTree) next.warn = `rôle « ${S.fiche.name} » absent de l'arbre du groupe « ${S.fiche.group} » : l'y ajouter sous son superviseur (outil role, edit « ${S.fiche.group}/description »)`
+  } else if (S.role) {
+    next.warn = (await archivedNamed($, S.role)) ? `rôle « ${S.role} » archivé`
+      : (await readTexts($)) ? `rôle « ${S.role} » : fiche introuvable` : 'fiches pas encore relevées de yah sur cette machine'
+  }
   if (S.memoryWarn) next.memory = S.memoryWarn
   if (JSON.stringify(next) === JSON.stringify(L.status)) return
   L.status = next

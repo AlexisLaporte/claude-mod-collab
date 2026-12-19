@@ -103,7 +103,7 @@ export async function loadIdentity($: any, sid: string, transcript: string) {
   applyIdentity(id)
 }
 
-// Le groupe d'une session : celui de son rôle (le fichier de groupe qui le nomme),
+// Le groupe d'une session : celui de son rôle (où yah tient sa fiche),
 // sinon celui de son dossier ; aucun pour un rôle transverse. Sa fenêtre n'en décide pas.
 export function groupOf(): string | undefined {
   if (isTransverse()) return undefined
