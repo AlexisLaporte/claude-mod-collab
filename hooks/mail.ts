@@ -96,8 +96,11 @@ export type Sent = { to: string; kind: unknown; subject: unknown; text: unknown;
 
 export async function sendMail($: any, asked: Sent): Promise<string> {
   const kind = String(asked.kind ?? '') as MailKind
-  if (!SEND_KINDS.includes(kind)) throw new Error(`kind : ${SEND_KINDS.join(', ')} (une question à la personne : outil ask).`)
   const subject = plainText(String(asked.subject ?? '')).replace(/\s+/g, ' ').trim()
+  // Une session ouverte avant la 0.63.0 garde l'ancien schéma de l'outil : l'erreur nomme tous les champs.
+  if (!SEND_KINDS.includes(kind) || !subject) {
+    throw new Error(`Il faut kind (${SEND_KINDS.join(', ')}) et subject (le sujet, une ligne de 120 caractères au plus), en plus de to et message ; une réponse : kind « reponse » et reply_to, sans to. Une question à la personne : outil ask.`)
+  }
   const text = String(asked.text ?? '')
   if (!text.trim()) throw new Error('Message vide.')
   const to = String(asked.to ?? '').trim().replace(/^@/, '')
