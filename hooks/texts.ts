@@ -76,9 +76,19 @@ async function checkChantier($: any, target: Target) {
 }
 
 // Une écriture qui demande un rôle : yah veut savoir quel rôle a changé une fiche, un chantier, un fichier.
-function checkRole(target: Target) {
-  if (S.role || target.kind === 'description' || target.kind === 'fiche') return
-  throw new Error(`yah ne prend ${target.kind === 'role' ? 'une fiche de rôle' : target.kind === 'chantier' ? 'un chantier' : 'un fichier de dossier de travail'} que sous un rôle, et cette session n'en a pas : prends-en un (outil ${ROLE_TOOL}, name), ou demande-le à une session qui en a un.`)
+// Une session sans rôle crée pourtant sa propre fiche neuve (isOwnNew) : sous le nom de cette fiche, qu'elle prend.
+function checkRole(target: Target, isOwnNew = false) {
+  if (S.role || target.kind === 'description' || target.kind === 'fiche' || isOwnNew) return
+  const what = target.kind === 'role' ? 'une fiche de rôle existante' : target.kind === 'chantier' ? 'un chantier' : 'un fichier de dossier de travail'
+  throw new Error(`yah ne prend ${what} que sous un rôle, et cette session n'en a pas : prends-en un (outil ${ROLE_TOOL}, name), ou demande-le à une session qui en a un. ` +
+    'Une fiche neuve, elle, se crée sans rôle : la session la prend en l\'écrivant.')
+}
+
+// Une session sans rôle qui crée une fiche neuve la prend : la personne le confirme ici.
+async function confirmOwnNew($: any, target: Target) {
+  const where = target.group === TRANSVERSE ? 'transverse' : `groupe « ${target.group} »`
+  const answer = await $.ui.ask(`Créer dans yah la fiche du rôle « ${target.name} » (${where}), et la donner à cette session ?`, { options: ['Créer et prendre le rôle', 'Annuler'], header: 'Fiche neuve' }).catch(() => 'Annuler')
+  if (answer !== 'Créer et prendre le rôle') throw new Error('La personne a refusé : rien n\'est écrit.')
 }
 
 // Un texte neuf dans un groupe : le groupe doit être adopté ici ; sa description neuve crée le groupe,
@@ -102,15 +112,20 @@ function said(target: Target, written: Written, what: string): string {
 export async function writeText($: any, raw: string, body: string, version: number | undefined, group?: string): Promise<string> {
   const { target, doc } = await resolve($, raw, group)
   if (!body.trim()) throw new Error('Texte vide : yah ne prend pas un texte vide ; pour retirer un rôle, archive.')
-  checkRole(target)
-  await checkChantier($, target)
   const isLive = !!doc && !doc.deleted
+  const isOwnNew = !S.role && target.kind === 'role' && !doc
+  checkRole(target, isOwnNew)
+  await checkChantier($, target)
   if (isLive && version === undefined) throw new Error(`« ${nameOf(target)} » existe (version ${doc!.version}) : write remplace tout le texte, il faut la version lue (version, par read), ou edit pour un passage.`)
   if (isLive && version !== doc!.version) throw new Error(`« ${nameOf(target)} » est en version ${doc!.version}, et tu écris sur la version ${version} : relis-le (read), puis refais ta modification.`)
   if (!isLive) await checkNewPlace($, target)
-  const written = await yahPut($, target.group, target.kind, target.name, body, isLive ? doc!.version : 0)
+  if (isOwnNew) await confirmOwnNew($, target)
+  const written = await yahPut($, target.group, target.kind, target.name, body, isLive ? doc!.version : 0, isOwnNew ? target.name : undefined)
   if ('doc' in written && !isLive && target.kind === 'description' && target.group !== TRANSVERSE) await setAdopted($, target.group, true)
-  return said(target, written, isLive ? 'écrit' : 'créé')
+  // Le rôle est pris au battement suivant, une fois la fiche dans le cache (refreshFiche).
+  if ('doc' in written && isOwnNew) S.creating = target.name
+  const text = said(target, written, isLive ? 'écrit' : 'créé')
+  return isOwnNew ? `${text} La session prend le rôle « ${target.name} » dans un instant.` : text
 }
 
 // Remplace l'unique occurrence de oldText. Le cache a pu prendre du retard : un passage introuvable, ou une

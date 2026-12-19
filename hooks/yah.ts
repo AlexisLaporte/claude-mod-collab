@@ -90,7 +90,7 @@ type MailState = { source: string; since: number; fullAt: number; delivered: [nu
 type Reply = { status: number; body: any }
 // Le verrou que tient cette session : son jeton, sa version ($.fs), la fin permise du cycle.
 type Held = { token: string; version: number; deadline: number; keptAt: number; isLeader: boolean }
-type CallOptions = { body?: unknown; headers?: Record<string, string>; isWrite?: boolean; isSigned?: boolean; held?: Held; isForbiddenAnswer?: boolean }
+type CallOptions = { body?: unknown; headers?: Record<string, string>; isWrite?: boolean; isSigned?: boolean; signAs?: string; held?: Held; isForbiddenAnswer?: boolean }
 export type YahState = 'absent' | 'ready' | 'refused'
 
 // Ce qui se reprend plus tard. isMaybeDone : yah a pu traiter la requête (délai, coupure, erreur du
@@ -377,7 +377,8 @@ function detailOf(reply: Reply, text = '') {
 // requêtes, erreur du serveur, réponse qui n'est pas de yah ; et l'accès refusé (Refused) : jeton
 // (401), Cloudflare Access ou yah (403, sauf isForbiddenAnswer : l'appelant sait ce qu'il dit),
 // redirection vers la page de connexion d'Access. Les autres réponses reviennent à l'appelant.
-// isSigned : false pour ne pas déclarer le rôle de la session (elle relaie, elle n'est pas l'autrice).
+// isSigned : false pour ne pas déclarer le rôle de la session (elle relaie, elle n'est pas l'autrice) ;
+// signAs : le rôle que la session prend en écrivant sa propre fiche neuve.
 // held : sous le verrou, le cycle reste borné, et le verrou et le bail frais (keep).
 async function call($: any, method: string, path: string, options: CallOptions = {}): Promise<Reply> {
   const config = Y.config
@@ -394,7 +395,7 @@ async function call($: any, method: string, path: string, options: CallOptions =
   if (options.body !== undefined) headers['Content-Type'] = 'application/json'
   if (options.isWrite) {
     headers['Yah-Session'] = S.sid
-    const role = options.isSigned === false ? undefined : headerRole()
+    const role = options.isSigned === false ? undefined : options.signAs ? encodeURIComponent(options.signAs) : headerRole()
     if (role) headers['Yah-Role'] = role
   }
   let answer: any
@@ -935,12 +936,13 @@ async function fetchDoc($: any, texts: Texts, group: string, kind: Kind, name: s
 
 // Une nouvelle version : sur expected (If-Match), ou un texte que yah n'a pas, ou plus (expected 0 :
 // If-None-Match: *). Une autre version en vigueur (412) : { conflict } avec celle de yah, mise en cache.
-export async function yahPut($: any, group: string, kind: Kind, name: string, body: string, expected: number): Promise<Written> {
+// signAs : voir call.
+export async function yahPut($: any, group: string, kind: Kind, name: string, body: string, expected: number, signAs?: string): Promise<Written> {
   return waitLock($, async held => {
     const texts = await loadTexts($)
     try {
       const headers: Record<string, string> = expected ? { 'If-Match': `"${expected}"` } : { 'If-None-Match': '*' }
-      const reply = await call($, 'PUT', urlOf(group, kind, name), { body: { body }, headers, isWrite: true, held, isForbiddenAnswer: true })
+      const reply = await call($, 'PUT', urlOf(group, kind, name), { body: { body }, headers, isWrite: true, signAs, held, isForbiddenAnswer: true })
       if (reply.status === 412) return { conflict: await fetchDoc($, texts, group, kind, name, held) }
       if (reply.status !== 200) throw new Error(writeRefusal(reply, kind))
       // yah répond sans le corps : c'est celui qui vient d'être écrit.
