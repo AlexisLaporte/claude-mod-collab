@@ -4,7 +4,7 @@ import { parseGroup } from './groups'
 import { FILES, GROUP, GROUP_KINDS, TRANSVERSE, addressOf, adoptedGroups, docId, idOfDoc, isRoleKind, originOf, readTexts, textsPath } from './store'
 import type { Doc, Kind, Texts } from './store'
 import { MAIL_KINDS, S } from './state'
-import type { Delivery, Entry, Letter, MailKind, Task, TaskCounts, TaskList } from './state'
+import type { Delivery, Entry, Join, Letter, MailKind, Task, TaskCounts, TaskList } from './state'
 import { linkMail } from './links'
 import type { Link } from './links'
 import { DOING_LENGTH, DOING_MAX, readTasks, refreshTasks, taskLoad, taskOwner, tasksPath } from './tasks'
@@ -69,6 +69,8 @@ const OUTAGE_MS = 10 * 60_000
 const MACHINE_STALE_MS = 5 * 60_000
 // Les sessions d'une machine que yah prend au plus.
 const MAX_SESSIONS = 200
+// Le dossier de travail d'une session, publié dans yah.
+const CWD_MAX = 1024
 // Ce que yah admet au plus, par session publiée : lettres en attente, tâches de chaque sorte.
 const MAX_INBOX = 10_000
 const MAX_TASKS = 1000
@@ -602,19 +604,51 @@ function sessionOf(entry: Entry, now: number) {
     typedAt: time(entry.typedAt),
     // Affichée chez la personne (onglet tmux attaché, fenêtre kitty) ; absent : inconnu, ou fermée.
     visible: isOpen && typeof entry.term?.visible === 'boolean' ? entry.term.visible : undefined,
+    // Comment la rejoindre sur sa machine ; null : fermée, ou hors d'un terminal connu.
+    terminal: isOpen ? joinOf(entry.term?.join) : null,
   }
 }
 
-// La liste de la machine, ouvertes d'abord, MAX_SESSIONS au plus ; une inscription sans battement
-// (at) lisible est omise. Chacune avec les lettres qui l'attendent (inbox), et ses tâches (tasks,
+// Ce que l'adaptateur de terminal a rendu, cru dans sa forme seulement.
+function joinOf(join: any): Join | null {
+  if (join?.kind === 'tmux' && typeof join.session === 'string' && join.session.length >= 1 && join.session.length <= 80) return { kind: 'tmux', session: join.session }
+  if (join?.kind === 'kitty' && typeof join.listen === 'string' && /^(unix|tcp):[\x21-\x7e]{1,250}$/.test(join.listen) && Number.isSafeInteger(join.window) && join.window >= 1) {
+    return { kind: 'kitty', listen: join.listen, window: join.window }
+  }
+  return null
+}
+
+// Le dossier de travail d'une session, pour la reprendre (claude --resume <sid>, dans ce dossier) :
+// absolu, sans caractère de contrôle ; celui d'une session fermée, seulement s'il existe encore.
+async function cwdOf($: any, entry: Entry, isOpen: boolean): Promise<string | undefined> {
+  const cwd = entry.cwd
+  if (typeof cwd !== 'string' || !cwd.startsWith('/') || cwd.length > CWD_MAX || /[\u0000-\u001f\u007f]/.test(cwd)) return undefined
+  if (!isOpen && !(await $.fs.exists(cwd))) return undefined
+  return cwd
+}
+
+// La liste de la machine, ouvertes d'abord, MAX_SESSIONS au plus, dont toujours la dernière session
+// fermée de chaque rôle (la page « équipe » de yah propose de la reprendre) ; une inscription sans
+// battement (at) lisible est omise. Chacune avec les lettres qui l'attendent (inbox), et ses tâches (tasks,
 // doing) : celles d'un rôle ne vont qu'à la plus récente des sessions qui l'ont tenu.
 // sig : ce qui la change, hors du battement des sessions ouvertes, qui bouge sans cesse.
 async function snapshotOf($: any, now: number) {
-  const listed = (await entries($))
+  const order = (a: { session: { closedAt: number | null; at: number } }, b: typeof a) =>
+    (Number(a.session.closedAt !== null) - Number(b.session.closedAt !== null)) || b.session.at - a.session.at
+  const sorted = (await entries($))
     .filter(one => typeof one.sid === 'string' && SID.test(one.sid) && time(one.at) !== null)
     .map(entry => ({ entry, session: sessionOf(entry, now) }))
-    .sort((a, b) => (Number(a.session.closedAt !== null) - Number(b.session.closedAt !== null)) || b.session.at - a.session.at)
+    .sort(order)
+  const lastClosed = new Map<string, (typeof sorted)[number]>()
+  for (const one of sorted) {
+    if (one.session.closedAt === null || !one.entry.role) continue
+    const known = lastClosed.get(key(one.entry.role))
+    if (!known || one.session.closedAt > known.session.closedAt!) lastClosed.set(key(one.entry.role), one)
+  }
+  const kept = new Set(lastClosed.values())
+  const listed = [...sorted.filter(one => one.session.closedAt === null), ...kept, ...sorted.filter(one => one.session.closedAt !== null && !kept.has(one))]
     .slice(0, MAX_SESSIONS)
+    .sort(order)
   const boxes = await inboxCounts($)
   const held = new Set<string>()
   const sessions = []
@@ -625,8 +659,10 @@ async function snapshotOf($: any, now: number) {
       await logOnce($, `yah : tâches de ${entry.role ?? entry.sid} illisibles, pas publiées : ${err?.message ?? err}`)
       return undefined
     }) : undefined
+    const cwd = await cwdOf($, entry, session.closedAt === null)
     sessions.push({
       ...session,
+      ...(cwd ? { cwd } : {}),
       inbox: Math.min(boxes.get(entry.sid) ?? 0, MAX_INBOX),
       ...(load ? { tasks: clampCounts(load.tasks) } : {}),
       ...(load?.doing.length ? { doing: load.doing } : {}),

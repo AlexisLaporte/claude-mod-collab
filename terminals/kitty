@@ -55,7 +55,10 @@ def where():
                 start = started(os.environ.get("KITTY_PID", ""))
                 place = {"listen": listen, "win": win, "os": os_window["id"], "tabIndex": index, "started": start}
                 # Visible : sa fenêtre kitty existe.
-                print(json.dumps({"place": place, "window": f"{listen}#{start}#{os_window['id']}", "order": index, "visible": True}))
+                # join : comment la rejoindre sur la machine (sa fenêtre kitty, dans son instance : un identifiant
+                # de fenêtre n'est unique que dans l'instance de kitty qui l'a créée), publié dans yah.
+                print(json.dumps({"place": place, "window": f"{listen}#{start}#{os_window['id']}", "order": index, "visible": True,
+                                  "join": {"kind": "kitty", "listen": listen, "window": win}}))
                 return
 
 
