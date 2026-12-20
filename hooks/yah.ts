@@ -132,6 +132,9 @@ class Stop extends Error {}
 
 // L'état du client dans cette session ; repart vide à un rechargement du mod.
 const Y = {
+  // La version du mod que cette session a chargée (plugin.json, lu une fois par chargement) : le bail
+  // va à la session qui a la plus récente.
+  code: undefined as string | undefined,
   config: null as Config | null,
   isPresent: false,
   configAt: 0,
@@ -460,19 +463,48 @@ function lockPath() {
 }
 
 async function writeLease($: any, now: number) {
-  await writeAtomic($, leasePath(), JSON.stringify({ sid: S.sid, pid: S.pid, at: now, hasRole: !!headerRole() }))
+  await writeAtomic($, leasePath(), JSON.stringify({ sid: S.sid, pid: S.pid, at: now, hasRole: !!headerRole(), code: Y.code }))
+}
+
+// La version du mod chargée ici. Une session au travail ne recharge le mod qu'à la fin de son tour :
+// tenant le bail, elle publierait pour la machine avec l'ancien code, parfois longtemps.
+async function loadedCode($: any): Promise<string> {
+  if (Y.code === undefined) {
+    const root = (await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT
+    const version = (await readJson($, `${root}/.claude-plugin/plugin.json`))?.version
+    if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`${root}/.claude-plugin/plugin.json : version illisible`)
+    Y.code = version
+  }
+  return Y.code
+}
+
+// a plus récente que b (versions x.y.z ; b absente : un mod d'avant la 0.68.1).
+function isNewer(a: string, b: unknown) {
+  if (typeof b !== 'string') return true
+  const [x, y] = [a.split('.').map(Number), b.split('.').map(Number)]
+  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0)
+  return false
 }
 
 // Le bail : la session qui parle à yah pour la machine. Renouvelé tous les LEASE_RENEW_MS, toujours
 // sous le verrou (pendant un cycle de cette session, par keep) ; périmé après LEASE_STALE_MS
 // (session fermée, battement suspendu), il est pris sous le verrou. Une session qui a un rôle prend aussi
 // le bail d'une session qui n'en a pas : yah veut un Yah-Role pour les fiches de rôle et les fichiers de
-// dossier, qui sinon ne monteraient pas de la machine.
+// dossier, qui sinon ne monteraient pas de la machine. Une session qui a chargé une version plus
+// récente du mod le prend aussi (la détentrice, au travail, n'a pas encore rechargé), et ne le cède
+// pas à une version plus ancienne.
 function isYielded(lease: any, now: number) {
-  return lease?.sid !== S.sid && typeof lease?.at === 'number' && now - lease.at < LEASE_STALE_MS && (lease.hasRole === true || !headerRole())
+  if (lease?.sid === S.sid || typeof lease?.at !== 'number' || now - lease.at >= LEASE_STALE_MS) return false
+  const isRoleOk = !!headerRole() || lease.hasRole !== true
+  // Plus récente : le bail, si le rôle le permet aussi (sans quoi la détentrice, qui ne regarde que le
+  // rôle, le reprendrait aussitôt).
+  if (isNewer(Y.code!, lease.code) && isRoleOk) return false
+  if (typeof lease.code === 'string' && isNewer(lease.code, Y.code)) return true
+  return lease.hasRole === true || !headerRole()
 }
 
 async function holdsLease($: any, now: number): Promise<boolean> {
+  await loadedCode($)
   const lease = await readJson($, leasePath())
   const isMine = lease?.sid === S.sid
   const isFresh = typeof lease?.at === 'number' && now - lease.at < LEASE_STALE_MS
