@@ -157,8 +157,10 @@ export const T: {
   // d'un tour fini de la session, le dernier changement de ses propres tâches, sa dernière situation
   // écrite d'ici ; 0 : pas depuis le chargement du mod. turnWorkAt : le dernier outil de travail du tour en cours.
   workedAt: number; mineChangedAt: number; situationAt: number; turnWorkAt: number; mineSig?: string
+  // Le dernier changement du texte des tâches envoyé à la session (rappel des tâches) ; 0 : pas depuis le chargement du mod.
+  tasksTextAt: number
 } = { isPersonTurn: false, personTurnAt: 0, liveTurnAt: 0, turnStartAt: 0, turnRequest: undefined, tasksText: '', waiting: { toRead: 0, toYou: 0 }, mine: [], band: [], bandAt: 0, reread: [], isBandHidden: false,
-  workedAt: 0, mineChangedAt: 0, situationAt: 0, turnWorkAt: 0 }
+  workedAt: 0, mineChangedAt: 0, situationAt: 0, turnWorkAt: 0, tasksTextAt: 0 }
 
 // La ligne sous l'invite, telle qu'elle est montrée.
 export const L: { status: Status } = { status: {} }

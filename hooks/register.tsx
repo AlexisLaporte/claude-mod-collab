@@ -13,7 +13,7 @@ import { archiveRole, chooseRole, currentRoleText, ficheText, readRoleTasks, ref
 import { G, ROLE_TOOL, S, T, ASK_TOOL, TASK_TOOL, WRITE_TOOL, type Task } from './state'
 import { SITUATION_HELP, situationReminder, situationTool, situationsText } from './situation'
 import { statusRow, showStatus } from './status'
-import { MINE_SHOWN, commentTask, personSays, refreshTasks, signalWaiting, taskOwner, tasksPath, todoTool, turnEnds, turnTakes } from './tasks'
+import { MINE_SHOWN, commentTask, personSays, refreshTasks, signalWaiting, taskOwner, tasksPath, tasksReminder, todoTool, turnEnds, turnTakes } from './tasks'
 import { NO_ANSWER, bandAct, taskTool } from './person'
 import { where } from './terminal'
 import { adoptGroup, editText, readText, writeText } from './texts'
@@ -701,6 +701,20 @@ let injected: Injected[] = []
 const stack = atom({ plugin: 'collab', key: 'stack' } as const, [] as Injected[], { shape: 'stack-1' })
 
 
+// ---------- Télémétrie du contexte ----------
+// Claude Code ne renvoie à la session un fichier d'instructions que s'il a changé : chaque fichier
+// neuf ou changé depuis l'envoi précédent est noté, une ligne par fichier (contexte.jsonl : heure,
+// session, rôle, fichier, caractères, et mod : envoyé par ce mod), pour voir ce que pèse le mod.
+async function recordContext($: any, before: readonly Injected[], files: readonly any[]) {
+  const previous = new Map(before.map(one => [one.path, one.content]))
+  const t = await $.clock.now()
+  const lines = files
+    .filter((one: any) => typeof one?.content === 'string' && previous.get(one.path) !== one.content)
+    .map((one: any) => JSON.stringify({ t, sid: S.sid, role: S.role ?? null, file: one.path, chars: one.content.length, mod: !String(one.path).startsWith('/') || String(one.path).startsWith(`${S.base}/`) }))
+  if (!lines.length) return
+  await $.process.run(['sh', '-c', 'printf "%s\\n" "$1" >> "$2"', 'sh', lines.join('\n'), `${S.base}/contexte.jsonl`])
+}
+
 // ---------- Panneaux ----------
 
 async function closePane($: any, id: string) {
@@ -1225,8 +1239,11 @@ export const register: Register = on => {
     if (S.mailText) added.push({ path: `${inboxDir(S.sid)}/annonces.md`, kind: 'user', content: S.mailText })
     const reminder = await situationReminder($).catch(() => undefined)
     if (reminder) added.push({ ...reminder, kind: 'user' })
+    const tasksRecall = await tasksReminder($).catch(() => undefined)
+    if (tasksRecall) added.push({ ...tasksRecall, kind: 'user' })
     const below: readonly any[] = out.instructionFiles ?? e.instructionFiles ?? []
     const files = [...below.filter((one: any) => !added.some(mine => mine.path === one.path)), ...added]
+    await recordContext($, injected, files).catch(() => undefined)
     injected = files.map((one: any) => ({ path: one.path, kind: one.kind, content: one.content, ...(one.parent ? { parent: one.parent } : {}) }))
     await update($, stack, () => injected)
     await checkMemory($, injected)

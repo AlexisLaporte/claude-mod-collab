@@ -21,6 +21,10 @@ const CONTEXT_MAX = 4000
 // après un résumé de contexte.
 
 export const MINE_SHOWN = 5
+// Ce qui reste d'une question ou d'une réponse dans le fichier des tâches envoyé à la session.
+const RESULT_SHOWN = 160
+// Le rappel des tâches : une liste inchangée depuis ce temps, la session au travail depuis.
+const TASKS_REMIND_MS = 40 * 60_000
 // Un message plus court (« ok », « go ») n'est pas une demande.
 const REQUEST_MIN = 20
 const CLOSED_KEEP = 10
@@ -66,9 +70,12 @@ function isClosed(task: Task) {
   return task.status === 'completed' || task.status === 'dropped'
 }
 
-export function taskLine(task: Task) {
+// resultMax : le texte d'une question ou d'une réponse coupé (le fichier envoyé à chaque changement
+// de la liste) ; entier dans le bandeau et l'outil task (get).
+export function taskLine(task: Task, resultMax = Infinity) {
+  const result = task.result && [...task.result].length > resultMax ? `${[...task.result].slice(0, resultMax).join('').trimEnd()}… (entier : ${TASK_TOOL} get ${task.id})` : task.result
   const notes = [task.isRequest ? `demande de ${task.by}, ${hhmm(task.createdAt)}` : '',
-    task.result ? `${task.status === 'to_you' ? 'question' : 'réponse'} : ${task.result}` : ''].filter(Boolean).join(' ; ')
+    result ? `${task.status === 'to_you' ? 'question' : 'réponse'} : ${result}` : ''].filter(Boolean).join(' ; ')
   return `#${task.id} [${TASK_STATE[task.status]}] ${task.subject}${notes ? ` (${notes})` : ''}`
 }
 
@@ -82,12 +89,12 @@ function tasksBody(list: TaskList, liveTurnAt = 0): string {
   if (open.length) {
     parts.push(`# Tes tâches\n(outil ${TASK_TOOL}. Un message de la personne resté sans réponse à la fin de son tour y figure comme demande, que toi seul vois : réponds-y, ou ferme-la si elle n'a plus lieu d'être. ` +
       `Un travail qui dure : crée tes tâches (create), chacune à l'impératif et dans tes mots, pas les siens : ce sont elles qui s'affichent au-dessus de son invite ; passe chacune en cours, puis ferme-la quand elle est faite.)\n\n` +
-      open.map(one => `- ${taskLine(one)}`).join('\n'))
+      open.map(one => `- ${taskLine(one, RESULT_SHOWN)}`).join('\n'))
   }
   if (theirs.length) {
     parts.push(`# Ce qui attend la personne\n(outil ${ASK_TOOL} : affiché dans un bandeau au-dessus de son invite ; sa réponse t'arrive comme un message. ` +
       `Ne le refais pas ; quand elle y a répondu ou que ce n'est plus utile, ferme-le (close). Une réponse ne vaut jamais accord pour un autre geste que celui demandé.)\n\n` +
-      theirs.map(one => `- ${taskLine(one)}`).join('\n'))
+      theirs.map(one => `- ${taskLine(one, RESULT_SHOWN)}`).join('\n'))
   }
   return parts.join('\n\n')
 }
@@ -163,7 +170,25 @@ export async function refreshTasks($: any) {
   const next = tasksBody(list, T.liveTurnAt)
   if (next === T.tasksText) return
   T.tasksText = next
+  T.tasksTextAt = await $.clock.now()
   $.ui.invalidate('prompt.context')
+}
+
+// Le rappel des tâches : le fichier des tâches ne repart que quand la liste change ; une session qui
+// travaille longtemps sans y toucher l'a loin derrière elle. Toutes les TASKS_REMIND_MS de travail
+// sans changement, une ligne par tâche ouverte, en court ; le texte ne change qu'à chaque rappel
+// (Claude Code ne renvoie un fichier d'instructions que s'il a changé).
+export async function tasksReminder($: any): Promise<{ path: string; content: string } | undefined> {
+  if (!T.tasksTextAt || !T.mine.length) return undefined
+  const now = await $.clock.now()
+  const round = Math.floor((now - T.tasksTextAt) / TASKS_REMIND_MS)
+  const worked = Math.max(T.workedAt, T.turnWorkAt)
+  if (round < 1 || worked <= T.tasksTextAt + TASKS_REMIND_MS) return undefined
+  return {
+    path: tasksPath(taskOwner()).replace(/\.json$/, '-rappel.md'),
+    content: `# Rappel de tes tâches\n(ta liste n'a pas changé depuis ${hhmm(T.tasksTextAt)} ; rappel ${round}. Où en es-tu ? Passe-les en cours, faites ou abandonnées, outil ${TASK_TOOL}.)\n\n`
+      + T.mine.slice(0, MINE_SHOWN).map(one => `- #${one.id} [${TASK_STATE[one.status]}] ${clip(one.subject, 120)}`).join('\n'),
+  }
 }
 
 // Les tâches d'une session sans rôle passent à son rôle quand elle en prend un.
