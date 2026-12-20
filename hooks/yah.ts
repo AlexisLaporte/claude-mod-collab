@@ -690,13 +690,29 @@ async function pullSessions($: any, held: Held, now: number) {
 // Les sessions des autres machines selon yah, sous la forme du registre, crues dans leur forme
 // seulement (saneRemote). Ouverte : yah le dit, et sa machine a publié depuis moins de 5 min ;
 // son battement (at) est alors maintenant, pour que isAlive la voie ouverte.
-export async function yahRemoteEntries($: any): Promise<Entry[]> {
+// isLive : relues dans yah à l'instant, et non dans la relève de la session du bail, qui peut avoir
+// 30 s de retard (une prise de rôle ne doit pas buter sur une session fermée entre-temps) ; yah
+// injoignable : la relève.
+export async function yahRemoteEntries($: any, isLive = false): Promise<Entry[]> {
   if (!Y.config) return []
-  const cache = await readJson($, sessionsPath())
-  if (cache?.source !== source() || !Array.isArray(cache.machines)) return []
+  let machines: any[] | undefined
+  if (isLive && (await yahState($)) === 'ready') {
+    try {
+      const reply = await call($, 'GET', '/sessions?since=0')
+      if (reply.status !== 200 || !Array.isArray(reply.body?.machines)) throw new Error(`GET /sessions : réponse inattendue (${reply.status}) : ${detailOf(reply)}`)
+      machines = reply.body.machines.filter((one: any) => one?.machine !== Y.config!.machine)
+    } catch (err: any) {
+      if (!(err instanceof Unreachable)) throw err
+    }
+  }
+  if (!machines) {
+    const cache = await readJson($, sessionsPath())
+    if (cache?.source !== source() || !Array.isArray(cache.machines)) return []
+    machines = cache.machines
+  }
   const now = await $.clock.now()
   const found: { machine: string; entry: any }[] = []
-  for (const snap of cache.machines) {
+  for (const snap of machines!) {
     if (typeof snap?.machine !== 'string' || !Array.isArray(snap.sessions)) continue
     const isFresh = typeof snap.published_at === 'number' && now - snap.published_at < MACHINE_STALE_MS
     for (const one of snap.sessions) {
