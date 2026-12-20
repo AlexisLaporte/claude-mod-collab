@@ -1,7 +1,7 @@
 import { S, T, ASK_TOOL, TASK_TOOL } from './state'
 import type { Task, TaskCounts, TaskList, TaskStatus } from './state'
-import { readLinks, writeLinks } from './links'
 import { clip, cut, hhmm, key, plain, plainText, textBeforeTool, writeAtomic } from './util'
+import { yahGesture } from './yah'
 
 // La réponse gardée pour le bandeau, qui la montre en entier ou réduite.
 const ANSWER_MAX = 6000
@@ -170,21 +170,22 @@ export async function refreshTasks($: any) {
 export async function moveTasksToRole($: any) {
   const from = `sid-${S.sid}`
   if (!S.role || !(await $.fs.exists(tasksPath(from)))) return
+  // Un message écrit sans rôle n'est pas celui du rôle : yah refuserait la liste qui le rattache. Il
+  // est retiré de yah (le réseau d'abord), et la tâche reste dans le bandeau d'ici seulement.
+  for (const one of (await readTasks($, from)).tasks) {
+    if (one.mail === undefined) continue
+    await yahGesture($, one.mail, 'withdraw').catch((err: any) => $.ui.toast(`collab : message ${one.mail} non retiré de yah (${err?.message ?? err})`))
+  }
   const mine = await readTasks($, from)
   const list = await readTasks($)
-  // Une question ou une information pour la personne garde son message dans yah sous son nouveau numéro.
-  const fromLinks = await readLinks($, from)
-  const links = await readLinks($, taskOwner())
   for (const one of mine.tasks) {
     // La demande du tour en cours change de numéro : la fin du tour doit la retrouver.
     if (one.id === T.turnRequest) T.turnRequest = list.next
-    const mail = fromLinks.get(one.id)
-    if (mail !== undefined) links.set(list.next, mail)
-    list.tasks.push({ ...one, id: list.next++ })
+    const { mail: _, ...task } = one
+    list.tasks.push({ ...task, id: list.next++ })
   }
-  await writeLinks($, taskOwner(), links)
   await writeTasks($, list)
-  await $.process.run(['rm', '-f', tasksPath(from), tasksPath(from).replace(/\.json$/, '.mail.json')])
+  await $.fs.remove(tasksPath(from))
 }
 
 // Les tâches propres de la session : à faire, en cours, faite, abandonnée.

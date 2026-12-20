@@ -56,6 +56,9 @@ export type Task = {
   // celui pour lequel elle a été tapée, ou qui l'a reprise de la file (turnTakes). Seule la fin de
   // ce tour-là la ferme avec sa réponse ; restée ouverte après lui, elle garde son statut.
   turnAt?: number
+  // Une question ou une information pour la personne (to_you, to_read) : le numéro de son message dans
+  // yah. Il suit la liste du rôle d'une machine à l'autre ; yah n'admet qu'un message de ce rôle.
+  mail?: number
 }
 // unseen : les demandes closes à la fin du tour qui y répondait, réponse à
 // l'écran ; recouvertes par un autre tour avant que la personne revienne, elles

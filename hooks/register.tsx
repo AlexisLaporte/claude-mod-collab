@@ -8,6 +8,7 @@ import { groupOf, loadIdentity, syncGroup } from './identity'
 import { MAIL_HEAD, WAKE, closeMail, defaultMaxOpen, readMail, refreshMail, sendMail, threshold, wakeOf } from './mail'
 import { isStopping } from './open'
 import { inboxDir, machineName, writeEntry } from './registry'
+import { syncRoleTasks } from './yah'
 import { archiveRole, chooseRole, currentRoleText, ficheText, readRoleTasks, refreshFiche, rolesText, takeRole } from './roles'
 import { G, ROLE_TOOL, S, T, ASK_TOOL, TASK_TOOL, WRITE_TOOL, type Task } from './state'
 import { SITUATION_HELP, situationReminder, situationTool, situationsText } from './situation'
@@ -1283,6 +1284,8 @@ export const register: Register = on => {
   // reste « perdue » : ouverte à l'arrêt, à rouvrir.
   on('session.end', async ($, e, next) => {
     const isShutdown = e.reason === 'other' && (await isStopping($))
+    // Les derniers changements de la liste du rôle partent avant la fermeture (l'autre machine la reprend).
+    await syncRoleTasks($, true).catch(() => undefined)
     await writeEntry($, isShutdown ? undefined : await $.clock.now()).catch(() => undefined)
     return next(e)
   })

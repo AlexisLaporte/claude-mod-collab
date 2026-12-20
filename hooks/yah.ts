@@ -4,10 +4,10 @@ import { parseGroup } from './groups'
 import { FILES, GROUP, GROUP_KINDS, TRANSVERSE, addressOf, adoptedGroups, docId, idOfDoc, isRoleKind, originOf, readTexts, textsPath } from './store'
 import type { Doc, Kind, Texts } from './store'
 import { MAIL_KINDS, S } from './state'
-import type { Delivery, Entry, Letter, MailKind, TaskCounts } from './state'
+import type { Delivery, Entry, Letter, MailKind, Task, TaskCounts, TaskList } from './state'
 import { linkMail } from './links'
 import type { Link } from './links'
-import { DOING_LENGTH, DOING_MAX, readTasks, taskLoad } from './tasks'
+import { DOING_LENGTH, DOING_MAX, readTasks, refreshTasks, taskLoad, taskOwner, tasksPath } from './tasks'
 import { hashOf, key, plainText, readJson, writeAtomic } from './util'
 
 // ---------- yah : le service partagé entre les machines ----------
@@ -148,6 +148,10 @@ const Y = {
   isRefusalTold: false,
   // Ce qui n'est dit qu'une fois par session : un nom hors forme, l'erreur d'un document.
   said: new Set<string>(),
+  // Tâches des rôles : la prochaine poussée permise (après un 409, yah injoignable), et le rôle dont la
+  // session a déjà relu la liste dans yah (refait après un rechargement du mod).
+  tasksRetryAt: 0,
+  tasksChecked: '',
 }
 
 function configPath() {
@@ -549,6 +553,7 @@ async function leaderCycle($: any, now: number) {
       [isPull, () => pullDelivery($, held, now)],
       [isPull, () => pullMail($, held, now)],
       [isPull, () => pullPerson($, held)],
+      [isPull, () => pullTasks($, held, now)],
       [isPull, () => syncTexts($, held, now)],
       [isPull, () => pullReservations($, held)],
     ]
@@ -823,9 +828,7 @@ async function forget($: any, one: Queued) {
 // (la personne a répondu dans le bandeau, ou la session l'a retirée), elle est retirée dans yah aussitôt,
 // pour ne pas attendre sur /boite une seconde réponse.
 async function linkQueued($: any, one: Queued, id: number) {
-  await linkMail($, one.link!, id)
-  const task = (await readTasks($, one.link!.owner).catch(() => undefined))?.tasks.find(item => item.id === one.link!.task)
-  if (task && (task.status === 'to_you' || task.status === 'to_read')) return
+  if (await linkMail($, one.link!, id)) return
   const reply = await call($, 'POST', `/mail/${id}/withdraw`, { isWrite: true, isForbiddenAnswer: true })
   if (reply.status !== 200) await logOnce($, `yah : message ${id}, clos ici avant de partir, non retiré (${reply.status}) : ${detailOf(reply)}`)
 }
@@ -867,7 +870,10 @@ export async function yahSend($: any, body: Outgoing, where: string, extra: { ch
     return undefined
   }
   if (reply.status !== 201 || !Number.isSafeInteger(reply.body?.id)) throw new Error(`Message pour ${where} refusé par yah (${reply.status}) : ${detailOf(reply)}. Rien n'est parti.`)
-  if (extra.link) await linkMail($, extra.link, reply.body.id)
+  if (extra.link && !(await linkMail($, extra.link, reply.body.id))) {
+    const withdrawn = await call($, 'POST', `/mail/${reply.body.id}/withdraw`, { isWrite: true, isForbiddenAnswer: true }).catch(() => undefined)
+    if (withdrawn?.status !== 200) await logOnce($, `yah : message ${reply.body.id}, sa tâche close avant son départ, non retiré`)
+  }
   return reply.body
 }
 
@@ -1099,6 +1105,223 @@ async function pullMail($: any, held: Held, now: number) {
     after = last
     await save()
   }
+}
+
+// ---------- Tâches des rôles ----------
+// La liste d'un rôle suit le rôle d'une machine à l'autre (README de yah, « Listes de tâches »). La
+// session qui tient le rôle pousse sa liste dès qu'elle change (son battement, et sa fermeture) ; la
+// session qui tient le bail de la machine relève les listes écrites ailleurs et les pose ici, sauf pour un
+// rôle ouvert ici. Chaque écriture est conditionnelle (If-Match sur la version de la dernière liste
+// échangée, If-None-Match pour la première) : une liste changée ailleurs entre-temps n'est jamais
+// écrasée (412). Une seule machine tient un rôle : yah rend 409 à l'autre tant que la détentrice a une
+// session ouverte de ce rôle.
+// Ce qu'une machine sait d'un rôle : l'empreinte et la version de la dernière liste échangée avec yah
+// (poussée ou posée), le refus de yah pour une liste (422, 403 : pas de nouvel essai avant un
+// changement), et depuis quand un 409 dure.
+type RoleTasks = { hash: string; version?: number; refused?: string; conflictSince?: number }
+// Un 409 juste après la fermeture du rôle ailleurs dure au plus un cycle de publication : dit au-delà.
+const TASKS_CONFLICT_MS = 3 * 60_000
+const CONTEXT_MAX = 4000
+
+function roleTasksPath(role: string) {
+  return `${dir()}/taches/${encodeURIComponent(key(role))}.json`
+}
+
+function tasksSyncPath() {
+  return `${dir()}/taches.json`
+}
+
+// Les clés rangées : yah garde la liste en JSONB, qui ne garde pas l'ordre des clés.
+function canonical(value: any): any {
+  if (Array.isArray(value)) return value.map(canonical)
+  if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map(name => [name, canonical(value[name])]))
+  return value
+}
+
+// L'empreinte de la liste telle que yah la garde (même liste ici et dans yah : même empreinte).
+function listHash(list: TaskList) {
+  return hashOf(JSON.stringify(canonical(listForYah(list))))
+}
+
+// La liste telle que yah la prend : le texte d'avant une question borné à ce que yah admet (en
+// caractères, sans couper un caractère en deux).
+function listForYah(list: TaskList): TaskList {
+  const bounded = (task: Task) => {
+    if (!task.context) return task
+    const chars = [...task.context]
+    return chars.length > CONTEXT_MAX ? { ...task, context: chars.slice(0, CONTEXT_MAX).join('') } : task
+  }
+  return { next: list.next, tasks: list.tasks.map(bounded), ...(list.unseen ? { unseen: list.unseen } : {}) }
+}
+
+function isTaskList(list: any): list is TaskList {
+  return Array.isArray(list?.tasks) && Number.isSafeInteger(list?.next)
+}
+
+// Met de côté la liste d'ici avant qu'une autre la remplace ; rend le chemin de la copie.
+async function setTasksAside($: any, path: string): Promise<string> {
+  const aside = `${path}.avant-${await $.clock.now()}`
+  const moved = await $.process.run(['mv', '-f', path, aside])
+  if (moved.exitCode !== 0) throw new Error(`${path} : mise de côté impossible (${moved.stderr.trim()}) ; rien n'est remplacé`)
+  return aside
+}
+
+async function writeRoleTasks($: any, role: string, list: TaskList, version: number) {
+  await writeAtomic($, tasksPath(`role-${key(role)}`), `${JSON.stringify(list, null, 2)}\n`)
+  await writeAtomic($, roleTasksPath(role), JSON.stringify({ hash: listHash(list), version }))
+}
+
+type Remote = { version: number; list: TaskList; machine: string }
+
+// Pose ici la liste de yah d'un rôle. seen : l'empreinte de la liste d'ici quand la décision a été
+// prise (undefined : pas de liste) ; elle a changé depuis : rien n'est posé (false), le passage suivant
+// en décide de nouveau. isTurnFree : la session du rôle, qui ne pose rien pendant un tour. La liste
+// d'ici porte des changements jamais échangés avec yah : elle est mise de côté, et la personne
+// prévenue si elle a des tâches ouvertes ou avait été échangée (sinon, le journal).
+async function layRoleTasks($: any, role: string, remote: Remote, known: RoleTasks, seen: string | undefined, isTurnFree: () => boolean): Promise<boolean> {
+  const owner = `role-${key(role)}`
+  const path = tasksPath(owner)
+  const here = (await $.fs.exists(path)) ? await readTasks($, owner) : undefined
+  const hereHash = here ? listHash(here) : undefined
+  if (hereHash !== seen || !isTurnFree()) return false
+  const aside = here && hereHash !== known.hash && hereHash !== listHash(remote.list) ? await setTasksAside($, path) : undefined
+  await writeRoleTasks($, role, remote.list, remote.version)
+  if (!aside) return true
+  const isOpen = here!.tasks.some(task => !['completed', 'dropped'].includes(task.status))
+  const text = `tâches du rôle « ${role} » : celles de la machine ${clip(remote.machine, 63)} sont reprises ici ; celles d'ici, qui n'étaient pas dans yah, sont mises de côté dans ${aside}.`
+  if (isOpen || known.hash) await alert($, text)
+  else await logLine($, `yah : ${text}`)
+  return true
+}
+
+// La liste du rôle dans yah ; undefined s'il n'en a pas.
+async function remoteTasks($: any, role: string, held?: Held): Promise<Remote | undefined> {
+  const reply = await call($, 'GET', `/roles/${encodeURIComponent(role)}/tasks`, { held })
+  if (reply.status === 404) return undefined
+  if (reply.status !== 200 || !Number.isSafeInteger(reply.body?.version) || !isTaskList(reply.body?.list)) {
+    throw new Error(`tâches du rôle « ${role} » : réponse inattendue (${reply.status}) : ${detailOf(reply)}`)
+  }
+  return { version: reply.body.version, list: reply.body.list, machine: String(reply.body.author?.machine ?? '') }
+}
+
+// La session du rôle : sa liste part dès qu'elle change, sous condition. Changée ailleurs entre-temps
+// (412) : si celle d'ici n'a pas bougé depuis le dernier échange, ou n'a aucune tâche ouverte, celle
+// de yah est posée ; sinon celle d'ici est mise de côté, celle de yah posée, et la personne prévenue.
+// Rien n'est posé pendant un tour (la demande du tour en cours doit rester dans la liste) : au
+// battement suivant. force : la fermeture de la session, qui pousse sans attendre.
+export async function syncRoleTasks($: any, force = false) {
+  if (S.isOneShot || !S.isStarted || !S.role || (await yahState($)) !== 'ready') return
+  const role = S.role
+  const now = await $.clock.now()
+  if (!force && now < Y.tasksRetryAt) return
+  const path = roleTasksPath(role)
+  const known: RoleTasks = (await readJson($, path)) ?? { hash: '' }
+  const owner = taskOwner()
+  try {
+    const list = await readTasks($, owner)
+    const hash = listHash(list)
+    // Rien à pousser : une fois par chargement du mod, la liste de yah est relue, au cas où une autre
+    // machine l'aurait changée pendant que celle-ci ne relevait rien.
+    if (hash === known.hash || hash === known.refused) {
+      if (Y.tasksChecked === key(role) || force) return
+      const remote = await remoteTasks($, role)
+      if (remote && remote.version !== known.version && hash === known.hash && remote.machine !== Y.config!.machine) {
+        if (!(await layRoleTasks($, role, remote, known, hash, () => !S.busy))) {
+          Y.tasksRetryAt = now + SYNC_MS
+          return
+        }
+        await refreshTasks($)
+        await logLine($, `yah : tâches du rôle « ${role} » reprises de la machine ${clip(remote.machine, 63)}`)
+      }
+      Y.tasksChecked = key(role)
+      return
+    }
+    const condition: Record<string, string> = known.version ? { 'If-Match': `"${known.version}"` } : { 'If-None-Match': '*' }
+    const reply = await call($, 'PUT', `/roles/${encodeURIComponent(role)}/tasks`, { body: { list: listForYah(list) }, headers: condition, isWrite: true, isForbiddenAnswer: true })
+    if (reply.status === 200 && Number.isSafeInteger(reply.body?.version)) {
+      await writeAtomic($, path, JSON.stringify({ hash, version: reply.body.version }))
+      Y.tasksChecked = key(role)
+      return
+    }
+    if (reply.status === 412) {
+      // yah rend la liste en place (detail.current) ; null : il n'en a plus, la prochaine poussée la crée.
+      const current = reply.body?.detail?.current
+      if (current === null) {
+        await writeAtomic($, path, JSON.stringify({ hash: '' }))
+        return
+      }
+      const remote: Remote | undefined = Number.isSafeInteger(current?.version) && isTaskList(current?.list)
+        ? { version: current.version, list: current.list, machine: String(current.author?.machine ?? '') }
+        : await remoteTasks($, role)
+      if (!remote) throw new Error(`tâches du rôle « ${role} » : yah refuse la condition (412) mais n'a pas de liste`)
+      if (listHash(remote.list) === hash) {
+        await writeAtomic($, path, JSON.stringify({ hash, version: remote.version }))
+        return
+      }
+      if (!(await layRoleTasks($, role, remote, known, hash, () => force || !S.busy))) {
+        Y.tasksRetryAt = now + SYNC_MS
+        return
+      }
+      await refreshTasks($)
+      return
+    }
+    if (reply.status === 409) {
+      const since = known.conflictSince ?? now
+      await writeAtomic($, path, JSON.stringify({ ...known, conflictSince: since }))
+      Y.tasksRetryAt = now + SYNC_MS
+      if (now - since >= TASKS_CONFLICT_MS) await alertOnce($, `tâches du rôle « ${role} » : ${detailOf(reply)} ; celles d'ici ne partent pas tant que ce rôle y est ouvert.`)
+      return
+    }
+    if (reply.status === 403 || reply.status === 422) {
+      const { conflictSince: _, ...rest } = known
+      await writeAtomic($, path, JSON.stringify({ ...rest, refused: hash }))
+      await alertOnce($, `tâches du rôle « ${role} » refusées par yah (${reply.status}) : ${detailOf(reply)} ; elles restent ici, et repartent au prochain changement.`)
+      return
+    }
+    throw new Error(`tâches du rôle « ${role} » : réponse inattendue (${reply.status}) : ${detailOf(reply)}`)
+  } catch (err: any) {
+    Y.tasksRetryAt = now + SYNC_MS
+    if (err instanceof Unreachable) return
+    throw err
+  }
+}
+
+// La session du bail : les listes changées dans yah (toutes, de loin en loin, pour ne rien manquer) ;
+// celles écrites par une autre machine sont posées ici, sauf pour un rôle ouvert ici (sa session les
+// reprend). Une liste d'ici qui n'était ni celle de yah ni la dernière échangée est mise de côté
+// (layRoleTasks).
+async function pullTasks($: any, held: Held, now: number) {
+  const saved = await readJson($, tasksSyncPath())
+  const isKnown = saved?.source === source() && Number.isSafeInteger(saved?.seq)
+  const isFull = !isKnown || now - (saved.fullAt ?? 0) >= FULL_MS
+  const state = { source: source(), seq: isFull ? 0 : saved.seq, fullAt: isFull ? now : saved.fullAt }
+  const open = new Set((await entries($)).filter(one => isAlive(one, now) && one.role).map(one => key(one.role!)))
+  for (;;) {
+    const reply = await call($, 'GET', `/tasks?since=${state.seq}&limit=${PAGE}`, { held })
+    if (reply.status === 304) break
+    const { seq, lists, more } = reply.body ?? {}
+    if (reply.status !== 200 || !Number.isSafeInteger(seq) || !Array.isArray(lists)) {
+      throw new Error(`relève des tâches : réponse inattendue (${reply.status}) : ${detailOf(reply)}`)
+    }
+    for (const one of lists) {
+      if (typeof one?.role !== 'string' || !SHORT.test(one.role) || !isTaskList(one.list) || !Number.isSafeInteger(one.version)) continue
+      if (one.author?.machine === Y.config!.machine || open.has(key(one.role))) continue
+      try {
+        const known: RoleTasks = (await readJson($, roleTasksPath(one.role))) ?? { hash: '' }
+        if (one.version === known.version) continue
+        const owner = `role-${key(one.role)}`
+        const seen = (await $.fs.exists(tasksPath(owner))) ? listHash(await readTasks($, owner)) : undefined
+        const remote: Remote = { version: one.version, list: one.list, machine: String(one.author?.machine ?? '') }
+        if (!(await layRoleTasks($, one.role, remote, known, seen, () => true))) throw new Error('la liste d\'ici change en ce moment ; au prochain passage')
+      } catch (err: any) {
+        await logOnce($, `yah : tâches du rôle « ${clip(one.role, 80)} » non posées ici (${clip(err?.message ?? err, DETAIL_MAX)})`)
+      }
+    }
+    state.seq = seq
+    await writeAtomic($, tasksSyncPath(), JSON.stringify(state))
+    if (more !== true) return
+  }
+  await writeAtomic($, tasksSyncPath(), JSON.stringify(state))
 }
 
 // ---------- Remise et pause ----------

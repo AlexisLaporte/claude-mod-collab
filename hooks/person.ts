@@ -1,4 +1,3 @@
-import { readLinks, writeLinks } from './links'
 import { S } from './state'
 import type { MailKind, Task } from './state'
 import { PERSON_HAS_IT, askedAfter, readTasks, refreshTasks, taskLine, taskOwner, writeTasks } from './tasks'
@@ -48,7 +47,7 @@ export async function taskTool($: any, e: any): Promise<string> {
       sent = await yahSend($, {
         kind, subject: clip(subject, 120), to: PERSON, text: String(e.text),
         ...(isAsk ? { options: options.map((one: string) => clip(one, 80)) } : {}), ...(e.about !== undefined ? { about: String(e.about) } : {}),
-      }, 'la personne', { link: { owner, task: task.id } })
+      }, 'la personne', { link: { owner, task: task.id, createdAt: task.createdAt } })
     } catch (err) {
       const again = await readTasks($)
       again.tasks = again.tasks.filter(one => one.id !== task.id)
@@ -67,15 +66,17 @@ export async function taskTool($: any, e: any): Promise<string> {
     return open.length ? open.map(taskLine).join('\n') : 'Rien n\'attend la personne.'
   }
   if (action === 'close') {
-    const task = list.tasks.find(one => one.id === Number(e.id))
-    if (!task) throw new Error(`Pas de #${e.id}.`)
-    const mail = (await readLinks($, owner)).get(task.id)
+    const first = list.tasks.find(one => one.id === Number(e.id))
+    if (!first) throw new Error(`Pas de #${e.id}.`)
     // La session retire ce qu'elle a posé : dans yah aussi, sauf si la personne y a déjà répondu.
-    const note = mail === undefined ? '' : await yahGesture($, mail, 'withdraw').then(() => '', (err: any) => ` (dans yah : ${err?.message ?? err})`)
+    const note = first.mail === undefined ? '' : await yahGesture($, first.mail, 'withdraw').then(() => '', (err: any) => ` (dans yah : ${err?.message ?? err})`)
+    const again = await readTasks($)
+    const task = again.tasks.find(one => one.id === first.id && one.createdAt === first.createdAt)
+    if (!task) throw new Error(`#${e.id} n'est plus dans la liste${note}.`)
     task.status = 'completed'
     if (e.text) task.result = String(e.text)
     task.updatedAt = now
-    await writeTasks($, list)
+    await writeTasks($, again)
     await refreshTasks($)
     return `#${task.id} retiré du bandeau${note}.`
   }
@@ -86,9 +87,17 @@ export async function taskTool($: any, e: any): Promise<string> {
 // répondre ; rend la ligne à transmettre à la session, s'il y en a une. Le geste part aussi à yah,
 // canal « bandeau » : il ne naît que d'ici, d'une touche de la personne, jamais d'un outil de session.
 async function answerTask($: any, id: number, answer: string | undefined): Promise<string | undefined> {
-  const owner = taskOwner()
+  const first = (await readTasks($)).tasks.find(one => one.id === id)
+  if (!first) throw new Error(`La tâche #${id} n'est plus dans la liste.`)
+  // Une question posée sur une autre machine (la liste du rôle l'a suivie) : yah n'admet la réponse du
+  // bandeau que sur la machine de la question ; elle reste ouverte ici, pour /boite. yah injoignable :
+  // la réponse va à la session, et toYah le dit.
+  const asked = first.mail === undefined ? undefined : await yahMessage($, first.mail).catch(() => undefined)
+  if (asked && asked.fromMachine !== S.machine) {
+    throw new Error(`Question posée depuis la machine ${asked.fromMachine} : réponds sur https://yah.oto.zone/boite (elle reste ici jusque-là).`)
+  }
   const list = await readTasks($)
-  const task = list.tasks.find(one => one.id === id)
+  const task = list.tasks.find(one => one.id === id && one.createdAt === first.createdAt)
   if (!task) throw new Error(`La tâche #${id} n'est plus dans la liste.`)
   const now = await $.clock.now()
   task.updatedAt = now
@@ -99,18 +108,17 @@ async function answerTask($: any, id: number, answer: string | undefined): Promi
   if (answer !== undefined) task.notes = [...(task.notes ?? []), { at: now, text: answer }]
   await writeTasks($, list)
   await refreshTasks($)
-  const mail = (await readLinks($, owner)).get(id)
-  if (mail !== undefined) void toYah($, mail, task, answer)
+  if (task.mail !== undefined) void toYah($, task.mail, task, answer, asked)
   return answer === undefined ? undefined : `- #${id} « ${task.subject} » : ${answer}`
 }
 
 // La réponse ou la fermeture, dans yah ; sans attendre (le bandeau ne reste pas suspendu au réseau).
 // Elle ne passe jamais par la file : yah injoignable, ou un refus, est dit en toast.
-async function toYah($: any, mail: number, task: Task, answer: string | undefined) {
+async function toYah($: any, mail: number, task: Task, answer: string | undefined, known: any) {
   try {
     // Le lien vient d'un fichier du poste : avant de parler au nom de la personne, yah doit confirmer
     // que ce message lui est adressé et vient de cette session (ou de son rôle).
-    const asked = await yahMessage($, mail)
+    const asked = known ?? await yahMessage($, mail)
     if (!asked.to?.person || !(asked.fromSid === S.sid || (S.role && asked.from === S.role))) {
       throw new Error(`le message ${mail} relié à #${task.id} n'est pas une question de cette session à la personne : rien n'est parti`)
     }
@@ -144,27 +152,23 @@ export async function bandAct($: any, id: number, answer: string | undefined) {
 // sans réponse lui est dite comme l'« Écarter » du bandeau.
 export async function syncBand($: any) {
   if (!S.isStarted || !S.base) return
-  const owner = taskOwner()
-  const links = await readLinks($, owner)
-  if (!links.size) return
+  const list = await readTasks($)
+  if (!list.tasks.some(one => one.mail !== undefined)) return
   const states = await personStates($)
   if (!states.size) return
-  const list = await readTasks($)
   const now = await $.clock.now()
   let isChanged = false
-  let isLinked = false
   const dismissed: Task[] = []
   for (const task of list.tasks) {
-    const mail = links.get(task.id)
-    const state = mail === undefined ? undefined : states.get(mail)
+    const state = task.mail === undefined ? undefined : states.get(task.mail)
     if (state === undefined || !CLOSED.has(state)) continue
-    links.delete(task.id)
-    isLinked = true
+    // Clos dans yah : le lien n'a plus d'objet.
+    delete task.mail
+    isChanged = true
     if (!PERSON_HAS_IT.includes(task.status)) continue
     task.status = 'completed'
     task.updatedAt = now
     task.notes = [...(task.notes ?? []), { at: now, text: `${state} ailleurs que dans ce bandeau` }]
-    isChanged = true
     if (state === 'fermé' && task.status === 'completed' && task.options) dismissed.push(task)
   }
   if (isChanged) {
@@ -175,5 +179,4 @@ export async function syncBand($: any) {
     void $.prompt.submit({ text: `La personne a répondu sur ta tâche, depuis sa page /boite :\n- #${task.id} « ${task.subject} » : ${NO_ANSWER}` })
       .catch((err: any) => $.ui.toast(`Fermeture non transmise : ${err?.message ?? err}`))
   }
-  if (isLinked) await writeLinks($, owner, links)
 }

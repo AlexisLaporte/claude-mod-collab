@@ -2,6 +2,7 @@ import { measureMemory } from './memory'
 import { refreshDirectory } from './directory'
 import { adoptSession, retryForkRole, syncGroup } from './identity'
 import { deliverMail, hasMail, wakeDeferred } from './mail'
+import { adoptOldLinks } from './links'
 import { syncBand } from './person'
 import { writeEntry } from './registry'
 import { refreshFiche } from './roles'
@@ -10,7 +11,7 @@ import { showStatus } from './status'
 import { refreshTasks } from './tasks'
 import { terminal, where } from './terminal'
 import { CHUNK, lastTitle } from './util'
-import { flushOwn, yahBeat } from './yah'
+import { flushOwn, syncRoleTasks, yahBeat } from './yah'
 
 // ---------- Battement ----------
 
@@ -97,6 +98,12 @@ async function tickSteps($: any) {
   await step($, 'flushOwn')
   // La file de la session : seule elle renvoie ce qu'elle a écrit ; une erreur ne retient pas le reste.
   await flushOwn($).catch((err: any) => tellOnce($, `collab, file du courrier : ${err?.message ?? err}`))
+  await step($, 'adoptOldLinks')
+  // Les liens de la 0.65 entrent dans les tâches avant que la liste parte dans yah.
+  await adoptOldLinks($).catch((err: any) => tellOnce($, `collab, liens du bandeau : ${err?.message ?? err}`))
+  await step($, 'syncRoleTasks')
+  // La liste du rôle part dans yah, ou y est reprise : une erreur ne retient pas le reste.
+  await syncRoleTasks($).catch((err: any) => tellOnce($, `collab, tâches du rôle et yah : ${err?.message ?? err}`))
   await step($, 'syncBand')
   // Une erreur ici (des liens illisibles) ne doit retenir ni le courrier ni le bail : dite, une fois.
   await syncBand($).catch((err: any) => tellOnce($, `collab, bandeau et yah : ${err?.message ?? err}`))
