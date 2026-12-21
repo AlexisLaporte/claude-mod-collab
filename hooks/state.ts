@@ -35,7 +35,7 @@ export type Entry = {
 export type TaskCounts = { in_progress: number; pending: number; to_you: number }
 // group : le groupe où yah tient la fiche ; '' pour un rôle transverse (groupe « _ » de yah).
 // path : son adresse (yah://<groupe>/roles/<rôle>), pas un fichier. isManager : le rôle est marqué
-// « (manager) » dans l'arbre de son groupe ; isOutOfTree : absent de cet arbre, pour le dire.
+// « (manager) » dans l'arbre de son groupe ; isOutOfTree : absent de cet arbre, et ne se prend donc pas.
 export type Role = { name: string; group: string; path: string; isManager?: boolean; isOutOfTree?: boolean }
 // version : celle de yah ; extra : ce que la description du groupe ajoute à la fiche ; origin : sa provenance.
 export type Fiche = Role & { text: string; version: number; extra: string; origin: string }

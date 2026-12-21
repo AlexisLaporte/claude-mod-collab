@@ -106,5 +106,5 @@ export function titleOf(fiche: Fiche): string {
 
 export function roleLabel(role: Role) {
   if (!role.group) return `${role.name} (transverse)`
-  return `${role.name} (${role.isManager ? 'manager du ' : ''}groupe ${role.group}${role.isOutOfTree ? ', absent de son arbre' : ''})`
+  return `${role.name} (${role.isManager ? 'manager du ' : ''}groupe ${role.group})`
 }

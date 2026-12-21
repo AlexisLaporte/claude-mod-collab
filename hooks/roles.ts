@@ -133,8 +133,8 @@ function howToWrite(all: Role[], name: string, group: string) {
 
 // L'appel qui crée la fiche dans yah, et sa place dans l'arbre du groupe.
 function howToSave(name: string, group: string, approval: string) {
-  const tree = group === TRANSVERSE ? '' : ` Ajoute aussi « - ${name} » dans l'arbre de la description du groupe, sous son superviseur (outil ${ROLE_TOOL}, edit « ${group}/description »).`
-  return `Après ${approval} seulement, crée-la dans yah : outil ${ROLE_TOOL}, write « ${name} », group « ${group} », text : la fiche.${tree}`
+  const tree = group === TRANSVERSE ? '' : `ajoute d'abord « - ${name} » dans l'organigramme du groupe, sous son superviseur (outil ${ROLE_TOOL}, edit « ${group}/description ») : yah refuse la fiche d'un rôle qui n'y est pas ; puis `
+  return `Après ${approval} seulement, ${tree}crée-la dans yah : outil ${ROLE_TOOL}, write « ${name} », group « ${group} », text : la fiche.`
 }
 
 // Fait rédiger la fiche par la session, avec la personne ; le rôle est pris dès qu'elle est dans yah.
@@ -157,6 +157,8 @@ export async function chooseRole($: any, asked: string): Promise<string> {
   if (!role && (await archivedNamed($, name))) return `Le rôle « ${name} » est archivé : rien n'est changé.`
   const reserved = await roleReservedElsewhere($, role ?? name, found?.group)
   if (reserved) return `Le rôle « ${role ?? name} » est d'un groupe réservé à la machine ${reserved} : il ne se prend que là-bas ; rien n'est changé.`
+  // L'organigramme du groupe (l'arbre de sa description) décide seul des rôles qui existent (décision d'Alexis du 21/12).
+  if (found?.isOutOfTree) return `Le rôle « ${found.name} » n'est pas dans l'organigramme du groupe « ${found.group} » : l'y ajouter sous son superviseur (outil ${ROLE_TOOL}, edit « ${found.group}/description »), puis le reprendre ; rien n'est changé.`
   if (role) {
     // Déjà ouvert ailleurs : la personne tranche avant, les messages iraient à l'une ou l'autre.
     const twin = await twinOf($, role, true)

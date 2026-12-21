@@ -49,8 +49,11 @@ export async function taskTool($: any, e: any): Promise<string> {
         ...(isAsk ? { options: options.map((one: string) => clip(one, 80)) } : {}), ...(e.about !== undefined ? { about: String(e.about) } : {}),
       }, 'la personne', { link: { owner, task: task.id, createdAt: task.createdAt } })
     } catch (err) {
+      // Fermée, jamais retirée : la liste a pu partir vers yah entre-temps, et yah refuse une liste
+      // d'où sort une tâche ouverte.
       const again = await readTasks($)
-      again.tasks = again.tasks.filter(one => one.id !== task.id)
+      const kept = again.tasks.find(one => one.id === task.id)
+      if (kept) Object.assign(kept, { status: 'dropped', result: 'non envoyée', updatedAt: await $.clock.now() })
       await writeTasks($, again)
       await refreshTasks($)
       throw err

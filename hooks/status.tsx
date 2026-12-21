@@ -10,7 +10,7 @@ import { modStatus } from './version'
 // ---------- Ligne sous l'invite ----------
 
 // La ligne sous l'invite : le rôle et le groupe de la session, et une alerte
-// (rôle archivé, fiche introuvable, rôle tenu par une autre session, rôle absent de l'arbre de son groupe). Les sessions qui
+// (rôle archivé, fiche introuvable, rôle tenu par une autre session). Les sessions qui
 // attendent la personne sont signalées par les titres d'onglets du terminal.
 export async function showStatus($: any) {
   const next: Status = { group: S.group }
@@ -19,7 +19,6 @@ export async function showStatus($: any) {
     next.role = `${key(title) === key(S.fiche.name) ? title : `${title} (${S.fiche.name})`}${S.fiche.isManager ? ' · manager' : ''}`
     const twin = await twinOf($, S.fiche.name)
     if (twin) next.warn = `aussi tenu par ${twinLabel(twin)}`
-    else if (S.fiche.isOutOfTree) next.warn = `rôle « ${S.fiche.name} » absent de l'arbre du groupe « ${S.fiche.group} » : l'y ajouter sous son superviseur (outil role, edit « ${S.fiche.group}/description »)`
   } else if (S.role) {
     next.warn = (await archivedNamed($, S.role)) ? `rôle « ${S.role} » archivé`
       : (await readTexts($)) ? `rôle « ${S.role} » : fiche introuvable` : 'fiches pas encore relevées de yah sur cette machine'
