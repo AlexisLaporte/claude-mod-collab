@@ -1085,7 +1085,7 @@ export const register: Register = on => {
       isDeferred: false,
       description: 'Les rôles des sessions du poste : prendre le sien (name), chercher qui tient quoi (search), lire les tâches d\'un exécutant (tasks, pour un manager), l\'état de tout son arbre sans interrompre personne (etat, pour un manager). '
         + 'Les fiches de rôle et les textes des groupes vivent dans yah, pas dans des fichiers : les lire (read), les changer (edit : un passage ; write : tout le texte, ou un texte neuf). '
-        + 'Un texte se désigne par « <rôle> » (sa fiche) ou « <groupe>/<texte> » : description (l\'arbre des rôles et ce qui est donné à tout le groupe), chantier (managers seuls), fiche (du groupe), CLAUDE.md et .mcp.json (de son dossier de travail). '
+        + 'Un texte se désigne par « <rôle> » (sa fiche) ou « <groupe>/<texte> » : description (l\'arbre des rôles et ce qui est donné à tout le groupe), chantier (managers seuls), fiche (du groupe). '
         + 'Sans nom : le rôle en place et les fiches disponibles. Avec un nom : prend ce rôle ; changer de rôle demande l\'accord de la personne. '
         + 'Fiche absente : l\'outil dit comment la créer, à rédiger avec la personne avant de l\'écrire.',
       inputSchema: {

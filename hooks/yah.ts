@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import { MACHINE, SHORT, SID, entries, inboxDir, isAlive, isWaiting, readEntry, saneRemote, who } from './registry'
 import { parseGroup } from './groups'
-import { FILES, GROUP, GROUP_KINDS, TRANSVERSE, addressOf, adoptedGroups, docId, idOfDoc, isRoleKind, originOf, readTexts, textsPath } from './store'
+import { GROUP, GROUP_KINDS, TRANSVERSE, addressOf, adoptedGroups, docId, idOfDoc, isRoleKind, originOf, readTexts, textsPath } from './store'
 import type { Doc, Kind, Texts } from './store'
 import { MAIL_KINDS, S } from './state'
 import type { Delivery, Entry, Join, Letter, MailKind, Task, TaskCounts, TaskList } from './state'
@@ -14,8 +14,7 @@ import { MOD_VERSION, diskMod, isNewer, loadedMod } from './version'
 // ---------- yah : le service partagé entre les machines ----------
 // yah (https://yah.oto.zone, dépôt AlexisLaporte/yah) relie les machines de la personne (le portable,
 // le serveur vps-0) : la liste des sessions de chaque machine, tout le courrier (entre sessions, et
-// avec la personne), les textes de groupe (description, chantier, fiche),
-// les fiches de rôle et les fichiers du dossier de travail d'un groupe (CLAUDE.md, .mcp.json).
+// avec la personne), les textes de groupe (description, chantier, fiche) et les fiches de rôle.
 //
 // yah tient les fiches de rôle et les textes de groupe : aucun fichier n'en est la source. Le mod les
 // lit dans un cache privé (store.ts) et les écrit dans yah par l'outil role (yahPut, yahDelete).
@@ -89,10 +88,6 @@ const DETAIL_MAX = 200
 // la règle de yah, reprise ici, et vraie aussi du chemin réel (pas de lien vers le dossier personnel).
 const WORK_DIR = /^\/data(\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){1,6}$/
 const WORK_LINE = /^##[ \t]*Dossier de travail[ \t]*:[ \t]*(.*?)[ \t]*$/gm
-// Ce que yah refuse dans un CLAUDE.md (une clé), et dans tout texte (une clé privée) : mêmes motifs que yah.
-const SECRETS = [/sk-[A-Za-z0-9_-]{20,}/, /ghp_[A-Za-z0-9]{30,}/, /xox[bp]-[A-Za-z0-9-]{10,}/, /AKIA[0-9A-Z]{16}/, /-----BEGIN/, /Bearer [A-Za-z0-9._~+\/=-]{20,}/]
-const PRIVATE_KEY = /PRIVATE KEY-----/
-const MCP_NAME = /^[A-Za-z0-9._-]{1,64}$/
 // Cloudflare refuse les agents génériques (erreur 1010).
 const USER_AGENT = 'claude-mod-collab'
 const FIELDS = ['url', 'machine', 'token', 'accessId', 'accessSecret'] as const
@@ -1511,9 +1506,11 @@ export async function personStates($: any): Promise<Map<number, string>> {
 
 function readyTexts(raw: any): Texts {
   if (raw?.source === source() && Number.isSafeInteger(raw.since) && typeof raw.fullAt === 'number' && raw.docs && typeof raw.docs === 'object') {
-    return { ...raw, written: raw.written && typeof raw.written === 'object' ? raw.written : {} }
+    // Les fichiers de dossier (kind file) que le mod gardait avant la 0.73.0 ne sont plus des siens.
+    const docs: Record<string, Doc> = Object.fromEntries(Object.entries(raw.docs as Record<string, Doc>).filter(([, doc]) => (doc?.kind as string) !== 'file'))
+    return { source: raw.source, since: raw.since, fullAt: raw.fullAt, docs }
   }
-  return { source: source(), since: 0, fullAt: 0, docs: {}, written: {} }
+  return { source: source(), since: 0, fullAt: 0, docs: {} }
 }
 
 async function loadTexts($: any): Promise<Texts> {
@@ -1541,10 +1538,6 @@ function docOf(raw: any, previous: Doc | undefined): Doc | undefined {
   } else if (raw.kind === 'situation') {
     if (!isCardName(raw.name)) return undefined
     name = raw.name.normalize('NFC')
-  } else if (raw.kind === 'file') {
-    // Un autre nom (.claude/session.json, retiré de yah) n'est pas de ceux que le mod lit.
-    if (!FILES.includes(raw.name)) return undefined
-    name = raw.name
   } else if (!(GROUP_KINDS as readonly string[]).includes(raw.kind)) return undefined
   const author = raw.author ?? {}
   return {
@@ -1596,7 +1589,7 @@ async function syncTexts($: any, held: Held, now: number) {
   } finally {
     await saveTexts($, texts)
   }
-  await syncFiles($, texts)
+  await syncWorkFolders($, texts)
   await saveTexts($, texts)
 }
 
@@ -1626,7 +1619,6 @@ async function readyClient($: any) {
 
 function urlOf(group: string, kind: Kind, name: string) {
   if (kind === 'role') return `/groups/${group}/roles/${encodeURIComponent(name)}`
-  if (kind === 'file') return `/groups/${group}/files/${encodeURIComponent(name)}`
   if (kind === 'situation') return `/groups/${group}/situations/${encodeURIComponent(name)}`
   return `/groups/${group}/${kind}`
 }
@@ -1695,12 +1687,10 @@ export async function yahDelete($: any, group: string, kind: Kind, name: string,
   })
 }
 
-// ---------- Fichiers du dossier de travail ----------
-// Claude Code lit lui-même CLAUDE.md et .mcp.json : pour un groupe adopté dont la fiche déclare un
-// dossier de travail, le mod les écrit d'après yah. Une copie changée sur place est remplacée par la
-// version de yah, la sienne posée à côté (_<nom>.ecrase-<date>.md, que rien ne lit) ; supprimé dans
-// yah, le fichier est retiré (posé à côté s'il avait changé), jamais un lien. Un texte que yah n'aurait
-// pas dû prendre (.mcp.json qui lance un programme, CLAUDE.md avec une clé) n'est pas écrit, et c'est dit.
+// ---------- Dossier de travail ----------
+// La fiche d'un groupe adopté peut déclarer son dossier de travail : le mod y écrit seulement
+// .claude/session.json, qui dit à une session de quel groupe elle est. Les fichiers de Claude Code
+// (CLAUDE.md, .mcp.json) ne sont pas les siens : il ne les lit ni ne les écrit (décision d'Alexis du 21/12).
 
 // Le dossier de travail que déclare la fiche d'un groupe : un seul titre « ## Dossier de travail :
 // <chemin> », un chemin sous /data (WORK_DIR), tel qu'il s'écrit et là où il mène ; il doit exister ici,
@@ -1738,121 +1728,22 @@ async function sessionFile($: any, group: string, root: string) {
   await logLine($, `yah : ${path} écrit (groupe « ${group} »)`)
 }
 
-// Ce que le mod n'écrit pas dans un fichier du dossier de travail : la règle de yah, reprise ici.
-function fileRefusal(name: string, body: string): string | undefined {
-  if (PRIVATE_KEY.test(body)) return 'il contient une clé privée'
-  if (name === 'CLAUDE.md') return SECRETS.some(one => one.test(body)) ? 'il contient ce qui ressemble à une clé (sk-, ghp_, xoxb-, AKIA, -----BEGIN, Bearer)' : undefined
-  let json: any
-  try {
-    json = JSON.parse(body)
-  } catch {
-    return 'ce n\'est pas du JSON'
-  }
-  const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
-  if (!isObject(json) || Object.keys(json).join() !== 'mcpServers' || !isObject(json.mcpServers)) return 'il doit être {"mcpServers": {…}} et rien d\'autre'
-  for (const [server, one] of Object.entries(json.mcpServers)) {
-    if (!MCP_NAME.test(server)) return `le nom de serveur « ${clip(server, 80)} » n'est pas admis`
-    const isUrl = isObject(one) && typeof one.url === 'string' && /^https:\/\/[^\s]+$/.test(one.url)
-    if (!isObject(one) || Object.keys(one).sort().join() !== 'type,url' || !['http', 'sse'].includes(one.type as string) || !isUrl) {
-      return `le serveur « ${server} » doit n'avoir que type (http ou sse) et url (https) : ni command, ni headers, ni env`
-    }
-  }
-  return undefined
-}
-
-function stamp(ms: number) {
-  const date = new Date(ms)
-  const two = (n: number) => String(n).padStart(2, '0')
-  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}-${two(date.getHours())}${two(date.getMinutes())}${two(date.getSeconds())}`
-}
-
-// Le fichier, s'il est un fichier qui reste dans root (un lien qui en sort n'est ni lu ni écrit).
-async function placeOf($: any, path: string, root: string): Promise<{ real: string; text?: string; isLink: boolean } | { refusal: string }> {
-  const stat = await $.fs.stat(path).catch(() => undefined)
-  if (!stat) return { real: path, isLink: false }
-  const real = await realOf($, path)
-  if (!real || !real.startsWith(`${root}/`) || stat.kind !== 'file') return { refusal: `${path} mène hors du dossier de travail, ou n'est pas un fichier` }
-  return { real, text: String(await $.fs.read(real)), isLink: !!stat.isLink }
-}
-
-// Les fichiers d'un dossier de travail, lus comme ceux qu'on y écrit à la main ; rien de secret n'y passe (fileRefusal).
 const WORK_MODE = '644'
 
-async function setAside($: any, folder: string, name: string, text: string) {
-  const base = `${folder}/_${name}.ecrase-${stamp(await $.clock.now())}`
-  let path = `${base}.md`
-  for (let n = 2; await $.fs.exists(path); n++) path = `${base}-${n}.md`
-  await writeAtomic($, path, text)
-  return path
-}
-
-async function syncFiles($: any, texts: Texts) {
+async function syncWorkFolders($: any, texts: Texts) {
   for (const group of await adoptedGroups($)) {
     const fiche = texts.docs[docId(group, 'fiche')]
     const place = fiche && !fiche.deleted ? await workFolder($, group, fiche.body) : undefined
     if (!place || 'refusal' in place) {
-      if (place?.isAlert) await alertOnce($, `le dossier de travail du groupe « ${group} » : ${place.refusal} ; ses fichiers ne sont pas écrits.`)
+      if (place?.isAlert) await alertOnce($, `le dossier de travail du groupe « ${group} » : ${place.refusal} ; .claude/session.json n'y est pas écrit.`)
       continue
     }
     try {
       await sessionFile($, group, place.root)
-      for (const name of FILES) await syncFile($, texts, group, name, place)
     } catch (err: any) {
       await logOnce($, `yah : dossier de travail du groupe « ${group} » : ${clip(err?.message ?? err, DETAIL_MAX)}`)
     }
   }
-}
-
-// La copie d'ici dit la même chose que yah, à la forme près : le retour à la ligne final, et pour un
-// .json, la mise en page et l'ordre des clés. Elle est alors réécrite sans être mise de côté.
-function isSameForm(name: string, here: string, there: string) {
-  const trimmed = (text: string) => text.replace(/\n+$/, '')
-  if (trimmed(here) === trimmed(there)) return true
-  if (!name.endsWith('.json')) return false
-  try {
-    return JSON.stringify(canonical(JSON.parse(here))) === JSON.stringify(canonical(JSON.parse(there)))
-  } catch {
-    return false
-  }
-}
-
-async function syncFile($: any, texts: Texts, group: string, name: string, place: { folder: string; root: string }) {
-  const id = docId(group, 'file', name)
-  const doc = texts.docs[id]
-  if (!doc) return
-  const path = `${place.root}/${name}`
-  const label = `${place.folder}/${name} (groupe « ${group} »)`
-  const local = await placeOf($, path, place.root)
-  if ('refusal' in local) {
-    await alertOnce($, `${label} : ${local.refusal} ; le mod n'y écrit rien.`)
-    return
-  }
-  const isChanged = local.text !== undefined && hashOf(local.text) !== texts.written[id] && !(!doc.deleted && isSameForm(name, local.text, doc.body))
-  if (doc.deleted) {
-    if (local.text === undefined) return
-    if (local.isLink) {
-      await alertOnce($, `${label} : supprimé dans yah (version ${doc.version}) ; c'est un lien, jamais retiré : à retirer à la main.`)
-      return
-    }
-    const aside = isChanged ? await setAside($, place.root, name, local.text) : undefined
-    await $.fs.remove(local.real)
-    delete texts.written[id]
-    await alert($, `${label} : supprimé dans yah (version ${doc.version}), retiré ici${aside ? ` ; la copie d'ici, changée, est gardée dans ${aside}` : ''}.`)
-    return
-  }
-  if (local.text === doc.body) {
-    texts.written[id] = hashOf(doc.body)
-    return
-  }
-  const refusal = fileRefusal(name, doc.body)
-  if (refusal) {
-    await alertOnce($, `${label} : la ${originOf(doc)} n'est pas écrite ici (${refusal}).`)
-    return
-  }
-  const aside = isChanged ? await setAside($, place.root, name, local.text!) : undefined
-  await writeAtomic($, local.real, doc.body, WORK_MODE)
-  texts.written[id] = hashOf(doc.body)
-  if (aside) await alert($, `${label} : la copie d'ici ne disait pas ce que yah tient ; remplacée par la ${originOf(doc)}, la sienne gardée dans ${aside}. Ce fichier se change par l'outil role (edit ou write « ${group}/${name} »).`)
 }
 
 // Le texte de la dernière version vivante d'un texte supprimé, d'après son historique ; undefined sans elle.

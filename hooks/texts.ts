@@ -8,19 +8,19 @@ import type { Written } from './yah'
 
 // ---------- Lire et écrire les textes de yah ----------
 // L'outil role désigne un texte par « <rôle> » (sa fiche) ou « <groupe>/<texte> » : description,
-// chantier, fiche (du groupe), CLAUDE.md ou .mcp.json (de son dossier de travail). Il le lit dans le
+// chantier, fiche (du groupe). Il le lit dans le
 // cache (store.ts), et l'écrit dans yah (yahPut) : write remplace tout le texte, sur la version lue
 // (version), edit remplace un passage, sur la version en vigueur.
 
 type Target = { group: string; kind: Kind; name: string }
 
-const PARTS: Record<string, Kind> = { description: 'description', chantier: 'chantier', fiche: 'fiche', 'CLAUDE.md': 'file', '.mcp.json': 'file' }
+const PARTS: Record<string, Kind> = { description: 'description', chantier: 'chantier', fiche: 'fiche' }
 
 function parseTarget(raw: string): Target | { role: string } {
   const text = raw.trim().normalize('NFC')
   const cut = text.indexOf('/')
   if (cut < 0) {
-    if (!text) throw new Error('Texte à désigner vide : « <rôle> », ou « <groupe>/description », « <groupe>/chantier », « <groupe>/fiche », « <groupe>/CLAUDE.md », « <groupe>/.mcp.json ».')
+    if (!text) throw new Error('Texte à désigner vide : « <rôle> », ou « <groupe>/description », « <groupe>/chantier », « <groupe>/fiche ».')
     return { role: text }
   }
   const group = text.slice(0, cut).trim()
@@ -29,7 +29,7 @@ function parseTarget(raw: string): Target | { role: string } {
   if (!GROUP.test(group) || !kind) {
     throw new Error(`« ${raw} » ne désigne rien : « <rôle> », ou « <groupe>/<texte> », le groupe en minuscules, le texte parmi ${Object.keys(PARTS).join(', ')}.`)
   }
-  return { group, kind, name: kind === 'file' ? part : '' }
+  return { group, kind, name: '' }
 }
 
 // Le document qu'une cible désigne dans le cache (vivant ou supprimé), et la cible complète.
@@ -79,7 +79,7 @@ async function checkChantier($: any, target: Target) {
 // Une session sans rôle crée pourtant sa propre fiche neuve (isOwnNew) : sous le nom de cette fiche, qu'elle prend.
 function checkRole(target: Target, isOwnNew = false) {
   if (S.role || target.kind === 'description' || target.kind === 'fiche' || isOwnNew) return
-  const what = target.kind === 'role' ? 'une fiche de rôle existante' : target.kind === 'chantier' ? 'un chantier' : 'un fichier de dossier de travail'
+  const what = target.kind === 'role' ? 'une fiche de rôle existante' : target.kind === 'chantier' ? 'un chantier' : 'ce texte'
   throw new Error(`yah ne prend ${what} que sous un rôle, et cette session n'en a pas : prends-en un (outil ${ROLE_TOOL}, name), ou demande-le à une session qui en a un. ` +
     'Une fiche neuve, elle, se crée sans rôle : la session la prend en l\'écrivant.')
 }
@@ -171,7 +171,7 @@ export async function adoptGroup($: any, raw: string, isAdopting: boolean): Prom
   if (isAdopting && !docs.some(doc => doc.kind === 'description')) throw new Error(`yah n'a pas de groupe « ${group} » (ou cette machine ne l'a pas encore relevé).`)
   const roleCount = docs.filter(doc => doc.kind === 'role').length
   const question = isAdopting
-    ? `Adopter le groupe « ${group} » sur cette machine ? Ses ${roleCount} rôle(s) y deviennent disponibles, sa description et son chantier des consignes pour ses sessions, et le mod écrit les fichiers de son dossier de travail.`
+    ? `Adopter le groupe « ${group} » sur cette machine ? Ses ${roleCount} rôle(s) y deviennent disponibles, et sa description et son chantier des consignes pour ses sessions.`
     : `Quitter le groupe « ${group} » sur cette machine ? Ses rôles n'y sont plus disponibles (rien n'est supprimé dans yah).`
   const answer = await $.ui.ask(question, { options: ['Oui', 'Non'], header: 'Groupe' }).catch(() => 'Non')
   if (answer !== 'Oui') throw new Error('La personne a refusé : rien n\'est changé.')

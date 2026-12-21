@@ -3,8 +3,8 @@ import { S } from './state'
 import { key, kindOf, readJson, writeAtomic } from './util'
 
 // ---------- Les textes de yah, tels que cette machine les a ----------
-// yah (yah.ts) tient les fiches de rôle, les textes des groupes (description, chantier, fiche) et les
-// fichiers du dossier de travail d'un groupe (CLAUDE.md, .mcp.json) ; aucun fichier n'en est la source.
+// yah (yah.ts) tient les fiches de rôle et les textes des groupes (description, chantier, fiche) ;
+// aucun fichier n'en est la source.
 // La session du bail les relève dans un cache privé (yah/texts.json), que toutes les sessions de la
 // machine lisent ici, sans réseau : un tour n'attend jamais yah, et yah injoignable, le cache sert.
 //
@@ -13,17 +13,15 @@ import { key, kindOf, readJson, writeAtomic } from './util'
 // la personne (outil role, adopt). La première fois, la liste reprend les groupes qu'avait le dossier
 // ~/.claude/groups de la machine, quand ces textes y étaient des fichiers.
 
-export type Kind = 'description' | 'chantier' | 'fiche' | 'role' | 'file' | 'situation'
+export type Kind = 'description' | 'chantier' | 'fiche' | 'role' | 'situation'
 // name : le rôle (kind role, situation), le fichier (kind file), '' sinon. body : le texte de la dernière version
 // vivante (gardé à la suppression : il sert à désarchiver). machine, role, at : qui l'a écrite, et quand.
 export type Doc = { group: string; kind: Kind; name: string; version: number; deleted: boolean; body: string; machine?: string; role?: string; at?: number }
-// since, fullAt : le repère de /sync et la dernière relecture complète ; written : l'empreinte de ce que
-// le mod a écrit en dernier dans chaque fichier du dossier de travail (yah.ts).
-export type Texts = { source: string; since: number; fullAt: number; docs: Record<string, Doc>; written: Record<string, string> }
+// since, fullAt : le repère de /sync et la dernière relecture complète.
+export type Texts = { source: string; since: number; fullAt: number; docs: Record<string, Doc> }
 
 export const TRANSVERSE = '_'
 export const GROUP = /^[a-z0-9][a-z0-9_-]{0,62}$/
-export const FILES = ['CLAUDE.md', '.mcp.json']
 export const GROUP_KINDS = ['description', 'chantier', 'fiche'] as const
 
 export function yahDir() {
@@ -39,7 +37,7 @@ function adoptedPath() {
 }
 
 export function docId(group: string, kind: Kind, name = '') {
-  return kind === 'role' || kind === 'file' || kind === 'situation' ? `${group}/${kind}/${key(name)}` : `${group}/${kind}`
+  return kind === 'role' || kind === 'situation' ? `${group}/${kind}/${key(name)}` : `${group}/${kind}`
 }
 
 export function idOfDoc(doc: Doc) {
@@ -48,12 +46,12 @@ export function idOfDoc(doc: Doc) {
 
 // L'adresse d'un texte, telle qu'une session la lit en tête de ce qu'elle reçoit : pas un fichier.
 export function addressOf(group: string, kind: Kind, name = '') {
-  return `yah://${group}/${kind === 'role' ? `roles/${name}` : kind === 'file' ? `files/${name}` : kind === 'situation' ? `situations/${name}` : kind}`
+  return `yah://${group}/${kind === 'role' ? `roles/${name}` : kind === 'situation' ? `situations/${name}` : kind}`
 }
 
 // Ce qu'une session donne à l'outil role pour désigner un texte : « <rôle> », ou « <groupe>/<texte> ».
 export function targetOf(doc: Doc) {
-  return doc.kind === 'role' ? doc.name : `${doc.group}/${doc.kind === 'file' ? doc.name : doc.kind}`
+  return doc.kind === 'role' ? doc.name : `${doc.group}/${doc.kind}`
 }
 
 // Qui a écrit une version : « version 3 de yah, écrite sur vps-0 par « yah cloud » ».
