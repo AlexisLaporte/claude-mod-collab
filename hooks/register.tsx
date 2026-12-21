@@ -1036,6 +1036,7 @@ export const register: Register = on => {
     injected = await read($, stack)
     S.memoryDir = memoryDir(injected)
     S.profile = ((await $.env.get('CLAUDE_CONFIG_DIR')) ?? `${S.home}/.claude`).replace(/^.*\/\.claude-?/, '') || 'claude'
+    S.claudeProfile = (await $.env.get('CLAUDE_PROFILE')) || undefined
     const transcript = (await $.session.info()).transcriptPath ?? ''
     S.dirGroup = await findDirGroup($)
     const args = await launchArgs($)
@@ -1228,6 +1229,11 @@ export const register: Register = on => {
   on('tool.run', { tool: 'mcp__session__role' as any }, async ($, e: any) => runTool($, e, 'role'))
 
   on('prompt.context', async ($, e, next) => {
+    S.contextAt = await $.clock.now()
+    if (S.contextCut) {
+      S.contextCut = false
+      await showStatus($)
+    }
     const out = await next(e)
     await refreshFiche($)
     await refreshDirectory($)
@@ -1282,6 +1288,13 @@ export const register: Register = on => {
       // Un tour ouvert par le courrier d'une autre session a répondu à elle, pas à la personne.
       S.doneAt = e.reason === 'aborted' || S.isMailTurn ? undefined : await $.clock.now()
       S.lastTurnAt = await $.clock.now()
+      // Un tour entier sans prompt.context : un plugin placé avant le mod l'a sauté, et la session n'a
+      // reçu ni sa fiche, ni ses tâches, ni l'annuaire. La ligne sous l'invite le dit.
+      const isCut = e.reason !== 'aborted' && !!T.turnStartAt && (S.contextAt ?? 0) < T.turnStartAt
+      if (isCut !== !!S.contextCut) {
+        S.contextCut = isCut
+        await showStatus($)
+      }
       if (T.turnWorkAt) T.workedAt = T.turnWorkAt
       T.turnWorkAt = 0
       await writeEntry($).catch(() => undefined)

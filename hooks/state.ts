@@ -113,6 +113,9 @@ export const S: {
   // heldBy : un autre processus vivant tient déjà l'inscription de cet identifiant (une session d'arrière-plan
   // préparée par Claude Code sur la conversation, avant d'en changer) : celui-ci ne l'écrase pas.
   heldBy?: number
+  // contextAt : le dernier appel de prompt.context ; contextCut : un tour entier sans lui (un plugin placé
+  // avant le mod l'a sauté, comme cc-plugin-sec-default sur certains comptes) ; claudeProfile : CLAUDE_PROFILE.
+  contextAt?: number; contextCut?: boolean; claudeProfile?: string
   term?: Place; termAt: number; busy: boolean; pendingName?: string; creating?: string; isOneShot?: boolean
   askingSince?: number; doneAt?: number; renameAt?: number; isMailTurn?: boolean; wokenAt?: number; lastTurnAt?: number; wakeScanAt?: number; mailText?: string
   isBackground?: boolean; pid?: number
