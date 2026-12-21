@@ -158,6 +158,15 @@ export function inboxDir(sid: string) {
   return `${S.base}/inbox/${sid}`
 }
 
+// Une invite qui attend la personne en plein tour (autorisation, question, dialogue) :
+// le moteur le dit lui-même, sous-agents compris. Lu à chaque battement plutôt qu'écouté :
+// un plugin intégré (cc-plugin-sec-default) saute les crochets du mod, pas cet appel.
+export async function followState($: any) {
+  const state = (await $.session.info()).state
+  if (state?.status === 'waiting') S.askingSince ??= await $.clock.now()
+  else S.askingSince = undefined
+}
+
 // T'attend : une question ou une autorisation posée en plein tour (« question »),
 // ou un tour fini auquel personne n'a encore répondu (« réponse »).
 function waitingOf(): Pick<Entry, 'waiting' | 'waitingSince'> {

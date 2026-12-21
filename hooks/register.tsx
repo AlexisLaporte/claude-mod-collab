@@ -1206,35 +1206,11 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // Une demande faite à la personne : Claude Code ne notifie une autorisation
-  // ou une question que s'il l'attend vraiment d'elle (pas celles que le mode
-  // auto ou le classifieur règlent seuls). L'inactivité n'en est pas une.
-  on('classic.Notification' as any, async ($: any, e: any, next: any) => {
-    const kind = String(e.notification_type ?? e.message ?? '')
-    if (/permission|elicitation/i.test(kind) && !S.askingSince) {
-      S.askingSince = await $.clock.now()
-      await writeEntry($).catch(() => undefined)
-    }
-    return next(e)
-  })
-
-  // Une question ou un plan posés à la personne : la session l'attend jusqu'à
-  // la réponse. Un outil fini : une autorisation demandée a reçu sa réponse.
-  // Ceux d'un sous-agent ne disent rien de la session : ils ne touchent pas à son inscription.
+  // Un tour de travail : un outil de la session autre que ceux du mod (le rappel de la situation,
+  // situation.ts). Ce qui attend la personne en plein tour, le battement le lit (followState).
   on('tool.call', async ($, e, next) => {
-    if (e.agentId !== undefined) return next(e)
-    // Un tour de travail : un outil autre que ceux du mod (le rappel de la situation, situation.ts).
-    if (!/^mcp__(collab|session)__/.test(String(e.tool))) T.turnWorkAt = await $.clock.now()
-    const isAsking = e.tool === 'AskUserQuestion' || e.tool === 'ExitPlanMode'
-    S.askingSince = isAsking ? await $.clock.now() : undefined
-    await writeEntry($).catch(() => undefined)
-    const out = await next(e)
-    // Fini : une autorisation demandée pour cet outil a reçu sa réponse.
-    if (S.askingSince) {
-      S.askingSince = undefined
-      await writeEntry($).catch(() => undefined)
-    }
-    return out
+    if (e.agentId === undefined && !/^mcp__(collab|session)__/.test(String(e.tool))) T.turnWorkAt = await $.clock.now()
+    return next(e)
   })
 
   // Les outils du mod, sous son nom. Les sessions ouvertes avant le renommage du 17/12/2026

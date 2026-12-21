@@ -4,7 +4,7 @@ import { adoptSession, retryForkRole, syncGroup } from './identity'
 import { deliverMail, hasMail, wakeDeferred } from './mail'
 import { adoptOldLinks } from './links'
 import { syncBand } from './person'
-import { writeEntry } from './registry'
+import { followState, writeEntry } from './registry'
 import { refreshFiche } from './roles'
 import { S } from './state'
 import { showStatus } from './status'
@@ -89,6 +89,8 @@ async function tickSteps($: any) {
     memoryAt = now
     await measureMemory($)
   }
+  await step($, 'followState')
+  await followState($)
   await step($, 'writeEntry')
   await writeEntry($)
   await step($, 'showStatus')
