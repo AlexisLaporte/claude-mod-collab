@@ -5,7 +5,7 @@ import { G, ROLE_TOOL, S } from './state'
 import type { Role } from './state'
 import { showStatus } from './status'
 import { TRANSVERSE } from './store'
-import { twinLabel, twinOf } from './twins'
+import { stopBlocker, stopTwin, twinLabel, twinOf, twinPlace } from './twins'
 import { moveTasksToRole, refreshTasks, roleTasksText } from './tasks'
 import { key } from './util'
 import { roleReservedElsewhere, yahDelete, yahLastLive, yahPut } from './yah'
@@ -160,11 +160,25 @@ export async function chooseRole($: any, asked: string): Promise<string> {
   if (role) {
     // Déjà ouvert ailleurs : la personne tranche avant, les messages iraient à l'une ou l'autre.
     const twin = await twinOf($, role, true)
+    let isTaken = false
     if (twin) {
-      const answer = await $.ui.ask(`Le rôle « ${role} » est déjà ouvert : ${twinLabel(twin)}. Le prendre aussi dans cette session ? Les messages adressés à « ${role} » risquent d'arriver à l'une ou l'autre.`, { options: ['Annuler', 'Le prendre quand même'], header: 'Rôle' }).catch(() => 'Annuler')
-      if (answer !== 'Le prendre quand même') throw new Error(`Le rôle « ${role} » est déjà ouvert (${twinLabel(twin)}) et la personne n'a pas voulu le prendre ici : rien n'est changé.`)
+      // Le reprendre (l'autre session arrêtée proprement), d'abord quand c'est possible ; le prendre aussi
+      // (les deux le tiennent) ; ou rien.
+      const now = await $.clock.now()
+      const blocker = await stopBlocker($, twin, now)
+      const [TAKE, ALSO, CANCEL] = ['Le reprendre : arrêter l\'autre session', 'Le prendre aussi', 'Annuler']
+      const question = `Le rôle « ${role} » est déjà tenu par ${twinPlace(twin, now)}. `
+        + (blocker ?? 'Le reprendre arrête l\'autre session proprement : sa conversation reste à rouvrir. ')
+        + (blocker ? ' ' : '') + `Le prendre aussi : les messages adressés à « ${role} » arriveraient à l'une ou l'autre.`
+      const answer = await $.ui.ask(question, { options: blocker ? [ALSO, CANCEL] : [TAKE, ALSO, CANCEL], header: 'Rôle' }).catch(() => CANCEL)
+      if (answer !== TAKE && answer !== ALSO) throw new Error(`Le rôle « ${role} » est déjà tenu (${twinLabel(twin)}) et la personne n'a pas voulu le prendre ici : rien n'est changé.`)
+      if (answer === TAKE) {
+        await stopTwin($, twin)
+        isTaken = true
+      }
     }
     await setRole($, role)
+    if (isTaken) return `Rôle « ${role} » repris : l'autre session est arrêtée (claude --resume ${twin!.sid} la rouvre), et celle-ci reçoit sa fiche (${S.fiche!.origin}).`
     const warn = twin ? `\n⚠ ${twinLabel(twin)} tient aussi ce rôle : les messages adressés à « ${role} » risquent d'arriver à l'une ou l'autre.` : ''
     return `Rôle « ${role} » pris : la session reçoit sa fiche (${S.fiche!.origin}).${warn}`
   }
