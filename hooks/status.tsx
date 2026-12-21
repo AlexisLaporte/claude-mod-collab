@@ -25,7 +25,7 @@ export async function showStatus($: any) {
       : (await readTexts($)) ? `rôle « ${S.role} » : fiche introuvable` : 'fiches pas encore relevées de yah sur cette machine'
   }
   // Prime sur toute autre alerte : sans prompt.context, la session ne sait rien de son rôle.
-  if (S.contextCut) next.warn = `consignes du mod coupées sur ce compte (profil ${S.claudeProfile ?? S.profile}, cc-plugin-sec-default) : relancer cette session sur un profil d'équipe (claude-helper)`
+  if (S.contextCut) next.warn = `consignes du mod coupées sur ce compte (profil ${S.claudeProfile ?? S.profile}, cc-plugin-sec-default) : la relancer sur un profil d'équipe : /redemarrer <profil> (claude-helper profile list)`
   if (S.memoryWarn) next.memory = S.memoryWarn
   // Le courrier : la pause que la personne a posée, et ce qui attend yah dans la file de la machine.
   const pause = await mailPause($)
