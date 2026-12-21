@@ -3,11 +3,12 @@ import { MACHINE, SHORT, SID, entries, inboxDir, isAlive, isWaiting, readEntry, 
 import { parseGroup } from './groups'
 import { GROUP, GROUP_KINDS, TRANSVERSE, addressOf, adoptedGroups, docId, idOfDoc, isRoleKind, originOf, readTexts, textsPath } from './store'
 import type { Doc, Kind, Texts } from './store'
-import { MAIL_KINDS, S } from './state'
+import { MAIL_KINDS, S, T } from './state'
 import type { Delivery, Entry, Join, Letter, MailKind, Task, TaskCounts, TaskList } from './state'
 import { linkMail } from './links'
 import type { Link } from './links'
-import { DOING_LENGTH, DOING_MAX, readTasks, refreshTasks, taskLoad, taskOwner, tasksPath } from './tasks'
+import { DOING_LENGTH, DOING_MAX, applyTool, readTasks, refreshTasks, taskLoad, taskOwner, tasksPath } from './tasks'
+import { merge, normalize, settle } from './queues'
 import { hashOf, key, plainText, readJson, writeAtomic } from './util'
 import { MOD_VERSION, diskMod, isNewer, loadedMod } from './version'
 
@@ -609,6 +610,9 @@ function sessionOf(entry: Entry, now: number) {
     group: entry.group && GROUP.test(entry.group) ? entry.group : null,
     state: waiting ? 'waiting' : isOpen && entry.busy ? 'working' : 'idle',
     waiting,
+    // Depuis quand elle est dans cet état : l'attente depuis sa question ou la fin du tour, sinon le
+    // début (au travail) ou la fin (au repos) du dernier tour ; null : fermée, ou inconnu.
+    stateAt: !isOpen ? null : time(waiting ? entry.waitingSince : entry.busyAt) ?? null,
     closedAt: time(entry.closedAt) ?? (isOpen ? null : Math.round(entry.at)),
     at: Math.round(entry.at),
     typedAt: time(entry.typedAt),
@@ -1198,7 +1202,8 @@ async function pullMail($: any, held: Held, now: number) {
 // Ce qu'une machine sait d'un rôle : l'empreinte et la version de la dernière liste échangée avec yah
 // (poussée ou posée), le refus de yah pour une liste (422, 403 : pas de nouvel essai avant un
 // changement), et depuis quand un 409 dure.
-type RoleTasks = { hash: string; version?: number; refused?: string; conflictSince?: number }
+// base : la dernière liste échangée avec yah, d'où part la fusion après un 412 (queues.ts, merge).
+type RoleTasks = { hash: string; version?: number; refused?: string; conflictSince?: number; base?: TaskList }
 // Un 409 juste après la fermeture du rôle ailleurs dure au plus un cycle de publication : dit au-delà.
 const TASKS_CONFLICT_MS = 3 * 60_000
 const CONTEXT_MAX = 4000
@@ -1237,7 +1242,7 @@ function listForYah(list: TaskList): TaskList {
     const chars = [...task.context]
     return chars.length > CONTEXT_MAX ? { ...task, context: chars.slice(0, CONTEXT_MAX).join('') } : task
   }
-  return { next: list.next, tasks: list.tasks.map(bounded), ...(list.unseen ? { unseen: list.unseen } : {}) }
+  return { next: list.next, tasks: list.tasks.map(bounded), now: list.now, later: list.later, ...(list.unseen ? { unseen: list.unseen } : {}) }
 }
 
 function isTaskList(list: any): list is TaskList {
@@ -1254,7 +1259,7 @@ async function setTasksAside($: any, path: string): Promise<string> {
 
 async function writeRoleTasks($: any, role: string, list: TaskList, version: number) {
   await writeAtomic($, tasksPath(`role-${key(role)}`), `${JSON.stringify(list, null, 2)}\n`)
-  await writeAtomic($, roleTasksPath(role), JSON.stringify({ hash: listHash(list), version }))
+  await writeAtomic($, roleTasksPath(role), JSON.stringify({ hash: listHash(list), version, base: list }))
 }
 
 type Remote = { version: number; list: TaskList; machine: string }
@@ -1288,7 +1293,7 @@ async function remoteTasks($: any, role: string, held?: Held): Promise<Remote | 
   if (reply.status !== 200 || !Number.isSafeInteger(reply.body?.version) || !isTaskList(reply.body?.list)) {
     throw new Error(`tâches du rôle « ${role} » : réponse inattendue (${reply.status}) : ${detailOf(reply)}`)
   }
-  return { version: reply.body.version, list: reply.body.list, machine: String(reply.body.author?.machine ?? '') }
+  return { version: reply.body.version, list: normalize(reply.body.list), machine: String(reply.body.author?.machine ?? '') }
 }
 
 // La session du rôle : sa liste part dès qu'elle change, sous condition. Changée ailleurs entre-temps
@@ -1314,7 +1319,8 @@ export async function syncRoleTasks($: any, force = false) {
       const isLater = Number.isSafeInteger(later) && later > (known.version ?? 0)
       if ((Y.tasksChecked === key(role) && !isLater) || force) return
       const remote = await remoteTasks($, role)
-      if (remote && remote.version !== known.version && hash === known.hash && remote.machine !== Y.config!.machine) {
+      // Une version plus récente notée (isLater) peut venir de cette machine : un manager qui l'a écrite d'ici.
+      if (remote && remote.version !== known.version && hash === known.hash && (remote.machine !== Y.config!.machine || isLater)) {
         if (!(await layRoleTasks($, role, remote, known, hash, () => !S.busy))) {
           Y.tasksRetryAt = now + SYNC_MS
           return
@@ -1329,7 +1335,7 @@ export async function syncRoleTasks($: any, force = false) {
     const condition: Record<string, string> = known.version ? { 'If-Match': `"${known.version}"` } : { 'If-None-Match': '*' }
     const reply = await call($, 'PUT', `/roles/${encodeURIComponent(role)}/tasks`, { body: { list: listForYah(list) }, headers: condition, isWrite: true, isForbiddenAnswer: true })
     if (reply.status === 200 && Number.isSafeInteger(reply.body?.version)) {
-      await writeAtomic($, path, JSON.stringify({ hash, version: reply.body.version }))
+      await writeAtomic($, path, JSON.stringify({ hash, version: reply.body.version, base: list }))
       Y.tasksChecked = key(role)
       return
     }
@@ -1341,11 +1347,26 @@ export async function syncRoleTasks($: any, force = false) {
         return
       }
       const remote: Remote | undefined = Number.isSafeInteger(current?.version) && isTaskList(current?.list)
-        ? { version: current.version, list: current.list, machine: String(current.author?.machine ?? '') }
+        ? { version: current.version, list: normalize(current.list), machine: String(current.author?.machine ?? '') }
         : await remoteTasks($, role)
       if (!remote) throw new Error(`tâches du rôle « ${role} » : yah refuse la condition (412) mais n'a pas de liste`)
       if (listHash(remote.list) === hash) {
-        await writeAtomic($, path, JSON.stringify({ hash, version: remote.version }))
+        await writeAtomic($, path, JSON.stringify({ hash, version: remote.version, base: remote.list }))
+        return
+      }
+      // Changée ici et dans yah depuis le dernier échange (un manager l'a écrite) : les deux sont
+      // fusionnées ici (merge), et la fusion part au battement suivant, sur la version de yah.
+      if (known.base) {
+        const merged = merge(known.base, list, remote.list, now)
+        if (listHash(await readTasks($, owner)) !== hash) {
+          Y.tasksRetryAt = now + SYNC_MS
+          return
+        }
+        for (const [from, to] of merged.renamed) if (T.turnRequest === from) T.turnRequest = to
+        await writeAtomic($, tasksPath(owner), `${JSON.stringify(merged.list, null, 2)}\n`)
+        await writeAtomic($, path, JSON.stringify({ hash: listHash(remote.list), version: remote.version, base: remote.list }))
+        await refreshTasks($)
+        await logLine($, `yah : tâches du rôle « ${role} » fusionnées avec celles de yah (version ${remote.version}, écrite par ${clip(remote.machine, 63)})`)
         return
       }
       if (!(await layRoleTasks($, role, remote, known, hash, () => force || !S.busy))) {
@@ -1382,6 +1403,52 @@ export async function syncRoleTasks($: any, force = false) {
   }
 }
 
+// Les tâches fermées sorties de la liste d'un rôle, que yah archive : celles archivées entre since et
+// until (AAAA-MM-JJ, jours du poste, until compris), les plus récentes d'abord, 500 au plus.
+export async function archivedTasks($: any, role: string, since?: string, until?: string): Promise<string> {
+  if ((await yahState($)) !== 'ready') throw new Error(`Archives de « ${role} » : ${Y.told || 'pas de client yah'}.`)
+  const msOf = (day: string | undefined, name: string, shift: number) => {
+    if (day === undefined) return undefined
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(day) ? new Date(`${day}T00:00:00`) : undefined
+    if (!date || Number.isNaN(date.getTime())) throw new Error(`${name} : une date AAAA-MM-JJ.`)
+    return date.getTime() + shift
+  }
+  const from = msOf(since, 'since', 0) ?? 0
+  const to = msOf(until, 'until', 86_400_000)
+  const reply = await call($, 'GET', `/roles/${encodeURIComponent(role)}/tasks/archive?since=${from}${to === undefined ? '' : `&until=${to}`}`)
+  if (reply.status !== 200 || !Array.isArray(reply.body?.tasks)) throw new Error(`Archives de « ${role} » : réponse inattendue (${reply.status}) : ${detailOf(reply)}`)
+  const tasks: any[] = reply.body.tasks
+  if (!tasks.length) return `Aucune tâche archivée pour « ${role} »${since || until ? ' sur cette période' : ''}.`
+  const day = (ms: unknown) => Number.isFinite(ms) ? new Date(Number(ms)).toISOString().slice(0, 10) : '?'
+  return `Tâches archivées de « ${role} » (${tasks.length}${tasks.length >= 500 ? ', les 500 plus récentes' : ''}) :\n` + tasks.map(one =>
+    `#${one.id} [${one.status === 'dropped' ? 'abandonnée' : 'faite'} le ${day(one.closedAt ?? one.archivedAt)}] ${clip(plainText(String(one.subject ?? '')), 200)}` +
+    `${one.result ? ` : ${clip(plainText(String(one.result)), 200)}` : ''}`).join('\n')
+}
+
+// Un manager écrit la liste d'un rôle sous lui (décision d'Alexis du 21/12), sans en prendre le bail :
+// lue dans yah, changée par la même règle que la sienne (applyTool), renvoyée sous condition. La machine
+// qui tient le rôle reprend cette version (412, puis fusion). Tenu ici, sa session relit yah ; sinon la
+// copie d'ici est remplacée.
+export async function managedTasks($: any, role: string, e: any): Promise<string> {
+  if ((await yahState($)) !== 'ready') throw new Error(`Tâches de « ${role} » : ${Y.told || 'pas de client yah'} ; rien n'est changé.`)
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const remote = await remoteTasks($, role)
+    if (!remote) throw new Error(`Le rôle « ${role} » n'a pas encore de liste dans yah : sa session la crée ; rien n'est changé.`)
+    const now = await $.clock.now()
+    const { result, isChanged } = applyTool(remote.list, e, now, S.role)
+    if (!isChanged) return `Tâches de « ${role} » (version ${remote.version} de yah) :\n${result}`
+    settle(remote.list, now)
+    const reply = await call($, 'PUT', `/roles/${encodeURIComponent(role)}/tasks`, { body: { list: listForYah(remote.list) }, headers: { 'If-Match': `"${remote.version}"` }, isWrite: true, isForbiddenAnswer: true })
+    if (reply.status === 412) continue
+    if (reply.status !== 200 || !Number.isSafeInteger(reply.body?.version)) throw new Error(`Tâches de « ${role} » refusées par yah (${reply.status}) : ${detailOf(reply)} ; rien n'est changé.`)
+    const isOpenHere = (await entries($)).some(one => isAlive(one, now) && !!one.role && key(one.role) === key(role))
+    if (isOpenHere) await writeAtomic($, laterPath(role), JSON.stringify({ version: reply.body.version }))
+    else await writeRoleTasks($, role, remote.list, reply.body.version)
+    return `Tâches de « ${role} » : ${result} (version ${reply.body.version} de yah ; sa session la reprend)`
+  }
+  throw new Error(`Tâches de « ${role} » : la liste a changé deux fois pendant l'écriture ; rien n'est changé, réessaie.`)
+}
+
 // La session du bail : les listes changées dans yah (toutes, de loin en loin, pour ne rien manquer) ;
 // celles écrites par une autre machine sont posées ici, sauf pour un rôle ouvert ici (sa session est
 // prévenue, et les reprend). Une liste d'ici qui n'était ni celle de yah ni la dernière échangée est mise de côté
@@ -1411,7 +1478,7 @@ async function pullTasks($: any, held: Held, now: number) {
           continue
         }
         const seen = listHash(await readTasks($, `role-${key(one.role)}`))
-        const remote: Remote = { version: one.version, list: one.list, machine: String(one.author?.machine ?? '') }
+        const remote: Remote = { version: one.version, list: normalize(one.list), machine: String(one.author?.machine ?? '') }
         if (!(await layRoleTasks($, one.role, remote, known, seen, () => true))) throw new Error('la liste d\'ici change en ce moment ; au prochain passage')
       } catch (err: any) {
         await logOnce($, `yah : tâches du rôle « ${clip(one.role, 80)} » non posées ici (${clip(err?.message ?? err, DETAIL_MAX)})`)

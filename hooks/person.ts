@@ -66,7 +66,7 @@ export async function taskTool($: any, e: any): Promise<string> {
   }
   if (action === 'list') {
     const open = list.tasks.filter(one => PERSON_HAS_IT.includes(one.status))
-    return open.length ? open.map(taskLine).join('\n') : 'Rien n\'attend la personne.'
+    return open.length ? open.map(one => taskLine(one)).join('\n') : 'Rien n\'attend la personne.'
   }
   if (action === 'close') {
     const first = list.tasks.find(one => one.id === Number(e.id))

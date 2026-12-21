@@ -16,6 +16,8 @@ export type Entry = {
   sid: string; name?: string; role?: string; group?: string; cwd: string
   profile: string; transcript: string; term?: Place; at: number; busy: boolean; closedAt?: number
   waiting?: 'question' | 'reply'; waitingSince?: number
+  // Le dernier passage de busy (début ou fin du dernier tour), gardé d'un rechargement du mod à l'autre.
+  busyAt?: number
   // Lancée en arrière-plan (claude --bg) : pas d'onglet, « claude attach » pour la voir.
   isBackground?: boolean
   // Le processus Claude Code qui la tient : une conversation peut garder son identifiant
@@ -47,7 +49,8 @@ export type Chantier = { path: string; text: string; signature: string }
 // L'annuaire injecté : les rôles du groupe de la session (sans état, qui change
 // sans cesse et ferait renvoyer le texte). '' sans groupe de fiches.
 export type Directory = { path: string; text: string; signature: string }
-export type TaskStatus = 'pending' | 'in_progress' | 'to_read' | 'to_you' | 'completed' | 'dropped'
+// La tâche en cours n'a pas de statut à elle : c'est la première de la file now (décision d'Alexis du 21/12).
+export type TaskStatus = 'pending' | 'to_read' | 'to_you' | 'completed' | 'dropped'
 export type Task = {
   id: number; subject: string; description?: string; status: TaskStatus; by: string; isRequest?: boolean
   createdAt: number; updatedAt: number; result?: string; answer?: string; notes?: { at: number; text: string }[]
@@ -63,16 +66,19 @@ export type Task = {
   // Une question ou une information pour la personne (to_you, to_read) : le numéro de son message dans
   // yah. Il suit la liste du rôle d'une machine à l'autre ; yah n'admet qu'un message de ce rôle.
   mail?: number
-  // Décision d'Alexis du 21/12 : la priorité (absente : normal), l'échéance (AAAA-MM-JJ) et le renvoi
-  // vers la source (https://, une issue GitHub, une page oto.now), lus sans recopier la source.
-  priority?: TaskPriority; due?: string; ref?: string
+  // Décisions d'Alexis du 21/12 : la priorité, l'échéance (AAAA-MM-JJ) et le renvoi vers la source
+  // (https://, une issue GitHub, une page oto.now), lus sans recopier la source ; owner, une personne
+  // qui porte la tâche, suivie par ce rôle (hors des files) ; closedAt, la fin ou l'abandon.
+  priority?: TaskPriority; due?: string; ref?: string; owner?: string; closedAt?: number
 }
-export const PRIORITIES = ['urgent', 'high', 'normal', 'low'] as const
+export const PRIORITIES = ['P1', 'P2', 'P3'] as const
 export type TaskPriority = (typeof PRIORITIES)[number]
 // unseen : les demandes closes à la fin du tour qui y répondait, réponse à
 // l'écran ; recouvertes par un autre tour avant que la personne revienne, elles
 // repassent « à lire ».
-export type TaskList = { next: number; tasks: Task[]; unseen?: number[] }
+// now, later : les files ordonnées des tâches à faire sans porteur, chacune dans une seule ; now se
+// fait dans l'ordre, sa première est en cours ; later attend un geste qui la passe en now.
+export type TaskList = { next: number; tasks: Task[]; unseen?: number[]; now: number[]; later: number[] }
 // Réveiller une session fermée : dans un onglet de la fenêtre de son groupe, ou
 // en arrière-plan (claude --bg), sans fenêtre, pour une tâche ponctuelle.
 export type Wake = 'tab' | 'background'
@@ -152,15 +158,15 @@ export const G: { groupCache: { signature: string; groups: Group[] }; directory:
 // rechargé pendant le tour) : une question posée par ask garde ce que la session a écrit depuis, juste
 // avant l'appel (context).
 // waiting : ce qui attend la personne, pour la ligne au-dessus de l'invite.
-// mine : les tâches ouvertes de la session, en cours d'abord : la liste au-dessus de l'invite, et le
-// panneau « Tâches de la session ».
+// mine : la file now de la session (sans les demandes de la personne), la tâche en cours d'abord : la
+// liste au-dessus de l'invite, et le panneau « Tâches de la session » ; later : le nombre de tâches en later.
 // band, bandAt : le bandeau, les questions (to_you) et les informations (tell) qui attendent la
 // personne, et celle qu'il montre.
 // reread : les demandes de la personne dont la réponse a été recouverte par un autre tour (to_read) :
 // une ligne sous les tâches dans le bandeau, une section « Réponses à relire » dans la vue d'ensemble.
 export const T: {
   isPersonTurn: boolean; personTurnAt: number; liveTurnAt: number; turnStartAt: number; turnRequest: number | undefined; tasksText: string
-  waiting: { toRead: number; toYou: number }; mine: Task[]; band: Task[]; bandAt: number; reread: Task[]
+  waiting: { toRead: number; toYou: number }; mine: Task[]; later: number; band: Task[]; bandAt: number; reread: Task[]
   // bandRequest : l'identifiant de rendu du bandeau, pour y placer le curseur (celui de la vue d'ensemble est son id) ;
   // isBandHidden : le cadre du bandeau masqué par « C. Annuler », jusqu'à la prochaine question ou
   // information (refreshTasks) ou l'ouverture de la vue d'ensemble.
@@ -172,7 +178,7 @@ export const T: {
   workedAt: number; mineChangedAt: number; situationAt: number; turnWorkAt: number; mineSig?: string
   // Le dernier changement du texte des tâches envoyé à la session (rappel des tâches) ; 0 : pas depuis le chargement du mod.
   tasksTextAt: number
-} = { isPersonTurn: false, personTurnAt: 0, liveTurnAt: 0, turnStartAt: 0, turnRequest: undefined, tasksText: '', waiting: { toRead: 0, toYou: 0 }, mine: [], band: [], bandAt: 0, reread: [], isBandHidden: false,
+} = { isPersonTurn: false, personTurnAt: 0, liveTurnAt: 0, turnStartAt: 0, turnRequest: undefined, tasksText: '', waiting: { toRead: 0, toYou: 0 }, mine: [], later: 0, band: [], bandAt: 0, reread: [], isBandHidden: false,
   workedAt: 0, mineChangedAt: 0, situationAt: 0, turnWorkAt: 0, tasksTextAt: 0 }
 
 // La ligne sous l'invite, telle qu'elle est montrée.

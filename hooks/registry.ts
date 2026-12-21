@@ -35,9 +35,17 @@ let lastWritten = { text: '', at: 0 }
 
 // Rien avant la fin du démarrage (isStarted) : rechargé à chaud, le mod repart d'un état vide,
 // et une inscription écrite avant la relecture de l'identité effacerait le rôle.
+// Le dernier passage de busy : relu de l'inscription au premier écrit après un rechargement du mod.
+let busyMark: { busy: boolean; at: number } | undefined
+
 export async function writeEntry($: any, closedAt?: number) {
   if (!S.sid || S.isOneShot || !S.isStarted) return
   const now = await $.clock.now()
+  if (!busyMark) {
+    const before: Entry | undefined = await readJson($, entryPath(S.sid)).catch(() => undefined)
+    busyMark = { busy: S.busy, at: before?.busy === S.busy && typeof before.busyAt === 'number' ? before.busyAt : now }
+  }
+  if (busyMark.busy !== S.busy) busyMark = { busy: S.busy, at: now }
   const entry: Omit<Entry, 'at'> = {
     sid: S.sid, name: S.name, role: S.role, group: S.group, cwd: S.cwd,
     profile: S.profile, transcript: S.transcript, term: S.term, busy: S.busy, closedAt,
@@ -45,6 +53,7 @@ export async function writeEntry($: any, closedAt?: number) {
     isBackground: S.isBackground || undefined,
     pid: S.pid,
     typedAt: T.personTurnAt || undefined,
+    busyAt: busyMark.at,
     mod: await loadedMod($),
   }
   const text = JSON.stringify(entry)

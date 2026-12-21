@@ -8,8 +8,8 @@ import { groupOf, loadIdentity, syncGroup } from './identity'
 import { MAIL_HEAD, WAKE, closeMail, defaultMaxOpen, readMail, refreshMail, sendMail, threshold, wakeOf } from './mail'
 import { isStopping } from './open'
 import { inboxDir, machineName, writeEntry } from './registry'
-import { syncRoleTasks } from './yah'
-import { archiveRole, chooseRole, currentRoleText, ficheText, readRoleTasks, refreshFiche, rolesText, takeRole } from './roles'
+import { archivedTasks, managedTasks, syncRoleTasks } from './yah'
+import { archiveRole, chooseRole, currentRoleText, ficheText, managedRole, readRoleTasks, refreshFiche, rolesText, takeRole } from './roles'
 import { G, ROLE_TOOL, S, T, ASK_TOOL, TASK_TOOL, WRITE_TOOL, type Task } from './state'
 import { SITUATION_HELP, situationReminder, situationTool, situationsText } from './situation'
 import { statusRow, showStatus } from './status'
@@ -513,7 +513,7 @@ function paneOf(item: PaneItem): PaneId {
 function paneRow($: any, e: any, item: PaneItem, isOn: boolean) {
   const { Box, Text, Button } = $.ui.resolve(e)
   const { task } = item
-  const mark = item.kind === 'band' ? (task.status === 'to_you' ? '?' : '✎') : item.kind === 'reread' ? '↩' : task.status === 'in_progress' ? '◐' : '○'
+  const mark = item.kind === 'band' ? (task.status === 'to_you' ? '?' : '✎') : item.kind === 'reread' ? '↩' : T.mine[0]?.id === task.id ? '◐' : '○'
   const said = item.kind === 'reread' ? bandText(task).said : ''
   const subject = item.kind === 'reread' ? `(${hhmm(task.createdAt)}) ${task.subject}${said ? ` → ${bandGist(task, said)}` : ''}` : task.subject
   const more = item.kind !== 'mine' ? '' : [task.description, task.result].filter(Boolean).map(one => plain(one!).replace(/\s*\n+\s*/g, ' ')).join(' · ')
@@ -592,7 +592,7 @@ function paneDetail($: any, e: any, item: PaneItem, items: PaneItem[]) {
   return (
     <Box key={`pane:detail:${item.key}`} flexDirection="column" borderStyle="round" paddingX={1}>
       {where}
-      <Text dimColor>{task.status === 'in_progress' ? 'En cours' : 'À faire'}</Text>
+      <Text dimColor>{T.mine[0]?.id === task.id ? 'En cours' : `Maintenant, ${T.mine.findIndex(one => one.id === task.id) + 1}`}</Text>
       {task.description ? <Text>{plain(task.description)}</Text> : null}
       {task.result ? <Text><Text bold>Où elle en est</Text> : {plain(task.result)}</Text> : null}
       <Input key={field} autoFocus label="Commentaire" rows={ANSWER_ROWS} placeholder="envoyé à la session (Entrée) ; la tâche reste ouverte"
@@ -937,9 +937,23 @@ async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'role') {
       return { result: await sendMail($, { to: String(e.to ?? ''), kind: e.kind, subject: e.subject, text: e.message, wake: wakeOf(e.wake), replyTo: e.reply_to }) }
     }
     if (tool === 'task') {
-      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result', 'priority', 'due', 'ref', 'text'])
-      if (e.action === 'situation') return { result: await situationTool($, e.text === undefined ? undefined : String(e.text)) }
+      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result', 'priority', 'due', 'ref', 'text', 'queue', 'at', 'owner', 'role', 'since', 'until'])
+      if (e.action === 'situation') {
+        if (e.role !== undefined) throw new Error('role : la situation est la tienne.')
+        return { result: await situationTool($, e.text === undefined ? undefined : String(e.text)) }
+      }
       if (e.text !== undefined) throw new Error('text : seulement pour l\'action situation.')
+      if ((e.since !== undefined || e.until !== undefined) && e.action !== 'archive') throw new Error('since, until : seulement pour l\'action archive.')
+      if (e.action === 'archive') {
+        const isOwn = e.role === undefined || (!!S.role && key(String(e.role)) === key(S.role))
+        if (isOwn && !S.role) throw new Error('archive : une session sans rôle n\'a pas de liste dans yah.')
+        const role = isOwn ? S.role! : await managedRole($, String(e.role), 'Lecture', 'role')
+        return { result: await archivedTasks($, role, e.since === undefined ? undefined : String(e.since), e.until === undefined ? undefined : String(e.until)) }
+      }
+      if (e.role !== undefined && !(S.role && key(String(e.role)) === key(S.role))) {
+        const { role: _, ...rest } = e
+        return { result: await managedTasks($, await managedRole($, String(e.role), 'Écriture', 'role'), rest) }
+      }
       return { result: await todoTool($, e) }
     }
     if (tool === 'ask') {
@@ -1115,20 +1129,27 @@ export const register: Register = on => {
     await $.tool.register({
       name: 'task',
       isDeferred: false,
-      description: 'Tes tâches, remises sous tes yeux à chaque tour ; celles que tu crées s\'affichent au-dessus de l\'invite de la personne, ses messages non. '
-        + 'Chaque message qu\'elle tape y entre comme demande, et se ferme seul à la fin du tour qui y répond s\'il est encore à faire. '
-        + 'Un travail qui dure : découpe-le en tâches (create), à l\'impératif et dans tes mots, passe chacune en cours puis faite (completed) ; dropped si tu y renonces. '
-        + 'Ce que tu attends de la personne : l\'outil ' + ASK_TOOL + ', pas celui-ci. create, update, list, get. ' + SITUATION_HELP,
+      description: 'Tes tâches, en deux files remises sous tes yeux : now, que tu fais dans l\'ordre (la première est en cours), et later, qui attend qu\'on la passe en now (move) : toi, ton manager ou la personne, jamais d\'elle-même. '
+        + 'Celles de now s\'affichent au-dessus de l\'invite de la personne ; chaque message qu\'elle tape y entre comme demande, et se ferme seul à la fin du tour qui y répond. '
+        + 'Un travail qui dure : découpe-le en tâches (create), à l\'impératif et dans tes mots, puis ferme chacune : completed, ou dropped si tu y renonces ; fermée, elle quitte la liste à la fin du tour, et yah l\'archive. '
+        + 'Un engagement suivi ailleurs (une issue, une demande reçue d\'une session) : crée sa tâche avec son lien (ref) dès que tu le prends. Une tâche portée par une personne (owner) reste hors des files. '
+        + 'Ce que tu attends de la personne : l\'outil ' + ASK_TOOL + ', pas celui-ci. Manager : role, pour la liste d\'un rôle sous toi dans l\'organigramme. create, update, move, list, get ; archive : les tâches fermées sorties de la liste (since, until). ' + SITUATION_HELP,
       inputSchema: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['create', 'update', 'list', 'get', 'situation'], description: 'Défaut : list' },
-          id: { type: 'number', description: 'update, get : le numéro' },
+          action: { type: 'string', enum: ['create', 'update', 'move', 'list', 'get', 'archive', 'situation'], description: 'Défaut : list' },
+          id: { type: 'number', description: 'update, move, get : le numéro' },
           subject: { type: 'string', description: 'create : la tâche en une ligne, à l\'impératif, lisible par la personne sans le fil' },
           description: { type: 'string', description: 'create : le détail, si besoin' },
-          status: { type: 'string', enum: ['pending', 'in_progress', 'completed', 'dropped'], description: 'create (défaut pending), update' },
+          status: { type: 'string', enum: ['pending', 'completed', 'dropped'], description: 'update : completed (faite), dropped (abandonnée), pending (rouverte, au bout de now)' },
+          queue: { type: 'string', enum: ['now', 'later'], description: 'create (défaut now), move : la file' },
+          at: { type: 'number', description: 'create, move : la place dans la file, 1 pour la tête (now : la tâche en cours) ; absente, au bout' },
+          owner: { type: 'string', description: 'create, update : la personne qui porte la tâche, que tu suis (hors des files ; due : la date attendue ; vide le retire)' },
+          role: { type: 'string', description: 'Manager : le rôle sous toi dont tu lis ou changes la liste (dans yah) ; absent, la tienne' },
+          since: { type: 'string', description: 'archive : depuis ce jour, AAAA-MM-JJ' },
+          until: { type: 'string', description: 'archive : jusqu\'à ce jour compris, AAAA-MM-JJ' },
           result: { type: 'string', description: 'update : ce qui a été fait, ou pourquoi tu y renonces' },
-          priority: { type: 'string', enum: ['urgent', 'high', 'normal', 'low', ''], description: 'create, update : la priorité (absente : normal ; vide la retire)' },
+          priority: { type: 'string', enum: ['P1', 'P2', 'P3', ''], description: 'create, update : la priorité (vide la retire)' },
           due: { type: 'string', description: 'create, update : l\'échéance, AAAA-MM-JJ (vide la retire)' },
           ref: { type: 'string', description: 'create, update : le renvoi vers la source (URL https d\'une issue GitHub, d\'une page oto.now), au lieu d\'en recopier le contenu (vide le retire)' },
           text: { type: 'string', description: 'situation : ta situation, qui remplace la précédente ; absent, la rend' },
@@ -1354,10 +1375,10 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         {T.mine.length > 0 && <Text dimColor>Ce que la session fait · {TASKS_KEY} : tâches</Text>}
-        {T.mine.slice(0, MINE_SHOWN).map(one => (
-          <Text key={`mine:${one.id}`} dimColor wrap="truncate-end">{one.status === 'in_progress' ? '◐' : '○'} {clip(one.subject, 150)}</Text>
+        {T.mine.slice(0, MINE_SHOWN).map((one, at) => (
+          <Text key={`mine:${one.id}`} dimColor wrap="truncate-end">{at ? '○' : '◐'} {clip(one.subject, 150)}</Text>
         ))}
-        {T.mine.length > MINE_SHOWN && <Text dimColor>  +{T.mine.length - MINE_SHOWN} à faire</Text>}
+        {(T.mine.length > MINE_SHOWN || T.later > 0) && <Text dimColor>  {[T.mine.length > MINE_SHOWN ? `+${T.mine.length - MINE_SHOWN} maintenant` : '', T.later ? `${T.later} plus tard` : ''].filter(Boolean).join(' · ')}</Text>}
         {T.reread.length > 0 && <Text dimColor>{T.reread.length} {T.reread.length > 1 ? 'réponses' : 'réponse'} à relire : {OVERVIEW_KEY}</Text>}
         {task && text && !isHidden && (
           <Box flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1}>

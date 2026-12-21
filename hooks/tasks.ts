@@ -1,5 +1,7 @@
 import { PRIORITIES, S, T, ASK_TOOL, TASK_TOOL } from './state'
 import type { Task, TaskCounts, TaskList, TaskPriority, TaskStatus } from './state'
+import { QUEUES, isClosed, isQueued, normalize, place, purgeClosed, settle, tasksOf } from './queues'
+import type { Queue } from './queues'
 import { clip, cut, hhmm, key, plain, plainText, textBeforeTool, writeAtomic } from './util'
 import { yahGesture } from './yah'
 
@@ -27,10 +29,12 @@ const RESULT_SHOWN = 160
 const TASKS_REMIND_MS = 40 * 60_000
 // Un message plus court (« ok », « go ») n'est pas une demande.
 const REQUEST_MIN = 20
-const CLOSED_KEEP = 10
 const TASK_STATE: Record<TaskStatus, string> = {
-  pending: 'à faire', in_progress: 'en cours', to_read: 'à lire', to_you: 'à toi', completed: 'fait', dropped: 'abandonné',
+  pending: 'à faire', to_read: 'à lire', to_you: 'à toi', completed: 'fait', dropped: 'abandonné',
 }
+const QUEUE_NAME: Record<Queue, string> = { now: 'maintenant', later: 'plus tard' }
+// Ce que le texte envoyé à la session montre de later : le nombre, et ses premières.
+const LATER_SHOWN = 3
 export const PERSON_HAS_IT: TaskStatus[] = ['to_you', 'to_read']
 
 // Juste après un rechargement du mod, son état n'est pas encore relu : la liste
@@ -51,51 +55,84 @@ export function tasksPath(owner: string) {
 // Le fichier absent : aucune tâche. Illisible : une erreur, jamais une liste vide qui le masquerait.
 export async function readTasks($: any, owner: string = taskOwner()): Promise<TaskList> {
   const path = tasksPath(owner)
-  if (!(await $.fs.exists(path))) return { next: 1, tasks: [] }
+  if (!(await $.fs.exists(path))) return emptyList()
   const data = JSON.parse(await $.fs.read(path))
   if (typeof data?.next !== 'number' || !Array.isArray(data?.tasks)) throw new Error(`${path} : il faut { "next": 1, "tasks": [] }`)
-  return { next: data.next, tasks: data.tasks, unseen: Array.isArray(data.unseen) ? data.unseen : undefined }
+  return normalize(data)
 }
 
+export function emptyList(): TaskList {
+  return { next: 1, tasks: [], now: [], later: [] }
+}
+
+// Chaque écriture applique la règle des files (queues.ts).
 export async function writeTasks($: any, list: TaskList, owner: string = taskOwner()) {
-  const closed = list.tasks.filter(isClosed)
-  const dropped = new Set(closed.slice(0, Math.max(0, closed.length - CLOSED_KEEP)))
-  list.tasks = list.tasks.filter(one => !dropped.has(one))
+  settle(list, await $.clock.now())
   const made = await $.process.run(['mkdir', '-p', `${S.base}/tasks`])
   if (made.exitCode !== 0) throw new Error(`${S.base}/tasks : ${made.stderr.trim()}`)
   await writeAtomic($, tasksPath(owner), `${JSON.stringify(list, null, 2)}\n`)
-}
-
-function isClosed(task: Task) {
-  return task.status === 'completed' || task.status === 'dropped'
 }
 
 // resultMax : le texte d'une question ou d'une réponse coupé (le fichier envoyé à chaque changement
 // de la liste) ; entier dans le bandeau et l'outil task (get).
 // La priorité, l'échéance et le renvoi d'une tâche, à la suite de son sujet.
 function marksOf(task: Task) {
-  return [task.priority && task.priority !== 'normal' ? task.priority : '', task.due ? `échéance ${task.due}` : '', task.ref ? `ref ${task.ref}` : '']
+  return [task.priority ?? '', task.owner ? `porteur ${task.owner}` : '', task.due ? `${task.owner ? 'attendue' : 'échéance'} ${task.due}` : '', task.ref ? `ref ${task.ref}` : '']
     .filter(Boolean).map(one => ` · ${one}`).join('')
 }
 
-export function taskLine(task: Task, resultMax = Infinity) {
+// Une ligne du texte envoyé à la session : le titre et ses marques, sans le détail.
+function titleLine(task: Task) {
+  return `#${task.id} ${task.subject}${marksOf(task)}${task.isRequest ? ` (demande de ${task.by}, ${hhmm(task.createdAt)})` : ''}`
+}
+
+// Le jour (AAAA-MM-JJ, heure du poste), pour les échéances.
+export function dayOf(ms: number) {
+  const date = new Date(ms)
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
+
+// La file d'une tâche à faire, ou son porteur.
+function placeOf(list: TaskList, task: Task) {
+  if (task.owner) return `porteur ${task.owner}`
+  const queue = QUEUES.find(one => list[one].includes(task.id))
+  if (!queue) return TASK_STATE[task.status]
+  return queue === 'now' && list.now[0] === task.id ? 'en cours' : `${QUEUE_NAME[queue]}, ${list[queue].indexOf(task.id) + 1}`
+}
+
+export function taskLine(task: Task, resultMax = Infinity, list?: TaskList) {
   const result = task.result && [...task.result].length > resultMax ? `${[...task.result].slice(0, resultMax).join('').trimEnd()}… (entier : ${TASK_TOOL} get ${task.id})` : task.result
   const notes = [task.isRequest ? `demande de ${task.by}, ${hhmm(task.createdAt)}` : '',
     result ? `${task.status === 'to_you' ? 'question' : 'réponse'} : ${result}` : ''].filter(Boolean).join(' ; ')
-  return `#${task.id} [${TASK_STATE[task.status]}] ${task.subject}${marksOf(task)}${notes ? ` (${notes})` : ''}`
+  const state = list && task.status === 'pending' ? placeOf(list, task) : TASK_STATE[task.status]
+  return `#${task.id} [${state}] ${task.subject}${marksOf(task)}${notes ? ` (${notes})` : ''}`
 }
 
-// Le texte envoyé à la session : ses tâches ouvertes ; '' s'il n'y en a pas.
-// Une demande du tour en cours (liveTurnAt) n'y est pas : la session a ce message sous les yeux, et
-// le texte injecté ne change plus à chaque message tapé. Restée sans réponse à la fin du tour, elle y revient.
-function tasksBody(list: TaskList, liveTurnAt = 0): string {
-  const open = mineOf(list).filter(one => !(liveTurnAt && one.isRequest && one.status === 'pending' && one.turnAt === liveTurnAt))
+// Le texte envoyé à la session : les titres seuls (le détail se lit à la demande) ; '' sans rien.
+// now en entier, dans l'ordre ; later, le nombre et ses premières ; les tâches portées par d'autres ;
+// en tête, une tâche de later arrivée à échéance, signalée sans être déplacée. Une demande du tour en
+// cours (liveTurnAt) n'y est pas : la session a ce message sous les yeux, et le texte ne change plus à
+// chaque message tapé. Restée sans réponse à la fin du tour, elle y revient.
+function tasksBody(list: TaskList, today: string, liveTurnAt = 0): string {
+  const isLive = (one: Task) => !!liveTurnAt && !!one.isRequest && one.status === 'pending' && one.turnAt === liveTurnAt
+  const now = tasksOf(list, 'now').filter(one => !isLive(one))
+  const later = tasksOf(list, 'later')
+  const carried = list.tasks.filter(one => one.status === 'pending' && one.owner)
+  const due = later.filter(one => one.due && one.due <= today)
   const theirs = list.tasks.filter(one => PERSON_HAS_IT.includes(one.status))
   const parts: string[] = []
-  if (open.length) {
-    parts.push(`# Tes tâches\n(outil ${TASK_TOOL}. Un message de la personne resté sans réponse à la fin de son tour y figure comme demande, que toi seul vois : réponds-y, ou ferme-la si elle n'a plus lieu d'être. ` +
-      `Un travail qui dure : crée tes tâches (create), chacune à l'impératif et dans tes mots, pas les siens : ce sont elles qui s'affichent au-dessus de son invite ; passe chacune en cours, puis ferme-la quand elle est faite.)\n\n` +
-      open.map(one => `- ${taskLine(one, RESULT_SHOWN)}`).join('\n'))
+  if (now.length || later.length || carried.length) {
+    const lines = [
+      `# Tes tâches\n(outil ${TASK_TOOL}, qui en donne le détail : get. « Maintenant » se fait dans l'ordre, la première est en cours ; ` +
+      `« plus tard » attend qu'on la passe en maintenant (move) : toi, ton manager ou la personne, jamais d'elle-même. ` +
+      `Un message de la personne resté sans réponse à la fin de son tour y entre comme demande : réponds-y, ou ferme-la. ` +
+      `Dès que tu prends un engagement suivi ailleurs (une issue, une demande reçue d'une session), crée sa tâche avec son lien (ref).)`,
+    ]
+    if (due.length) lines.push(`À échéance, encore en plus tard : ${due.map(titleLine).join(' ; ')}`)
+    lines.push(now.length ? `Maintenant :\n${now.map((one, at) => `${at + 1}. ${titleLine(one)}`).join('\n')}` : 'Maintenant : rien.')
+    if (later.length) lines.push(`Plus tard : ${later.length} ${later.length > 1 ? 'tâches' : 'tâche'}${later.length > LATER_SHOWN ? ', dont' : ''} : ${later.slice(0, LATER_SHOWN).map(titleLine).join(' ; ')}`)
+    if (carried.length) lines.push(`Portées par d'autres :\n${carried.map(one => `- ${titleLine(one)}`).join('\n')}`)
+    parts.push(lines.join('\n\n'))
   }
   if (theirs.length) {
     parts.push(`# Ce qui attend la personne\n(outil ${ASK_TOOL} : affiché dans un bandeau au-dessus de son invite ; sa réponse t'arrive comme un message. ` +
@@ -105,23 +142,13 @@ function tasksBody(list: TaskList, liveTurnAt = 0): string {
   return parts.join('\n\n')
 }
 
-// Les tâches ouvertes de la session, par priorité, puis échéance la plus proche (sans échéance : après),
-// puis en cours avant à faire, puis ancienneté.
-function mineOf(list: TaskList): Task[] {
-  const order: TaskStatus[] = ['in_progress', 'pending']
-  const rank = (task: Task) => PRIORITIES.indexOf(task.priority ?? 'normal')
-  const due = (task: Task) => task.due ?? '9999-99-99'
-  return list.tasks.filter(one => order.includes(one.status))
-    .sort((a, b) => rank(a) - rank(b) || due(a).localeCompare(due(b)) || order.indexOf(a.status) - order.indexOf(b.status) || a.id - b.id)
-}
-
 // priority, due et ref de l'outil, vérifiés comme yah les vérifie ; une chaîne vide retire le champ
 // (update), normal aussi pour la priorité.
 function markFields(e: any, task: Task) {
   if (e.priority !== undefined) {
     const priority = String(e.priority)
     if (priority && !(PRIORITIES as readonly string[]).includes(priority)) throw new Error(`priority : ${PRIORITIES.join(', ')}.`)
-    task.priority = priority && priority !== 'normal' ? priority as TaskPriority : undefined
+    task.priority = priority ? priority as TaskPriority : undefined
   }
   if (e.due !== undefined) {
     const due = String(e.due)
@@ -133,6 +160,11 @@ function markFields(e: any, task: Task) {
     const ref = String(e.ref)
     if (ref && !(/^https:\/\/\S+$/.test(ref) && ref.length <= 500)) throw new Error('ref : une URL https (500 caractères au plus), vers la source de la tâche.')
     task.ref = ref || undefined
+  }
+  if (e.owner !== undefined) {
+    const owner = String(e.owner).trim()
+    if (owner.length > 80) throw new Error('owner : le nom de la personne qui porte la tâche, 80 caractères au plus.')
+    task.owner = owner || undefined
   }
 }
 
@@ -150,10 +182,12 @@ export async function taskLoad($: any, role: string | undefined, sid: string): P
   const known = loads.get(owner)
   if (known && known.mtimeMs === stat.mtimeMs) return known.load
   const list = await readTasks($, owner)
-  const count = (status: TaskStatus) => list.tasks.filter(one => one.status === status).length
-  const doing = list.tasks.filter(one => one.status === 'in_progress' && !one.isRequest)
+  // La tâche en cours : la première de now (yah garde la forme in_progress de ses compteurs).
+  const current = tasksOf(list, 'now').slice(0, 1)
+  const doing = current.filter(one => !one.isRequest)
     .map(one => clip(plainText(String(one.subject ?? '')), DOING_LENGTH)).filter(Boolean).slice(0, DOING_MAX)
-  const load = { tasks: { in_progress: count('in_progress'), pending: count('pending'), to_you: count('to_you') }, doing }
+  const pending = list.tasks.filter(one => one.status === 'pending').length - current.length
+  const load = { tasks: { in_progress: current.length, pending, to_you: list.tasks.filter(one => one.status === 'to_you').length }, doing }
   loads.set(owner, { mtimeMs: stat.mtimeMs, load })
   return load
 }
@@ -161,17 +195,20 @@ export async function taskLoad($: any, role: string | undefined, sid: string): P
 // Les tâches d'un autre rôle, telles que sa session les reçoit ; en lecture seule (l'outil role, paramètre tasks).
 export async function roleTasksText($: any, role: string): Promise<string> {
   const owner = taskOwner(role)
-  const body = tasksBody(await readTasks($, owner))
+  const body = tasksBody(await readTasks($, owner), dayOf(await $.clock.now()))
   return `Tâches du rôle « ${role} », telles que sa session les reçoit (lecture seule ; ${tasksPath(owner)}) :\n\n${body || 'Aucune tâche ouverte, rien n\'attend la personne.'}`
 }
 
 export async function refreshTasks($: any) {
   if (!S.isStarted) return
-  const list = await readTasks($).catch(() => ({ next: 1, tasks: [] as Task[] }))
+  const list = await readTasks($).catch(() => emptyList())
   const count = { toRead: list.tasks.filter(one => one.status === 'to_read').length, toYou: list.tasks.filter(one => one.status === 'to_you').length }
   // Affichées : les tâches que la session s'est données, dans ses mots ; les messages
   // de la personne restent notés pour la session, sans s'afficher comme tâches.
-  const nextMine = mineOf(list).filter(one => !one.isRequest)
+  const nextMine = tasksOf(list, 'now').filter(one => !one.isRequest)
+  const later = list.later.length
+  const isLaterChanged = later !== T.later
+  T.later = later
   const isMineChanged = JSON.stringify(nextMine) !== JSON.stringify(T.mine)
   // Pour le rappel de la situation : ce qui change ses tâches à elle (ouvertes, fermées, renommées) ;
   // la première lecture après un chargement du mod n'est pas un changement.
@@ -195,11 +232,11 @@ export async function refreshTasks($: any) {
     T.band = nextBand
     T.bandAt = Math.max(0, T.band.findIndex(one => one.id === shown))
   }
-  if (isBandChanged || isRereadChanged || isMineChanged || count.toRead !== T.waiting.toRead || count.toYou !== T.waiting.toYou) {
+  if (isBandChanged || isRereadChanged || isMineChanged || isLaterChanged || count.toRead !== T.waiting.toRead || count.toYou !== T.waiting.toYou) {
     T.waiting = count
     $.ui.invalidate('ui.render')
   }
-  const next = tasksBody(list, T.liveTurnAt)
+  const next = tasksBody(list, dayOf(await $.clock.now()), T.liveTurnAt)
   if (next === T.tasksText) return
   T.tasksText = next
   T.tasksTextAt = await $.clock.now()
@@ -219,7 +256,7 @@ export async function tasksReminder($: any): Promise<{ path: string; content: st
   return {
     path: tasksPath(taskOwner()).replace(/\.json$/, '-rappel.md'),
     content: `# Rappel de tes tâches\n(ta liste n'a pas changé depuis ${hhmm(T.tasksTextAt)} ; rappel ${round}. Où en es-tu ? Passe-les en cours, faites ou abandonnées, outil ${TASK_TOOL}.)\n\n`
-      + T.mine.slice(0, MINE_SHOWN).map(one => `- #${one.id} [${TASK_STATE[one.status]}] ${clip(one.subject, 120)}`).join('\n'),
+      + T.mine.slice(0, MINE_SHOWN).map((one, at) => `- #${one.id} [${at ? `maintenant, ${at + 1}` : 'en cours'}] ${clip(one.subject, 120)}`).join('\n'),
   }
 }
 
@@ -239,40 +276,49 @@ export async function moveTasksToRole($: any) {
     // La demande du tour en cours change de numéro : la fin du tour doit la retrouver.
     if (one.id === T.turnRequest) T.turnRequest = list.next
     const { mail: _, ...task } = one
-    list.tasks.push({ ...task, id: list.next++ })
+    const id = list.next++
+    list.tasks.push({ ...task, id })
+    for (const queue of QUEUES) if (mine[queue].includes(one.id)) list[queue].push(id)
   }
   await writeTasks($, list)
   await $.fs.remove(tasksPath(from))
 }
 
-// Les tâches propres de la session : à faire, en cours, faite, abandonnée.
-export async function todoTool($: any, e: any): Promise<string> {
+// L'outil task sur une liste : rend sa réponse, et si la liste a changé (à écrire). La même pour la
+// liste de la session et pour celle d'un rôle qu'écrit son manager (yah.ts, managedTasks).
+// by : qui crée une tâche, vu de la session du rôle (toi : elle-même ; sinon le rôle de son manager).
+export function applyTool(list: TaskList, e: any, now: number, by = 'toi'): { result: string; isChanged: boolean } {
   const action = String(e.action ?? 'list')
-  const now = await $.clock.now()
-  const list = await readTasks($)
   const find = (): Task => {
     const task = list.tasks.find(one => one.id === Number(e.id))
     if (!task) throw new Error(`Pas de tâche #${e.id}.`)
     if (PERSON_HAS_IT.includes(task.status)) throw new Error(`#${task.id} attend la personne : outil ${ASK_TOOL}.`)
     return task
   }
+  const queueOf = (): Queue | undefined => {
+    if (e.queue === undefined) return undefined
+    if (!(QUEUES as string[]).includes(String(e.queue))) throw new Error('queue : now ou later.')
+    return e.queue as Queue
+  }
+  if (e.status === 'in_progress') throw new Error('in_progress n\'existe plus : la tâche en cours est la première de now (action move, queue now, at 1).')
   if (action === 'create') {
     if (!e.subject) throw new Error('Il faut subject : la tâche en une ligne, à l\'impératif.')
-    const status = e.status === undefined ? 'pending' : String(e.status)
-    if (status !== 'pending' && status !== 'in_progress') throw new Error('create : status pending ou in_progress.')
+    if (e.status !== undefined) throw new Error('create : sans status ; elle est à faire, au bout de now, ou dans la file queue.')
     const task: Task = { id: list.next++, subject: String(e.subject), description: e.description ? String(e.description) : undefined,
-      status: status as TaskStatus, by: 'toi', createdAt: now, updatedAt: now }
+      status: 'pending', by, createdAt: now, updatedAt: now }
     markFields(e, task)
     list.tasks.push(task)
-    await writeTasks($, list)
-    await refreshTasks($)
-    return `Tâche #${task.id} créée.`
+    const queue = queueOf()
+    if (task.owner && (queue || e.at !== undefined)) throw new Error('owner : une tâche portée par une personne n\'est dans aucune file ; sans queue ni at.')
+    if (!task.owner) place(list, task.id, queue ?? 'now', e.at === undefined ? undefined : Number(e.at))
+    return { result: `Tâche #${task.id} créée${task.owner ? `, portée par ${task.owner}` : ` en ${QUEUE_NAME[queue ?? 'now']}`}.`, isChanged: true }
   }
   if (action === 'update') {
     const task = find()
+    if (e.queue !== undefined || e.at !== undefined) throw new Error('update : pour changer de file ou de place, action move.')
     if (e.status !== undefined) {
       const status = String(e.status)
-      if (!['pending', 'in_progress', 'completed', 'dropped'].includes(status)) throw new Error('status : pending, in_progress, completed ou dropped.')
+      if (!['pending', 'completed', 'dropped'].includes(status)) throw new Error('status : pending, completed ou dropped.')
       task.status = status as TaskStatus
     }
     if (e.subject) task.subject = String(e.subject)
@@ -280,19 +326,35 @@ export async function todoTool($: any, e: any): Promise<string> {
     if (e.result) task.result = String(e.result)
     markFields(e, task)
     task.updatedAt = now
-    await writeTasks($, list)
-    await refreshTasks($)
-    return `Tâche #${task.id} : ${TASK_STATE[task.status]}.`
+    return { result: `Tâche #${task.id} : ${TASK_STATE[task.status]}.`, isChanged: true }
+  }
+  if (action === 'move') {
+    const task = find()
+    const queue = queueOf()
+    if (!queue) throw new Error('move : queue (now ou later), et at pour une place (1 : en tête ; absent : au bout).')
+    place(list, task.id, queue, e.at === undefined ? undefined : Number(e.at))
+    task.updatedAt = now
+    return { result: `Tâche #${task.id} : ${QUEUE_NAME[queue]}, ${list[queue].indexOf(task.id) + 1}${queue === 'now' && list.now[0] === task.id ? ' (en cours)' : ''}.`, isChanged: true }
   }
   if (action === 'list') {
-    const open = mineOf(list)
-    return open.length ? open.map(taskLine).join('\n') : 'Aucune tâche ouverte.'
+    const open = [...tasksOf(list, 'now'), ...tasksOf(list, 'later'), ...list.tasks.filter(one => one.status === 'pending' && one.owner)]
+    return { result: open.length ? open.map(one => taskLine(one, Infinity, list)).join('\n') : 'Aucune tâche ouverte.', isChanged: false }
   }
   if (action === 'get') {
     const task = find()
-    return `${taskLine(task)}${task.description ? `\n\n${task.description}` : ''}`
+    return { result: `${taskLine(task, Infinity, list)}${task.description ? `\n\n${task.description}` : ''}`, isChanged: false }
   }
-  throw new Error(`Action inconnue « ${action} » : create, update, list, get.`)
+  throw new Error(`Action inconnue « ${action} » : create, update, move, list, get.`)
+}
+
+// Les tâches propres de la session.
+export async function todoTool($: any, e: any): Promise<string> {
+  const list = await readTasks($)
+  const { result, isChanged } = applyTool(list, e, await $.clock.now())
+  if (!isChanged) return result
+  await writeTasks($, list)
+  await refreshTasks($)
+  return result
 }
 
 // Un message de la personne entre dans la liste comme demande s'il demande quelque chose,
@@ -342,12 +404,20 @@ export async function turnEnds($: any, answer: string) {
   if (!T.isPersonTurn) {
     // Un autre tour recouvre les réponses que la personne n'a pas revues : elles repassent à lire.
     const buried = list.tasks.filter(one => list.unseen?.includes(one.id) && one.status === 'completed')
-    if (!list.unseen?.length) return
+    // Les tâches fermées pendant ce tour quittent la liste ; yah les archive.
+    if (!list.unseen?.length) {
+      if (purgeClosed(list)) {
+        await writeTasks($, list)
+        await refreshTasks($)
+      }
+      return
+    }
     for (const one of buried) {
       one.status = 'to_read'
       one.updatedAt = now
     }
     list.unseen = undefined
+    purgeClosed(list)
     await writeTasks($, list)
     await refreshTasks($)
     return
@@ -369,6 +439,9 @@ export async function turnEnds($: any, answer: string) {
     for (const task of closed) task.answer = cut(plain(answer), ANSWER_MAX)
   }
   list.unseen = closed.length ? [...new Set(closed.map(one => one.id))] : undefined
+  // Les tâches fermées pendant ce tour quittent la liste (sauf les demandes dont la réponse est à
+  // l'écran : unseen) ; yah les archive.
+  purgeClosed(list)
   await writeTasks($, list)
   await refreshTasks($)
 }

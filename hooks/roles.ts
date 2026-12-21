@@ -54,16 +54,22 @@ export async function archiveRole($: any, name: string, isArchiving: boolean): P
 // Les tâches d'un rôle, lues par un manager de son groupe qui l'a sous lui dans l'arbre
 // (directement ou non) ; en lecture seule.
 export async function readRoleTasks($: any, name: string): Promise<string> {
+  return roleTasksText($, await managedRole($, name, 'Lecture', 'tasks'))
+}
+
+// Un rôle sous celui de la session dans l'arbre de son groupe (directement ou non), dont elle lit ou
+// écrit les tâches en manager ; son nom tel que l'arbre l'écrit.
+export async function managedRole($: any, name: string, gesture: string, param: string): Promise<string> {
   const wanted = name.trim()
-  if (!wanted) throw new Error('Paramètre « tasks » vide : il faut le rôle d\'un de tes exécutants.')
+  if (!wanted) throw new Error(`Paramètre « ${param} » vide : il faut le rôle d'un de tes exécutants.`)
   const group = await groupOfRole($, wanted)
-  if (!group) throw new Error(`« ${wanted} » n'est dans l'arbre d'aucun groupe : pas de tâches à lire. Outil ${ROLE_TOOL}, paramètre « search », pour trouver un rôle.`)
+  if (!group) throw new Error(`« ${wanted} » n'est dans l'arbre d'aucun groupe : pas de tâches. Outil ${ROLE_TOOL}, paramètre « search », pour trouver un rôle.`)
   if (!isManagerOf(group, S.role)) {
-    throw new Error(`Lecture refusée : seul un manager du groupe « ${group.name} » lit les tâches de ses rôles, et ${S.role ? `« ${S.role} » n'en est pas un` : 'cette session n\'a pas de rôle'}.`)
+    throw new Error(`${gesture} refusée : seul un manager du groupe « ${group.name} » touche aux tâches de ses rôles, et ${S.role ? `« ${S.role} » n'en est pas un` : 'cette session n\'a pas de rôle'}.`)
   }
   const role = descendantsOf(group, S.role!).find(one => key(one) === key(wanted))
-  if (!role) throw new Error(`Lecture refusée : « ${wanted} » n'est pas sous « ${S.role} » dans l'arbre du groupe « ${group.name} ».`)
-  return roleTasksText($, role)
+  if (!role) throw new Error(`${gesture} refusée : « ${wanted} » n'est pas sous « ${S.role} » dans l'arbre du groupe « ${group.name} ».`)
+  return role
 }
 
 export function ficheText() {
