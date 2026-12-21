@@ -1212,6 +1212,12 @@ function roleTasksPath(role: string) {
   return `${dir()}/taches/${encodeURIComponent(key(role))}.json`
 }
 
+// Une version plus récente de la liste d'un rôle ouvert ici, écrite par une autre machine, vue par la
+// relève de la session du bail : la session du rôle la relit à son battement libre.
+function laterPath(role: string) {
+  return `${dir()}/taches/${encodeURIComponent(key(role))}.plus-recente.json`
+}
+
 function tasksSyncPath() {
   return `${dir()}/taches.json`
 }
@@ -1259,20 +1265,21 @@ async function writeRoleTasks($: any, role: string, list: TaskList, version: num
 type Remote = { version: number; list: TaskList; machine: string }
 
 // Pose ici la liste de yah d'un rôle. seen : l'empreinte de la liste d'ici quand la décision a été
-// prise (undefined : pas de liste) ; elle a changé depuis : rien n'est posé (false), le passage suivant
-// en décide de nouveau. isTurnFree : la session du rôle, qui ne pose rien pendant un tour. La liste
+// prise (pas de fichier : celle d'une liste vide) ; elle a changé depuis : rien n'est posé (false), le
+// passage suivant en décide de nouveau. isTurnFree : la session du rôle, qui ne pose rien pendant un tour. La liste
 // d'ici porte des changements jamais échangés avec yah : elle est mise de côté, et la personne
 // prévenue si elle a des tâches ouvertes ou avait été échangée (sinon, le journal).
 async function layRoleTasks($: any, role: string, remote: Remote, known: RoleTasks, seen: string | undefined, isTurnFree: () => boolean): Promise<boolean> {
   const owner = `role-${key(role)}`
   const path = tasksPath(owner)
-  const here = (await $.fs.exists(path)) ? await readTasks($, owner) : undefined
-  const hereHash = here ? listHash(here) : undefined
+  const here = await readTasks($, owner)
+  const hereHash = listHash(here)
   if (hereHash !== seen || !isTurnFree()) return false
-  const aside = here && hereHash !== known.hash && hereHash !== listHash(remote.list) ? await setTasksAside($, path) : undefined
+  const aside = here.tasks.length && hereHash !== known.hash && hereHash !== listHash(remote.list) ? await setTasksAside($, path) : undefined
   await writeRoleTasks($, role, remote.list, remote.version)
+  await $.fs.remove(laterPath(role)).catch(() => undefined)
   if (!aside) return true
-  const isOpen = here!.tasks.some(task => !['completed', 'dropped'].includes(task.status))
+  const isOpen = here.tasks.some(task => !['completed', 'dropped'].includes(task.status))
   const text = `tâches du rôle « ${role} » : celles de la machine ${clip(remote.machine, 63)} sont reprises ici ; celles d'ici, qui n'étaient pas dans yah, sont mises de côté dans ${aside}.`
   if (isOpen || known.hash) await alert($, text)
   else await logLine($, `yah : ${text}`)
@@ -1308,7 +1315,9 @@ export async function syncRoleTasks($: any, force = false) {
     // Rien à pousser : une fois par chargement du mod, la liste de yah est relue, au cas où une autre
     // machine l'aurait changée pendant que celle-ci ne relevait rien.
     if (hash === known.hash || hash === known.refused) {
-      if (Y.tasksChecked === key(role) || force) return
+      const later = (await readJson($, laterPath(role)))?.version
+      const isLater = Number.isSafeInteger(later) && later > (known.version ?? 0)
+      if ((Y.tasksChecked === key(role) && !isLater) || force) return
       const remote = await remoteTasks($, role)
       if (remote && remote.version !== known.version && hash === known.hash && remote.machine !== Y.config!.machine) {
         if (!(await layRoleTasks($, role, remote, known, hash, () => !S.busy))) {
@@ -1319,6 +1328,7 @@ export async function syncRoleTasks($: any, force = false) {
         await logLine($, `yah : tâches du rôle « ${role} » reprises de la machine ${clip(remote.machine, 63)}`)
       }
       Y.tasksChecked = key(role)
+      if (isLater) await $.fs.remove(laterPath(role)).catch(() => undefined)
       return
     }
     const condition: Record<string, string> = known.version ? { 'If-Match': `"${known.version}"` } : { 'If-None-Match': '*' }
@@ -1351,6 +1361,12 @@ export async function syncRoleTasks($: any, force = false) {
       return
     }
     if (reply.status === 409) {
+      // Le rôle tenu par une autre machine, et rien ici : sa liste est reprise, pour la lire.
+      const remote = list.tasks.length ? undefined : await remoteTasks($, role)
+      if (remote && (await layRoleTasks($, role, remote, known, hash, () => force || !S.busy))) {
+        await refreshTasks($)
+        return
+      }
       const since = known.conflictSince ?? now
       await writeAtomic($, path, JSON.stringify({ ...known, conflictSince: since }))
       Y.tasksRetryAt = now + SYNC_MS
@@ -1372,8 +1388,8 @@ export async function syncRoleTasks($: any, force = false) {
 }
 
 // La session du bail : les listes changées dans yah (toutes, de loin en loin, pour ne rien manquer) ;
-// celles écrites par une autre machine sont posées ici, sauf pour un rôle ouvert ici (sa session les
-// reprend). Une liste d'ici qui n'était ni celle de yah ni la dernière échangée est mise de côté
+// celles écrites par une autre machine sont posées ici, sauf pour un rôle ouvert ici (sa session est
+// prévenue, et les reprend). Une liste d'ici qui n'était ni celle de yah ni la dernière échangée est mise de côté
 // (layRoleTasks).
 async function pullTasks($: any, held: Held, now: number) {
   const saved = await readJson($, tasksSyncPath())
@@ -1390,12 +1406,16 @@ async function pullTasks($: any, held: Held, now: number) {
     }
     for (const one of lists) {
       if (typeof one?.role !== 'string' || !SHORT.test(one.role) || !isTaskList(one.list) || !Number.isSafeInteger(one.version)) continue
-      if (one.author?.machine === Y.config!.machine || open.has(key(one.role))) continue
+      if (one.author?.machine === Y.config!.machine) continue
       try {
         const known: RoleTasks = (await readJson($, roleTasksPath(one.role))) ?? { hash: '' }
         if (one.version === known.version) continue
-        const owner = `role-${key(one.role)}`
-        const seen = (await $.fs.exists(tasksPath(owner))) ? listHash(await readTasks($, owner)) : undefined
+        // Ouvert ici : sa session reprend la liste (syncRoleTasks), qu'on prévient.
+        if (open.has(key(one.role))) {
+          if (one.version > (known.version ?? 0)) await writeAtomic($, laterPath(one.role), JSON.stringify({ version: one.version }))
+          continue
+        }
+        const seen = listHash(await readTasks($, `role-${key(one.role)}`))
         const remote: Remote = { version: one.version, list: one.list, machine: String(one.author?.machine ?? '') }
         if (!(await layRoleTasks($, one.role, remote, known, seen, () => true))) throw new Error('la liste d\'ici change en ce moment ; au prochain passage')
       } catch (err: any) {

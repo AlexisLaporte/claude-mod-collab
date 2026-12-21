@@ -63,7 +63,12 @@ export type Task = {
   // Une question ou une information pour la personne (to_you, to_read) : le numéro de son message dans
   // yah. Il suit la liste du rôle d'une machine à l'autre ; yah n'admet qu'un message de ce rôle.
   mail?: number
+  // Décision d'Alexis du 21/12 : la priorité (absente : normal), l'échéance (AAAA-MM-JJ) et le renvoi
+  // vers la source (https://, une issue GitHub, une page oto.now), lus sans recopier la source.
+  priority?: TaskPriority; due?: string; ref?: string
 }
+export const PRIORITIES = ['urgent', 'high', 'normal', 'low'] as const
+export type TaskPriority = (typeof PRIORITIES)[number]
 // unseen : les demandes closes à la fin du tour qui y répondait, réponse à
 // l'écran ; recouvertes par un autre tour avant que la personne revienne, elles
 // repassent « à lire ».

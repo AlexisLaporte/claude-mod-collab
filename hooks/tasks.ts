@@ -1,5 +1,5 @@
-import { S, T, ASK_TOOL, TASK_TOOL } from './state'
-import type { Task, TaskCounts, TaskList, TaskStatus } from './state'
+import { PRIORITIES, S, T, ASK_TOOL, TASK_TOOL } from './state'
+import type { Task, TaskCounts, TaskList, TaskPriority, TaskStatus } from './state'
 import { clip, cut, hhmm, key, plain, plainText, textBeforeTool, writeAtomic } from './util'
 import { yahGesture } from './yah'
 
@@ -72,11 +72,17 @@ function isClosed(task: Task) {
 
 // resultMax : le texte d'une question ou d'une réponse coupé (le fichier envoyé à chaque changement
 // de la liste) ; entier dans le bandeau et l'outil task (get).
+// La priorité, l'échéance et le renvoi d'une tâche, à la suite de son sujet.
+function marksOf(task: Task) {
+  return [task.priority && task.priority !== 'normal' ? task.priority : '', task.due ? `échéance ${task.due}` : '', task.ref ? `ref ${task.ref}` : '']
+    .filter(Boolean).map(one => ` · ${one}`).join('')
+}
+
 export function taskLine(task: Task, resultMax = Infinity) {
   const result = task.result && [...task.result].length > resultMax ? `${[...task.result].slice(0, resultMax).join('').trimEnd()}… (entier : ${TASK_TOOL} get ${task.id})` : task.result
   const notes = [task.isRequest ? `demande de ${task.by}, ${hhmm(task.createdAt)}` : '',
     result ? `${task.status === 'to_you' ? 'question' : 'réponse'} : ${result}` : ''].filter(Boolean).join(' ; ')
-  return `#${task.id} [${TASK_STATE[task.status]}] ${task.subject}${notes ? ` (${notes})` : ''}`
+  return `#${task.id} [${TASK_STATE[task.status]}] ${task.subject}${marksOf(task)}${notes ? ` (${notes})` : ''}`
 }
 
 // Le texte envoyé à la session : ses tâches ouvertes ; '' s'il n'y en a pas.
@@ -99,9 +105,35 @@ function tasksBody(list: TaskList, liveTurnAt = 0): string {
   return parts.join('\n\n')
 }
 
+// Les tâches ouvertes de la session, par priorité, puis échéance la plus proche (sans échéance : après),
+// puis en cours avant à faire, puis ancienneté.
 function mineOf(list: TaskList): Task[] {
   const order: TaskStatus[] = ['in_progress', 'pending']
-  return list.tasks.filter(one => order.includes(one.status)).sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.id - b.id)
+  const rank = (task: Task) => PRIORITIES.indexOf(task.priority ?? 'normal')
+  const due = (task: Task) => task.due ?? '9999-99-99'
+  return list.tasks.filter(one => order.includes(one.status))
+    .sort((a, b) => rank(a) - rank(b) || due(a).localeCompare(due(b)) || order.indexOf(a.status) - order.indexOf(b.status) || a.id - b.id)
+}
+
+// priority, due et ref de l'outil, vérifiés comme yah les vérifie ; une chaîne vide retire le champ
+// (update), normal aussi pour la priorité.
+function markFields(e: any, task: Task) {
+  if (e.priority !== undefined) {
+    const priority = String(e.priority)
+    if (priority && !(PRIORITIES as readonly string[]).includes(priority)) throw new Error(`priority : ${PRIORITIES.join(', ')}.`)
+    task.priority = priority && priority !== 'normal' ? priority as TaskPriority : undefined
+  }
+  if (e.due !== undefined) {
+    const due = String(e.due)
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(due) ? new Date(`${due}T00:00:00Z`) : undefined
+    if (due && !(date && !Number.isNaN(date.getTime()) && date.toISOString().startsWith(due))) throw new Error('due : une date AAAA-MM-JJ.')
+    task.due = due || undefined
+  }
+  if (e.ref !== undefined) {
+    const ref = String(e.ref)
+    if (ref && !(/^https:\/\/\S+$/.test(ref) && ref.length <= 500)) throw new Error('ref : une URL https (500 caractères au plus), vers la source de la tâche.')
+    task.ref = ref || undefined
+  }
 }
 
 // Les tâches d'une session (de son rôle, sinon les siennes), telles que sa machine les publie dans yah
@@ -230,6 +262,7 @@ export async function todoTool($: any, e: any): Promise<string> {
     if (status !== 'pending' && status !== 'in_progress') throw new Error('create : status pending ou in_progress.')
     const task: Task = { id: list.next++, subject: String(e.subject), description: e.description ? String(e.description) : undefined,
       status: status as TaskStatus, by: 'toi', createdAt: now, updatedAt: now }
+    markFields(e, task)
     list.tasks.push(task)
     await writeTasks($, list)
     await refreshTasks($)
@@ -245,6 +278,7 @@ export async function todoTool($: any, e: any): Promise<string> {
     if (e.subject) task.subject = String(e.subject)
     if (e.description) task.description = String(e.description)
     if (e.result) task.result = String(e.result)
+    markFields(e, task)
     task.updatedAt = now
     await writeTasks($, list)
     await refreshTasks($)

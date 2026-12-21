@@ -937,7 +937,7 @@ async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'role') {
       return { result: await sendMail($, { to: String(e.to ?? ''), kind: e.kind, subject: e.subject, text: e.message, wake: wakeOf(e.wake), replyTo: e.reply_to }) }
     }
     if (tool === 'task') {
-      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result', 'text'])
+      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result', 'priority', 'due', 'ref', 'text'])
       if (e.action === 'situation') return { result: await situationTool($, e.text === undefined ? undefined : String(e.text)) }
       if (e.text !== undefined) throw new Error('text : seulement pour l\'action situation.')
       return { result: await todoTool($, e) }
@@ -1126,6 +1126,9 @@ export const register: Register = on => {
           description: { type: 'string', description: 'create : le détail, si besoin' },
           status: { type: 'string', enum: ['pending', 'in_progress', 'completed', 'dropped'], description: 'create (défaut pending), update' },
           result: { type: 'string', description: 'update : ce qui a été fait, ou pourquoi tu y renonces' },
+          priority: { type: 'string', enum: ['urgent', 'high', 'normal', 'low', ''], description: 'create, update : la priorité (absente : normal ; vide la retire)' },
+          due: { type: 'string', description: 'create, update : l\'échéance, AAAA-MM-JJ (vide la retire)' },
+          ref: { type: 'string', description: 'create, update : le renvoi vers la source (URL https d\'une issue GitHub, d\'une page oto.now), au lieu d\'en recopier le contenu (vide le retire)' },
           text: { type: 'string', description: 'situation : ta situation, qui remplace la précédente ; absent, la rend' },
         },
       },
