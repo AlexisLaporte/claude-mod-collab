@@ -9,6 +9,7 @@ import { linkMail } from './links'
 import type { Link } from './links'
 import { DOING_LENGTH, DOING_MAX, readTasks, refreshTasks, taskLoad, taskOwner, tasksPath } from './tasks'
 import { hashOf, key, plainText, readJson, writeAtomic } from './util'
+import { MOD_VERSION, diskMod, isNewer, loadedMod } from './version'
 
 // ---------- yah : le service partagé entre les machines ----------
 // yah (https://yah.oto.zone, dépôt AlexisLaporte/yah) relie les machines de la personne (le portable,
@@ -466,26 +467,6 @@ async function writeLease($: any, now: number) {
   await writeAtomic($, leasePath(), JSON.stringify({ sid: S.sid, pid: S.pid, at: now, hasRole: !!headerRole(), code: Y.code }))
 }
 
-// La version du mod chargée ici. Une session au travail ne recharge le mod qu'à la fin de son tour :
-// tenant le bail, elle publierait pour la machine avec l'ancien code, parfois longtemps.
-async function loadedCode($: any): Promise<string> {
-  if (Y.code === undefined) {
-    const root = (await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT
-    const version = (await readJson($, `${root}/.claude-plugin/plugin.json`))?.version
-    if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`${root}/.claude-plugin/plugin.json : version illisible`)
-    Y.code = version
-  }
-  return Y.code
-}
-
-// a plus récente que b (versions x.y.z ; b absente : un mod d'avant la 0.68.1).
-function isNewer(a: string, b: unknown) {
-  if (typeof b !== 'string') return true
-  const [x, y] = [a.split('.').map(Number), b.split('.').map(Number)]
-  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0)
-  return false
-}
-
 // Le bail : la session qui parle à yah pour la machine. Renouvelé tous les LEASE_RENEW_MS, toujours
 // sous le verrou (pendant un cycle de cette session, par keep) ; périmé après LEASE_STALE_MS
 // (session fermée, battement suspendu), il est pris sous le verrou. Une session qui a un rôle prend aussi
@@ -504,7 +485,9 @@ function isYielded(lease: any, now: number) {
 }
 
 async function holdsLease($: any, now: number): Promise<boolean> {
-  await loadedCode($)
+  // Une session au travail ne recharge le mod qu'à la fin de son tour : tenant le bail, elle
+  // publierait pour la machine avec l'ancien code, parfois longtemps.
+  Y.code = await loadedMod($)
   const lease = await readJson($, leasePath())
   const isMine = lease?.sid === S.sid
   const isFresh = typeof lease?.at === 'number' && now - lease.at < LEASE_STALE_MS
@@ -638,6 +621,8 @@ function sessionOf(entry: Entry, now: number) {
     visible: isOpen && typeof entry.term?.visible === 'boolean' ? entry.term.visible : undefined,
     // Comment la rejoindre sur sa machine ; null : fermée, ou hors d'un terminal connu.
     terminal: isOpen ? joinOf(entry.term?.join) : null,
+    // La version du mod qu'elle a chargée ; null : fermée, ou un mod d'avant la 0.69.0.
+    mod: isOpen && typeof entry.mod === 'string' && MOD_VERSION.test(entry.mod) ? entry.mod : null,
   }
 }
 
@@ -700,8 +685,10 @@ async function snapshotOf($: any, now: number) {
       ...(load?.doing.length ? { doing: load.doing } : {}),
     })
   }
-  const sig = JSON.stringify(sessions.map(one => ({ ...one, at: one.closedAt === null ? 0 : one.at })))
-  return { sessions, sig }
+  // La version tirée sur la machine : celle de son disque.
+  const { version: mod } = await diskMod($)
+  const sig = JSON.stringify({ mod, sessions: sessions.map(one => ({ ...one, at: one.closedAt === null ? 0 : one.at })) })
+  return { mod, sessions, sig }
 }
 
 function clampCounts(tasks: TaskCounts): TaskCounts {
@@ -730,14 +717,28 @@ async function inboxCounts($: any): Promise<Map<string, number>> {
   return counts
 }
 
-async function publish($: any, snapshot: { sessions: unknown[]; sig: string }, held: Held, now: number) {
-  const reply = await call($, 'PUT', `/machines/${Y.config!.machine}/sessions`, { body: { sessions: snapshot.sessions }, isWrite: true, held })
+async function publish($: any, snapshot: { mod: string; sessions: unknown[]; sig: string }, held: Held, now: number) {
+  const reply = await call($, 'PUT', `/machines/${Y.config!.machine}/sessions`, { body: { mod: snapshot.mod, sessions: snapshot.sessions }, isWrite: true, held })
   if (reply.status !== 200) throw new Error(`publication des sessions refusée (${reply.status}) : ${detailOf(reply)}`)
   Y.published = { sig: snapshot.sig, at: now }
 }
 
 function sessionsPath() {
   return `${dir()}/sessions.json`
+}
+
+// La plus haute version du mod tirée sur une autre machine, selon la relève ; undefined si aucune ne
+// la publie (yah absent, ou des mods d'avant la 0.69.0).
+export async function publishedMod($: any): Promise<{ version: string; machine: string } | undefined> {
+  if (!Y.config) return undefined
+  const cache = await readJson($, sessionsPath())
+  if (cache?.source !== source() || !Array.isArray(cache.machines)) return undefined
+  let best: { version: string; machine: string } | undefined
+  for (const one of cache.machines) {
+    if (typeof one?.machine !== 'string' || typeof one.mod !== 'string' || !MOD_VERSION.test(one.mod)) continue
+    if (!best || isNewer(one.mod, best.version)) best = { version: one.mod, machine: one.machine }
+  }
+  return best
 }
 
 // Les sessions des autres machines, gardées dans yah/sessions.json pour toutes les sessions d'ici.

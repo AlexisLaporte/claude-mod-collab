@@ -1,6 +1,7 @@
 import { S, T } from './state'
 import type { Entry, Place } from './state'
 import { key, readJson, since, writeAtomic } from './util'
+import { loadedMod } from './version'
 
 // ---------- Registre ----------
 
@@ -44,6 +45,7 @@ export async function writeEntry($: any, closedAt?: number) {
     isBackground: S.isBackground || undefined,
     pid: S.pid,
     typedAt: T.personTurnAt || undefined,
+    mod: await loadedMod($),
   }
   const text = JSON.stringify(entry)
   if (text === lastWritten.text && now - lastWritten.at < REFRESH_MS) return

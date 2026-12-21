@@ -28,6 +28,8 @@ export type Entry = {
   // Ce que sa machine a publié dans yah (session d'une autre machine seulement) : les lettres qui
   // l'attendent, ses tâches, les sujets de celles en cours. Ici, on les lit sur le disque.
   inbox?: number; tasks?: TaskCounts; doing?: string[]
+  // La version du mod qu'elle a chargée.
+  mod?: string
 }
 // Les tâches d'une session, comptées : celles qu'elle a en cours, à faire, et ce qui attend la personne.
 export type TaskCounts = { in_progress: number; pending: number; to_you: number }
@@ -86,7 +88,7 @@ export type Letter = {
   collectedAt: number
 }
 // La ligne sous l'invite (status.tsx).
-export type Status = { role?: string; group?: string; warn?: string; memory?: string; mail?: string }
+export type Status = { role?: string; group?: string; warn?: string; memory?: string; mail?: string; mod?: string }
 
 // Les outils du mod.
 export const WRITE_TOOL = 'send'
