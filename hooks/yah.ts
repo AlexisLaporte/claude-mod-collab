@@ -1803,6 +1803,19 @@ async function syncFiles($: any, texts: Texts) {
   }
 }
 
+// La copie d'ici dit la même chose que yah, à la forme près : le retour à la ligne final, et pour un
+// .json, la mise en page et l'ordre des clés. Elle est alors réécrite sans être mise de côté.
+function isSameForm(name: string, here: string, there: string) {
+  const trimmed = (text: string) => text.replace(/\n+$/, '')
+  if (trimmed(here) === trimmed(there)) return true
+  if (!name.endsWith('.json')) return false
+  try {
+    return JSON.stringify(canonical(JSON.parse(here))) === JSON.stringify(canonical(JSON.parse(there)))
+  } catch {
+    return false
+  }
+}
+
 async function syncFile($: any, texts: Texts, group: string, name: string, place: { folder: string; root: string }) {
   const id = docId(group, 'file', name)
   const doc = texts.docs[id]
@@ -1814,7 +1827,7 @@ async function syncFile($: any, texts: Texts, group: string, name: string, place
     await alertOnce($, `${label} : ${local.refusal} ; le mod n'y écrit rien.`)
     return
   }
-  const isChanged = local.text !== undefined && hashOf(local.text) !== texts.written[id]
+  const isChanged = local.text !== undefined && hashOf(local.text) !== texts.written[id] && !(!doc.deleted && isSameForm(name, local.text, doc.body))
   if (doc.deleted) {
     if (local.text === undefined) return
     if (local.isLink) {
