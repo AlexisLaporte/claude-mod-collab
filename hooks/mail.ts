@@ -5,6 +5,7 @@ import { MAIL_KINDS, ROLE_TOOL, S, WRITE_TOOL } from './state'
 import type { Entry, Letter, MailKind, Wake } from './state'
 import { clip, hhmm, key, plainText, readJson, since, writeAtomic } from './util'
 import { PERSON, alertOnce, letterOf, logOnce, mailDelivery, yahGesture, yahRead, yahSend, yahShown, yahSoon } from './yah'
+import { askContext } from './context'
 
 // ---------- Courrier entre sessions ----------
 // Une session écrit à une autre par son rôle ou son identifiant, ouverte ou fermée, sur n'importe
@@ -384,7 +385,7 @@ async function refreshAnnounced($: any, letters: Letter[], isPaused: boolean, no
     : ''
   if (text === (S.mailText ?? '')) return
   S.mailText = text
-  $.ui.invalidate('prompt.context')
+  await askContext($)
 }
 
 // L'outil send, action read : le message entier, retiré de la boîte et marqué lu dans yah.

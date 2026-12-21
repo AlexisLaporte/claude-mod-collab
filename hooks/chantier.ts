@@ -3,6 +3,7 @@ import { G, ROLE_TOOL, S } from './state'
 import { addressOf, groupDoc, originOf } from './store'
 import type { Chantier, Group } from './state'
 import { key } from './util'
+import { askContext } from './context'
 
 // ---------- Chantier du groupe ----------
 // Le chantier facultatif d'un groupe, que yah tient : ce que le groupe a en cours (priorités,
@@ -58,5 +59,5 @@ export async function refreshChantier($: any) {
   const next = await readChantier($)
   if (next?.signature === G.chantier?.signature) return
   G.chantier = next
-  $.ui.invalidate('prompt.context')
+  await askContext($)
 }

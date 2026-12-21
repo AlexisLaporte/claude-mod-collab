@@ -4,6 +4,7 @@ import { QUEUES, isClosed, isQueued, normalize, place, purgeClosed, settle, task
 import type { Queue } from './queues'
 import { clip, cut, hhmm, key, plain, plainText, textBeforeTool, writeAtomic } from './util'
 import { yahGesture } from './yah'
+import { askContext } from './context'
 
 // La réponse gardée pour le bandeau, qui la montre en entier ou réduite.
 const ANSWER_MAX = 6000
@@ -240,7 +241,7 @@ export async function refreshTasks($: any) {
   if (next === T.tasksText) return
   T.tasksText = next
   T.tasksTextAt = await $.clock.now()
-  $.ui.invalidate('prompt.context')
+  await askContext($)
 }
 
 // Le rappel des tâches : le fichier des tâches ne repart que quand la liste change ; une session qui

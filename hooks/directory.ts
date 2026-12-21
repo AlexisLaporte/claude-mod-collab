@@ -5,6 +5,7 @@ import { G, ROLE_TOOL, S, ASK_TOOL, WRITE_TOOL } from './state'
 import { groupDoc, originOf } from './store'
 import type { Directory, Entry, Role } from './state'
 import { key } from './util'
+import { askContext } from './context'
 
 // ---------- Annuaire des rôles ----------
 
@@ -106,7 +107,7 @@ export async function refreshDirectory($: any) {
   if (next?.signature === G.directory?.signature && next?.path === G.directory?.path && rules === G.team) return
   G.directory = next
   G.team = rules
-  $.ui.invalidate('prompt.context')
+  await askContext($)
 }
 
 // Les rôles qui contiennent ce texte (nom, groupe ou phrase), avec leur état ; « * » : tous.

@@ -9,6 +9,7 @@ import { stopBlocker, stopTwin, twinLabel, twinOf, twinPlace } from './twins'
 import { moveTasksToRole, refreshTasks, roleTasksText } from './tasks'
 import { key } from './util'
 import { roleReservedElsewhere, yahDelete, yahLastLive, yahPut } from './yah'
+import { askContext } from './context'
 
 // ---------- Rôles ----------
 // Prendre, créer, archiver un rôle ; la fiche de la session. Les fiches vivent dans yah (cards.ts).
@@ -99,7 +100,7 @@ export async function refreshFiche($: any) {
   // Un rôle rangé dans un groupe (ou qui en sort) change de groupe sans attendre une reprise
   // de la session : même règle que groupOf (identity.ts), sans quoi l'annuaire reste vide.
   if (isChanged) S.group = isTransverse() ? undefined : (S.fiche?.group || undefined) ?? S.dirGroup
-  if (isChanged) $.ui.invalidate('prompt.context')
+  if (isChanged) await askContext($)
 }
 
 // Donne le rôle (déjà vérifié) à la session ; son nom ne change pas.
@@ -110,7 +111,7 @@ async function setRole($: any, role: string) {
   await writeEntry($)
   await showStatus($)
   await refreshTasks($)
-  $.ui.invalidate('prompt.context')
+  await askContext($)
 }
 
 // Les fiches à imiter pour en écrire une nouvelle : deux du même groupe, sinon

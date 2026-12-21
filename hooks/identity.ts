@@ -3,6 +3,7 @@ import { claimPath, entryPath, isAlive, readEntry, writeEntry } from './registry
 import { G, S } from './state'
 import { showStatus } from './status'
 import { CHUNK, argAfter, lastTitle, launchArgs, readJson, writeAtomic } from './util'
+import { askContext } from './context'
 
 // ---------- Identité : nom, rôle et groupe de la session ----------
 
@@ -72,7 +73,7 @@ export async function retryForkRole($: any) {
   if (!S.role) return
   S.fiche = await readFiche($, S.role)
   S.group = groupOf()
-  $.ui.invalidate('prompt.context')
+  await askContext($)
 }
 
 // Ce que le registre et la conversation disent de l'identifiant sid, sans rien poser sur S.
@@ -142,5 +143,5 @@ export async function adoptSession($: any, sid: string) {
   const old = await readEntry($, left)
   if (old && !old.closedAt && old.pid === S.pid) await writeAtomic($, entryPath(left), JSON.stringify({ ...old, closedAt: await $.clock.now() }))
   S.heldBy = undefined
-  $.ui.invalidate('prompt.context')
+  await askContext($)
 }

@@ -1309,9 +1309,11 @@ export const register: Register = on => {
       // Un tour ouvert par le courrier d'une autre session a répondu à elle, pas à la personne.
       S.doneAt = e.reason === 'aborted' || S.isMailTurn ? undefined : await $.clock.now()
       S.lastTurnAt = await $.clock.now()
-      // Un tour entier sans prompt.context : un plugin placé avant le mod l'a sauté, et la session n'a
-      // reçu ni sa fiche, ni ses tâches, ni l'annuaire. La ligne sous l'invite le dit.
-      const isCut = e.reason !== 'aborted' && !!T.turnStartAt && (S.contextAt ?? 0) < T.turnStartAt
+      // Une demande de prompt.context faite avant ce tour, et toujours sans appel à sa fin : un plugin
+      // placé avant le mod l'a sautée, et la session n'a reçu ni sa fiche, ni ses tâches, ni l'annuaire.
+      // Un tour sans demande ne dit rien : le moteur n'appelle prompt.context que sur demande.
+      const wanted = S.contextWanted ?? 0
+      const isCut = e.reason !== 'aborted' && wanted > 0 && wanted < T.turnStartAt && (S.contextAt ?? 0) < wanted
       if (isCut !== !!S.contextCut) {
         S.contextCut = isCut
         await showStatus($)
