@@ -136,8 +136,11 @@ export async function adoptSession($: any, sid: string) {
   applyIdentity(id)
   S.fiche = fiche
   S.group = groupOf()
-  // La conversation quittée n'est plus tenue par ce processus : elle ne compte plus comme ouverte.
+  // La conversation quittée n'est plus tenue par ce processus : elle ne compte plus comme ouverte. Seulement
+  // si son inscription était la sienne : une session d'arrière-plan préparée sur la conversation d'une autre
+  // la quitte aussi, et ne doit pas la fermer.
   const old = await readEntry($, left)
-  if (old && !old.closedAt) await writeAtomic($, entryPath(left), JSON.stringify({ ...old, closedAt: await $.clock.now() }))
+  if (old && !old.closedAt && old.pid === S.pid) await writeAtomic($, entryPath(left), JSON.stringify({ ...old, closedAt: await $.clock.now() }))
+  S.heldBy = undefined
   $.ui.invalidate('prompt.context')
 }

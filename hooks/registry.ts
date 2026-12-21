@@ -49,6 +49,14 @@ export async function writeEntry($: any, closedAt?: number) {
   }
   const text = JSON.stringify(entry)
   if (text === lastWritten.text && now - lastWritten.at < REFRESH_MS) return
+  // Un autre processus vivant tient cet identifiant : son inscription reste la sienne.
+  const held: Entry | undefined = await readJson($, entryPath(S.sid)).catch(() => undefined)
+  const holder = held && held.pid && held.pid !== S.pid && isAlive(held, now) && (await isClaude($, held.pid)) ? held.pid : undefined
+  if (holder !== S.heldBy) {
+    S.heldBy = holder
+    $.ui.invalidate('ui.render')
+  }
+  if (holder) return
   await writeAtomic($, entryPath(S.sid), JSON.stringify({ ...entry, at: now }))
   lastWritten = { text, at: now }
 }
@@ -163,6 +171,12 @@ export async function waitingList($: any): Promise<Entry[]> {
   return (await entries($))
     .filter(one => isAlive(one, now) && isWaiting(one, now))
     .sort((a, b) => (a.waiting === b.waiting ? 0 : a.waiting === 'question' ? -1 : 1) || a.waitingSince! - b.waitingSince!)
+}
+
+// Le processus est-il un Claude Code vivant ? (un pid repris par un autre programme n'en est pas un)
+export async function isClaude($: any, pid: number): Promise<boolean> {
+  const out = await $.process.run(['cat', `/proc/${pid}/cmdline`]).catch(() => undefined)
+  return !!out && out.exitCode === 0 && /claude/.test(out.stdout)
 }
 
 export function isAlive(entry: Entry, now: number) {

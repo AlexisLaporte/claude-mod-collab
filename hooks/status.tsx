@@ -18,7 +18,8 @@ export async function showStatus($: any) {
     const title = titleOf(S.fiche)
     next.role = `${key(title) === key(S.fiche.name) ? title : `${title} (${S.fiche.name})`}${S.fiche.isManager ? ' · manager' : ''}`
     const twin = await twinOf($, S.fiche.name)
-    if (twin) next.warn = `aussi tenu par ${twinLabel(twin)}`
+    if (S.heldBy) next.warn = `conversation déjà ouverte par le processus ${S.heldBy} : celle-ci ne s'inscrit pas`
+    else if (twin) next.warn = `aussi tenu par ${twinLabel(twin)}`
   } else if (S.role) {
     next.warn = (await archivedNamed($, S.role)) ? `rôle « ${S.role} » archivé`
       : (await readTexts($)) ? `rôle « ${S.role} » : fiche introuvable` : 'fiches pas encore relevées de yah sur cette machine'
