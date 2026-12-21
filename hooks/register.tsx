@@ -1052,6 +1052,7 @@ export const register: Register = on => {
     await $.command.register({ name: 'role', description: 'Cette session et son rôle : la fiche, le groupe, les consignes reçues, la mémoire ; /role <nom> pour prendre un rôle', argumentHint: '<nom>' })
     await $.command.register({ name: 'attend', description: `Vue d'ensemble : ce qui t'attend, avec un champ pour répondre, et les réponses à relire (aussi ${OVERVIEW_KEYS})` })
     await $.command.register({ name: 'taches', description: `Tâches de la session : chacune avec un champ pour la commenter (aussi ${TASKS_KEYS})` })
+    await $.command.register({ name: 'redemarrer', description: 'Redémarrer cette session avec sa conversation (un connecteur ou un profil changé ne se voit qu\'après) : claude-helper la relance dans sa fenêtre' })
     // Les noms des outils (WRITE_TOOL, ROLE_TOOL, TASK_TOOL, ASK_TOOL de state.ts) sont écrits ici en
     // toutes lettres : le contrôle du mod veut lire dans ce fichier ce que $.tool.register déclare.
     await $.tool.register({
@@ -1403,6 +1404,19 @@ export const register: Register = on => {
   on('command.run', { command: 'attend' }, async ($) => {
     await openPane($, BAND_PANE)
     return { text: 'Vue d\'ensemble ouverte (Échap ou Maj+C pour fermer).', isTextDisplayOnly: true }
+  })
+
+  // /redemarrer : claude-helper (profile restart) relance la session dans sa fenêtre, sur son profil, avec
+  // --resume, dès qu'elle est au repos : un connecteur MCP ajouté ou un profil changé ne se voit qu'ainsi.
+  // La commande se détache d'elle-même ; la conversation, la boîte et les tâches restent celles de la session.
+  on('command.run', { command: 'redemarrer' }, async ($) => {
+    if (!S.sid) return { text: 'Session inconnue du mod : rien n\'est redémarré.', isTextDisplayOnly: true }
+    const out = await $.process.run(['claude-helper', 'profile', 'restart', S.sid], { timeoutMs: 20_000 })
+      .catch((err: any) => ({ exitCode: -1, stdout: '', stderr: String(err?.message ?? err) }))
+    const said = (out.stderr || out.stdout).trim()
+    if (out.exitCode === 0) return { text: 'Redémarrage programmé : la session repart dans sa fenêtre, avec sa conversation, dans quelques secondes.', isTextDisplayOnly: true }
+    if (out.exitCode === 4) return { text: `Cette session n'a ni lanceur ni fenêtre kitty : claude-helper ne peut pas la relancer. À la main : /exit, puis claude --resume ${S.sid}.`, isTextDisplayOnly: true }
+    return { text: `Redémarrage refusé (claude-helper profile restart, code ${out.exitCode}) : ${said || 'sans message'}. À la main : /exit, puis claude --resume ${S.sid}.`, isTextDisplayOnly: true }
   })
 
   // /taches : les tâches de la session, en secours de Maj+T et de ctrl+x t.
