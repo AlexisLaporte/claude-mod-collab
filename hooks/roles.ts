@@ -1,6 +1,8 @@
-import { archivedNamed, findRole, focusGroup, isTransverse, readFiche, roleDoc, roleLabel, roles, rolesOf } from './cards'
+import { actorNamed, putActor } from './actors'
+import type { ActorChange } from './actors'
+import { archivedNamed, findRole, focusGroup, isTransverse, readFiche, roleLabel, roles, rolesOf } from './cards'
 import { descendantsOf, groupOfRole, isManagerOf } from './groups'
-import { entries, isAlive, writeEntry } from './registry'
+import { writeEntry } from './registry'
 import { G, ROLE_TOOL, S } from './state'
 import type { Role } from './state'
 import { showStatus } from './status'
@@ -8,7 +10,7 @@ import { TRANSVERSE } from './store'
 import { stopBlocker, stopTwin, twinLabel, twinOf, twinPlace } from './twins'
 import { moveTasksToRole, refreshTasks, roleTasksText } from './tasks'
 import { key } from './util'
-import { roleReservedElsewhere, yahDelete, yahLastLive, yahPut } from './yah'
+import { roleReservedElsewhere } from './yah'
 import { askContext } from './context'
 
 // ---------- Rôles ----------
@@ -21,39 +23,47 @@ Périmètre :
 - … (3 à 5 puces : dépôts, dossiers, sujets)
 Hors périmètre :
 - … : « <rôle qui le porte> »
-Remontée : tu écris à la personne directement quand … (ton superviseur n'est pas écrit ici : c'est l'arbre de la description de ton groupe)
+Remontée : tu écris à la personne directement quand … (ton superviseur n'est pas écrit ici : c'est le manager de ton rôle dans yah)
 Accord direct de la personne : … (gestes propres à ce rôle : prod, fusion, envoi externe, suppression…)`
 const TEMPLATE_RULES = '1 500 caractères au plus, écrite à la session (« Tu… ») ; un point incertain s\'écrit « À CONFIRMER : <question> », jamais en supposition'
 
-// Archive (supprime dans yah, l'historique la garde) ou désarchive (remet sa dernière version) une
-// fiche, pour toutes les machines ; la personne tranche.
+// Archive ou désarchive un rôle, pour toutes les machines (PUT /actors/{nom}, statut) ; la personne
+// tranche. yah refuse (409) d'archiver un rôle qui a des rôles actifs sous lui ou une session active :
+// sa raison remonte telle quelle. Archiver ne supprime rien.
 export async function archiveRole($: any, name: string, isArchiving: boolean): Promise<string> {
-  const role = isArchiving ? await findRole($, name) : await archivedNamed($, name)
-  if (!role) throw new Error(isArchiving ? `Pas de rôle « ${name} » à archiver.` : `Pas de rôle archivé « ${name} ».`)
-  const doc = await roleDoc($, role)
-  if (!doc) throw new Error(`La fiche « ${role.name} » n'est pas dans le cache de cette machine : réessaie dans un moment.`)
+  const actor = await actorNamed($, name)
+  if (!actor || actor.kind !== 'role') throw new Error(`Pas de rôle « ${name} » dans yah.`)
+  if ((actor.status === 'archived') === isArchiving) throw new Error(`Le rôle « ${actor.name} » ${isArchiving ? 'est déjà archivé' : 'n\'est pas archivé'} : rien n'est changé.`)
   const question = isArchiving
-    ? `Archiver le rôle « ${role.name} », sur toutes les machines ? Sa session ne s'ouvrira plus, ne se réveillera plus et ne recevra plus de messages ; il sort de l'annuaire et de la recherche. yah garde sa fiche.`
-    : `Désarchiver le rôle « ${role.name} », sur toutes les machines ?`
+    ? `Archiver le rôle « ${actor.name} », sur toutes les machines ? Sa session ne s'ouvrira plus, ne se réveillera plus et ne recevra plus de messages ; il sort de l'annuaire et de la recherche. yah garde sa fiche.`
+    : `Désarchiver le rôle « ${actor.name} », sur toutes les machines ?`
   const answer = await $.ui.ask(question, { options: ['Oui', 'Non'], header: 'Archive' }).catch(() => 'Non')
   if (answer !== 'Oui') throw new Error('La personne a refusé : rien n\'est changé.')
-  if (!isArchiving) {
-    const body = doc.body || (await yahLastLive($, doc.group, 'role', doc.name))
-    if (!body) throw new Error(`yah n'a pas de version vivante de la fiche « ${role.name} » à remettre.`)
-    const written = await yahPut($, doc.group, 'role', doc.name, body, 0)
-    if (!('doc' in written)) throw new Error(`La fiche « ${role.name} » a été remise entre-temps par une autre écriture : rien n'est changé.`)
-    return `Rôle « ${role.name} » désarchivé : sa fiche est revenue (version ${written.doc.version} de yah).`
-  }
-  const written = await yahDelete($, doc.group, 'role', doc.name, doc.version)
-  if (!('doc' in written)) throw new Error(`La fiche « ${role.name} » a changé entre-temps : rien n'est archivé ; réessaie.`)
-  const now = await $.clock.now()
-  const alive = (await entries($)).filter(one => isAlive(one, now) && !!one.role && key(one.role) === key(role.name))
-  return `Rôle « ${role.name} » archivé sur toutes les machines (version ${written.doc.version} de yah).` +
-    (alive.length ? ` Sa session est encore ouverte : elle garde sa fiche jusqu'à sa fermeture, et ne se rouvrira plus ensuite.` : '')
+  const written = await putActor($, actor.name, actor, { status: isArchiving ? 'archived' : 'active' })
+  return isArchiving ? `Rôle « ${actor.name} » archivé sur toutes les machines (version ${written.version} de yah).`
+    : `Rôle « ${actor.name} » désarchivé : il revient avec sa fiche (version ${written.version} de yah).`
 }
 
-// Les tâches d'un rôle, lues par un manager de son groupe qui l'a sous lui dans l'arbre
-// (directement ou non) ; en lecture seule.
+// Déplace un rôle (groupe, manager) ou le range (after : le rôle du même groupe qui le précède, « » pour
+// le premier), en une écriture sur sa version. manager « » : aucun (le rôle devient manager de son groupe).
+// yah refuse (422) un manager inconnu ou archivé, ou un cycle de managers : sa raison remonte telle quelle.
+export async function moveRole($: any, name: string, change: { group?: string; manager?: string; after?: string }): Promise<string> {
+  if (change.group === undefined && change.manager === undefined && change.after === undefined) throw new Error('move : il faut group, manager ou after (au moins un).')
+  const actor = await actorNamed($, name)
+  if (!actor || actor.kind !== 'role') throw new Error(`Pas de rôle « ${name} » dans yah.`)
+  if (actor.status === 'archived') throw new Error(`Le rôle « ${actor.name} » est archivé : le désarchiver d'abord (outil ${ROLE_TOOL}, unarchive).`)
+  const wanted: ActorChange = {
+    ...(change.group !== undefined ? { group: change.group.trim() || TRANSVERSE } : {}),
+    ...(change.manager !== undefined ? { manager: change.manager.trim() || null } : {}),
+    ...(change.after !== undefined ? { after: change.after.trim() || null } : {}),
+  }
+  const moved = await putActor($, actor.name, actor, wanted)
+  const where = moved.group ? `groupe « ${moved.group} »` : 'transverse'
+  return `Rôle « ${moved.name} » : ${where}, ${moved.manager ? `sous « ${moved.manager} »` : 'sans manager'}${moved.manages ? ', manager' : ''} (version ${moved.version} de yah). ` +
+    'L\'organigramme des sessions suit au prochain relevé de yah.'
+}
+
+// Les tâches d'un rôle, lues par un manager qui l'a sous lui (directement ou non) ; en lecture seule.
 export async function readRoleTasks($: any, name: string): Promise<string> {
   return roleTasksText($, await managedRole($, name, 'Lecture', 'tasks'))
 }
@@ -138,10 +148,9 @@ function howToWrite(all: Role[], name: string, group: string) {
     `N'ajoute pas de rubrique au gabarit${examplesText(examplesFor(all, name, group === TRANSVERSE ? undefined : group))}.`
 }
 
-// L'appel qui crée la fiche dans yah, et sa place dans l'arbre du groupe.
+// L'appel qui crée le rôle dans yah, avec sa fiche et son manager.
 function howToSave(name: string, group: string, approval: string) {
-  const tree = group === TRANSVERSE ? '' : `ajoute d'abord « - ${name} » dans l'organigramme du groupe, sous son superviseur (outil ${ROLE_TOOL}, edit « ${group}/description ») : yah refuse la fiche d'un rôle qui n'y est pas ; puis `
-  return `Après ${approval} seulement, ${tree}crée-la dans yah : outil ${ROLE_TOOL}, write « ${name} », group « ${group} », text : la fiche.`
+  return `Après ${approval} seulement, crée-la dans yah : outil ${ROLE_TOOL}, write « ${name} », group « ${group} », manager : son superviseur (son rôle ; absent, le rôle n'a pas de manager), text : la fiche.`
 }
 
 // Fait rédiger la fiche par la session, avec la personne ; le rôle est pris dès qu'elle est dans yah.
@@ -164,8 +173,9 @@ export async function chooseRole($: any, asked: string): Promise<string> {
   if (!role && (await archivedNamed($, name))) return `Le rôle « ${name} » est archivé : rien n'est changé.`
   const reserved = await roleReservedElsewhere($, role ?? name, found?.group)
   if (reserved) return `Le rôle « ${role ?? name} » est d'un groupe réservé à la machine ${reserved} : il ne se prend que là-bas ; rien n'est changé.`
-  // L'organigramme du groupe (l'arbre de sa description) décide seul des rôles qui existent (décision d'Alexis du 21/12).
-  if (found?.isOutOfTree) return `Le rôle « ${found.name} » n'est pas dans l'organigramme du groupe « ${found.group} » : l'y ajouter sous son superviseur (outil ${ROLE_TOOL}, edit « ${found.group}/description »), puis le reprendre ; rien n'est changé.`
+  // L'organigramme du groupe décide seul des rôles qui existent (décision d'Alexis du 21/12) : yah le tire
+  // du manager de chaque rôle ; un rôle qui n'y est pas encore attend le prochain relevé.
+  if (found?.isOutOfTree) return `Le rôle « ${found.name} » n'est pas encore dans l'organigramme du groupe « ${found.group} » que cette machine a relevé : réessaie dans une minute ; s'il n'y vient pas, donne-lui son manager (outil ${ROLE_TOOL}, move « ${found.name} », manager) ; rien n'est changé.`
   if (role) {
     // Déjà ouvert ailleurs : la personne tranche avant, les messages iraient à l'une ou l'autre.
     const twin = await twinOf($, role, true)

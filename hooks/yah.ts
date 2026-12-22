@@ -4,7 +4,7 @@ import { parseGroup } from './groups'
 import { GROUP, GROUP_KINDS, TRANSVERSE, addressOf, adoptedGroups, docId, idOfDoc, isRoleKind, originOf, readTexts, textsPath } from './store'
 import type { Doc, Kind, Texts } from './store'
 import { MAIL_KINDS, S, T } from './state'
-import type { Delivery, Entry, Join, Letter, MailKind, Task, TaskCounts, TaskList } from './state'
+import type { Delivery, Entry, Join, Letter, MailKind, Place, Task, TaskCounts, TaskList } from './state'
 import { linkMail } from './links'
 import type { Link } from './links'
 import { DOING_LENGTH, DOING_MAX, applyTool, readTasks, refreshTasks, taskLoad, taskOwner, tasksPath } from './tasks'
@@ -18,7 +18,8 @@ import { MOD_VERSION, diskMod, isNewer, loadedMod } from './version'
 // avec la personne), les textes de groupe (description, chantier, fiche) et les fiches de rôle.
 //
 // yah tient les fiches de rôle et les textes de groupe : aucun fichier n'en est la source. Le mod les
-// lit dans un cache privé (store.ts) et les écrit dans yah par l'outil role (yahPut, yahDelete).
+// lit dans un cache privé (store.ts), relevé par /sync, et les écrit par l'outil role aux routes des
+// acteurs et des projets (actors.ts).
 //
 // Le client ne tourne que si ~/.config/yah/client.json existe (url, machine, token, accessId,
 // accessSecret ; mode 600, sans ACL) : sans lui, la machine n'a ni rôles, ni groupes, ni courrier.
@@ -70,6 +71,8 @@ const OUTAGE_MS = 10 * 60_000
 const MACHINE_STALE_MS = 5 * 60_000
 // Les sessions d'une machine que yah prend au plus.
 const MAX_SESSIONS = 200
+// Les machines de rendu d'une session : quelques clients tmux au plus.
+const MAX_RENDERS = 8
 // Le dossier de travail d'une session, publié dans yah.
 const CWD_MAX = 1024
 // Ce que yah admet au plus, par session publiée : lettres en attente, tâches de chaque sorte.
@@ -87,7 +90,7 @@ const ALERTS_MAX = 1024 * 1024
 const DETAIL_MAX = 200
 // Le dossier de travail que déclare la fiche d'un groupe (« ## Dossier de travail : <chemin> ») :
 // la règle de yah, reprise ici, et vraie aussi du chemin réel (pas de lien vers le dossier personnel).
-const WORK_DIR = /^\/data(\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){1,6}$/
+export const WORK_DIR = /^\/data(\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){1,6}$/
 const WORK_LINE = /^##[ \t]*Dossier de travail[ \t]*:[ \t]*(.*?)[ \t]*$/gm
 // Cloudflare refuse les agents génériques (erreur 1010).
 const USER_AGENT = 'claude-mod-collab'
@@ -97,7 +100,7 @@ const URL_FORM = /^(https:\/\/[A-Za-z0-9.-]+|http:\/\/(localhost|127\.0\.0\.1))(
 type Config = { url: string; machine: string; token: string; accessId: string; accessSecret: string }
 // delivered : [numéro de la lettre dans yah, quand elle a été déposée ou mise en quarantaine].
 type MailState = { source: string; since: number; fullAt: number; delivered: [number, number][] }
-type Reply = { status: number; body: any }
+export type Reply = { status: number; body: any }
 // Le verrou que tient cette session : son jeton, sa version ($.fs), la fin permise du cycle.
 type Held = { token: string; version: number; deadline: number; keptAt: number; isLeader: boolean }
 // channel : la personne, par le bandeau.
@@ -389,7 +392,7 @@ function headerRole(): string | undefined {
   return S.role && SHORT.test(S.role) ? encodeURIComponent(S.role) : undefined
 }
 
-function detailOf(reply: Reply, text = '') {
+export function detailOf(reply: Reply, text = '') {
   const detail = reply.body?.detail
   return clip(typeof detail === 'string' ? detail : JSON.stringify(detail ?? reply.body ?? text) ?? '', DETAIL_MAX)
 }
@@ -401,7 +404,7 @@ function detailOf(reply: Reply, text = '') {
 // isSigned : false pour ne pas déclarer le rôle de la session (elle relaie, elle n'est pas l'autrice) ;
 // signAs : le rôle que la session prend en écrivant sa propre fiche neuve.
 // held : sous le verrou, le cycle reste borné, et le verrou et le bail frais (keep).
-async function call($: any, method: string, path: string, options: CallOptions = {}): Promise<Reply> {
+export async function call($: any, method: string, path: string, options: CallOptions = {}): Promise<Reply> {
   const config = Y.config
   if (!config) throw new Unreachable('client yah coupé', false)
   if (options.held) await keep($, options.held)
@@ -599,7 +602,7 @@ function time(value: unknown): number | null {
 // Une inscription du registre, sous la forme de yah (rien d'autre : ni chemins ni fenêtres).
 // Un nom ou un groupe que yah refuserait est omis : un seul ferait refuser toute la liste.
 // Une session perdue (sans battement, sans fermeture) est donnée fermée à son dernier battement.
-function sessionOf(entry: Entry, now: number) {
+function sessionOf(entry: Entry, now: number, machine: string) {
   const isOpen = isAlive(entry, now)
   const waiting = isOpen && isWaiting(entry, now) ? entry.waiting! : null
   const short = (value: string | undefined) => (value && SHORT.test(value) ? value : null)
@@ -618,11 +621,23 @@ function sessionOf(entry: Entry, now: number) {
     typedAt: time(entry.typedAt),
     // Affichée chez la personne (onglet tmux attaché, fenêtre kitty) ; absent : inconnu, ou fermée.
     visible: isOpen && typeof entry.term?.visible === 'boolean' ? entry.term.visible : undefined,
+    // Sur quelles machines de rendu ; absent : fermée, ou hors d'un terminal connu.
+    renders: isOpen ? rendersOf(entry.term, machine) : undefined,
     // Comment la rejoindre sur sa machine ; null : fermée, ou hors d'un terminal connu.
     terminal: isOpen ? joinOf(entry.term?.join) : null,
     // La version du mod qu'elle a chargée ; null : fermée, ou un mod d'avant la 0.69.0.
     mod: isOpen && typeof entry.mod === 'string' && MOD_VERSION.test(entry.mod) ? entry.mod : null,
   }
+}
+
+// Les machines de rendu d'une session ouverte : dans tmux, celles de ses clients attachés (« ? » pour un
+// client sans YAH_RENDU), rendues par l'adaptateur ; hors tmux, sa propre machine quand sa fenêtre existe.
+// undefined : l'adaptateur ne la situe pas. Un nom hors de la forme d'une machine devient « ? ».
+export function rendersOf(term: Place | undefined, machine: string): string[] | undefined {
+  if (!term?.join) return undefined
+  if (term.join.kind !== 'tmux') return term.visible ? [machine] : []
+  if (!Array.isArray(term.renders)) return undefined
+  return [...new Set(term.renders.map(one => (typeof one === 'string' && MACHINE.test(one) ? one : '?')))].slice(0, MAX_RENDERS)
 }
 
 // Ce que l'adaptateur de terminal a rendu, cru dans sa forme seulement.
@@ -653,7 +668,7 @@ async function snapshotOf($: any, now: number) {
     (Number(a.session.closedAt !== null) - Number(b.session.closedAt !== null)) || b.session.at - a.session.at
   const sorted = (await entries($))
     .filter(one => typeof one.sid === 'string' && SID.test(one.sid) && time(one.at) !== null)
-    .map(entry => ({ entry, session: sessionOf(entry, now) }))
+    .map(entry => ({ entry, session: sessionOf(entry, now, Y.config!.machine) }))
     .sort(order)
   const lastClosed = new Map<string, (typeof sorted)[number]>()
   for (const one of sorted) {
@@ -1661,8 +1676,9 @@ async function syncTexts($: any, held: Held, now: number) {
 }
 
 // ---------- Écrire dans yah ----------
-// Une session écrit un texte par l'outil role (texts.ts), sous le verrou de la machine : le cache prend
-// aussitôt la version écrite. Toujours sous le rôle de la session, s'il en a un.
+// Une session écrit sa situation (situation.ts) aux anciennes routes des textes, sous le verrou de la
+// machine : le cache prend aussitôt la version écrite. Les fiches, les briefs, les en cours et les rôles
+// s'écrivent aux routes des acteurs et des projets (actors.ts). Toujours sous le rôle de la session, s'il en a un.
 
 export type Written = { doc: Doc } | { conflict: Doc | undefined }
 
@@ -1671,13 +1687,18 @@ const LOCK_POLL_MS = 200
 
 // Le verrou de la machine, attendu LOCK_TRIES × LOCK_POLL_MS au plus : un cycle le tient quelques secondes.
 async function waitLock<T>($: any, work: (held: Held) => Promise<T>): Promise<T> {
-  if (!(await readyClient($))) throw new Error(`client yah absent ou refusé sur cette machine${Y.told ? ` (${Y.told})` : ''} : rien n'est écrit.`)
+  await needClient($)
   for (let n = 0; n < LOCK_TRIES; n++) {
     const done = await withLock($, async held => ({ value: await work(held) }), false)
     if (done) return done.value
     await $.clock.sleep(LOCK_POLL_MS)
   }
   throw new Error(`la synchro yah de cette machine tient le verrou depuis ${(LOCK_TRIES * LOCK_POLL_MS) / 1000} s : rien n'est écrit, réessaie dans un moment.`)
+}
+
+// Le client yah prêt, sinon une erreur qui dit pourquoi rien n'est écrit.
+export async function needClient($: any) {
+  if (!(await readyClient($))) throw new Error(`client yah absent ou refusé sur cette machine${Y.told ? ` (${Y.told})` : ''} : rien n'est écrit.`)
 }
 
 async function readyClient($: any) {
@@ -1691,8 +1712,7 @@ function urlOf(group: string, kind: Kind, name: string) {
 }
 
 // Ce que yah répond à une écriture refusée, en clair.
-function writeRefusal(reply: Reply, kind: Kind) {
-  if (reply.status === 403 && kind === 'chantier') return 'yah ne prend le chantier que d\'un rôle manager du groupe (403)'
+function writeRefusal(reply: Reply) {
   return `yah refuse (${reply.status} : ${detailOf(reply)})`
 }
 
@@ -1700,7 +1720,7 @@ function writeRefusal(reply: Reply, kind: Kind) {
 async function fetchDoc($: any, texts: Texts, group: string, kind: Kind, name: string, held: Held): Promise<Doc | undefined> {
   const reply = await call($, 'GET', urlOf(group, kind, name), { held })
   if (reply.status === 404) return undefined
-  if (reply.status !== 200) throw new Error(`GET ${urlOf(group, kind, name)} : ${writeRefusal(reply, kind)}`)
+  if (reply.status !== 200) throw new Error(`GET ${urlOf(group, kind, name)} : ${writeRefusal(reply)}`)
   return takeDoc($, texts, reply.body)
 }
 
@@ -1714,39 +1734,10 @@ export async function yahPut($: any, group: string, kind: Kind, name: string, bo
       const headers: Record<string, string> = expected ? { 'If-Match': `"${expected}"` } : { 'If-None-Match': '*' }
       const reply = await call($, 'PUT', urlOf(group, kind, name), { body: { body }, headers, isWrite: true, signAs, held, isForbiddenAnswer: true })
       if (reply.status === 412) return { conflict: await fetchDoc($, texts, group, kind, name, held) }
-      if (reply.status !== 200) throw new Error(writeRefusal(reply, kind))
+      if (reply.status !== 200) throw new Error(writeRefusal(reply))
       // yah répond sans le corps : c'est celui qui vient d'être écrit.
       const doc = await takeDoc($, texts, { ...reply.body, body })
       if (!doc) throw new Error(`PUT ${urlOf(group, kind, name)} : réponse inattendue : ${detailOf(reply)}`)
-      return { doc }
-    } finally {
-      await saveTexts($, texts)
-    }
-  })
-}
-
-// La version que yah tient à l'instant, entrée dans le cache ; undefined s'il n'en a pas.
-export async function yahFresh($: any, group: string, kind: Kind, name: string): Promise<Doc | undefined> {
-  return waitLock($, async held => {
-    const texts = await loadTexts($)
-    try {
-      return await fetchDoc($, texts, group, kind, name, held)
-    } finally {
-      await saveTexts($, texts)
-    }
-  })
-}
-
-// Une version « supprimée » (archiver un rôle), sur expected.
-export async function yahDelete($: any, group: string, kind: Kind, name: string, expected: number): Promise<Written> {
-  return waitLock($, async held => {
-    const texts = await loadTexts($)
-    try {
-      const reply = await call($, 'DELETE', urlOf(group, kind, name), { headers: { 'If-Match': `"${expected}"` }, isWrite: true, held, isForbiddenAnswer: true })
-      if (reply.status === 412) return { conflict: await fetchDoc($, texts, group, kind, name, held) }
-      if (reply.status !== 200) throw new Error(writeRefusal(reply, kind))
-      const doc = await takeDoc($, texts, { ...reply.body, deleted: true })
-      if (!doc) throw new Error(`DELETE ${urlOf(group, kind, name)} : réponse inattendue : ${detailOf(reply)}`)
       return { doc }
     } finally {
       await saveTexts($, texts)
@@ -1813,15 +1804,3 @@ async function syncWorkFolders($: any, texts: Texts) {
   }
 }
 
-// Le texte de la dernière version vivante d'un texte supprimé, d'après son historique ; undefined sans elle.
-export async function yahLastLive($: any, group: string, kind: Kind, name: string): Promise<string | undefined> {
-  return waitLock($, async held => {
-    const history = await call($, 'GET', `${urlOf(group, kind, name)}/history`, { held })
-    if (history.status !== 200 || !Array.isArray(history.body?.versions)) throw new Error(`GET ${urlOf(group, kind, name)}/history : ${writeRefusal(history, kind)}`)
-    const live = history.body.versions.find((one: any) => !one?.deleted && Number.isSafeInteger(one?.version))
-    if (!live) return undefined
-    const version = await call($, 'GET', `${urlOf(group, kind, name)}/versions/${live.version}`, { held })
-    if (version.status !== 200 || typeof version.body?.body !== 'string') throw new Error(`GET ${urlOf(group, kind, name)}/versions/${live.version} : ${writeRefusal(version, kind)}`)
-    return plainText(version.body.body)
-  })
-}

@@ -10,8 +10,9 @@
 // visible : la session est sous les yeux de la personne (tmux : un client attaché à sa session ;
 // kitty : sa fenêtre existe) ; absent, l'adaptateur ne le sait pas.
 // join : comment rejoindre la session sur sa machine, publié dans yah (terminal).
+// renders : les machines de rendu des clients tmux attachés (leur YAH_RENDU, « ? » sans elle) ; absent hors tmux.
 export type Join = { kind: 'tmux'; session: string } | { kind: 'kitty'; listen: string; window: number }
-export type Place = { place: unknown; window: string; order: number; visible?: boolean; join?: Join }
+export type Place = { place: unknown; window: string; order: number; visible?: boolean; join?: Join; renders?: string[] }
 export type Entry = {
   sid: string; name?: string; role?: string; group?: string; cwd: string
   profile: string; transcript: string; term?: Place; at: number; busy: boolean; closedAt?: number

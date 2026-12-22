@@ -2,7 +2,6 @@ import { archivedRoles, focusGroup, roleDoc, roles } from './cards'
 import { loadGroups, supervisorOf } from './groups'
 import { entries, isAlive } from './registry'
 import { G, ROLE_TOOL, S, ASK_TOOL, WRITE_TOOL } from './state'
-import { groupDoc, originOf } from './store'
 import type { Directory, Entry, Role } from './state'
 import { key } from './util'
 import { askContext } from './context'
@@ -49,8 +48,6 @@ async function buildDirectory($: any): Promise<{ directory: Directory | null; re
   const mine = all.filter(one => one.group === group && one.path !== S.fiche?.path)
   const own = (await loadGroups($)).find(one => one.name === group)
   const about = own?.about ?? ''
-  const described = own && about ? await groupDoc($, group, 'description') : undefined
-  const origin = described ? originOf(described) : ''
   if (!mine.length && !about) return { directory: null, reports: 0 }
   // Le superviseur de la session, même hors du groupe (transverse, autre groupe).
   const bossName = await supervisorOf($, S.fiche?.name)
@@ -67,10 +64,10 @@ async function buildDirectory($: any): Promise<{ directory: Directory | null; re
   const body: string[] = []
   for (const [title, list] of sections) if (list.length) body.push(`## ${title}\n${(await directoryLines($, list, false)).join('\n')}`)
   const text = `# Annuaire des rôles du groupe « ${group} »\n` +
-    `(les autres sessions de ton groupe, par leur rôle, rangées d'après l'arbre du groupe ; écris-leur avec l'outil ${WRITE_TOOL}. ` +
+    `(les autres sessions de ton groupe, par leur rôle, rangées d'après l'organigramme du groupe (le manager de chaque rôle) ; écris-leur avec l'outil ${WRITE_TOOL}. ` +
     `Leur état et les rôles des autres groupes : outil ${ROLE_TOOL}, paramètre « search » ; une fiche entière : paramètre « read ». ` +
-    `Fiches, description et chantier vivent dans yah, pas dans des fichiers : on les change par l'outil ${ROLE_TOOL}, edit ou write.)\n\n` +
-    [about && `## Le groupe « ${group} »${origin ? ` (description : ${origin})` : ''}\n${about}`, ...body].filter(Boolean).join('\n\n')
+    `Fiches, brief et en cours vivent dans yah, pas dans des fichiers : on les change par l'outil ${ROLE_TOOL}, edit ou write ; un rôle se déplace par move.)\n\n` +
+    [about && `## Le groupe « ${group} »\n${about}`, ...body].filter(Boolean).join('\n\n')
   // Renvoyé seulement quand ce texte change : la description, l'arbre, la liste des rôles ou leur phrase.
   return { directory: { path: `yah://${group}/annuaire`, text, signature: text }, reports: reports.length }
 }

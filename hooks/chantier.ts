@@ -5,11 +5,12 @@ import type { Chantier, Group } from './state'
 import { key } from './util'
 import { askContext } from './context'
 
-// ---------- Chantier du groupe ----------
-// Le chantier facultatif d'un groupe, que yah tient : ce que le groupe a en cours (priorités,
-// décisions récentes, qui fait quoi). Non vide, il est envoyé comme consigne à toutes les sessions
-// du groupe, quel que soit leur dossier, et renvoyé quand il change. Seuls les managers du groupe
-// (« (manager) » dans l'arbre) l'écrivent, par l'outil role : yah refuse les autres.
+// ---------- En cours du groupe ----------
+// L'en cours facultatif d'un groupe, que yah tient : son cap, ses priorités, ses décisions récentes.
+// Non vide, il est envoyé comme consigne à toutes les sessions du groupe, quel que soit leur dossier,
+// et renvoyé quand il change. Seuls les managers du groupe (un rôle qui a des rôles actifs sous lui, ou
+// qui n'a aucun manager) l'écrivent, par l'outil role : yah refuse les autres. Pendant la bascule de
+// l'étape 2, yah le sert encore sous le nom de chantier (/sync) : c'est ce document qui est lu ici.
 
 async function groupNamed($: any, name: string): Promise<Group | undefined> {
   return (await loadGroups($)).find(one => key(one.name) === key(name))
@@ -32,7 +33,7 @@ function when(ms: number) {
 }
 
 function holders(managers: string[]) {
-  if (!managers.length) return 'aucun manager dans l\'arbre du groupe : aucune session ne le modifie'
+  if (!managers.length) return 'aucun manager dans le groupe : aucune session ne le modifie'
   return managers.length === 1 ? `tenu par ${quoted(managers)} ; seul ce rôle le modifie` : `tenu par ${quoted(managers)} ; seuls ces rôles le modifient`
 }
 
@@ -49,8 +50,8 @@ async function readChantier($: any): Promise<Chantier | null> {
   if (signature === G.chantier?.signature) return G.chantier
   const body = doc.body.trim()
   if (!body) return { path, text: '', signature }
-  const text = `# Chantier en cours du groupe « ${name} »\n` +
-    `(${originOf(doc)}${doc.at ? `, ${when(doc.at)}` : ''} ; ${holders(managers)} ; il vit dans yah, pas dans un fichier, et se change par l'outil ${ROLE_TOOL}, edit « ${name}/chantier »)\n\n${body}`
+  const text = `# En cours du groupe « ${name} »\n` +
+    `(${originOf(doc)}${doc.at ? `, ${when(doc.at)}` : ''} ; ${holders(managers)} ; il vit dans yah, pas dans un fichier, et se change par l'outil ${ROLE_TOOL}, edit « ${name}/en cours »)\n\n${body}`
   return { path, text, signature }
 }
 

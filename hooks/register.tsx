@@ -9,14 +9,14 @@ import { MAIL_HEAD, WAKE, closeMail, defaultMaxOpen, readMail, refreshMail, send
 import { isStopping } from './open'
 import { inboxDir, machineName, writeEntry } from './registry'
 import { archivedTasks, managedTasks, syncRoleTasks } from './yah'
-import { archiveRole, chooseRole, currentRoleText, ficheText, managedRole, readRoleTasks, refreshFiche, rolesText, takeRole } from './roles'
+import { archiveRole, chooseRole, currentRoleText, ficheText, managedRole, moveRole, readRoleTasks, refreshFiche, rolesText, takeRole } from './roles'
 import { G, ROLE_TOOL, S, T, ASK_TOOL, TASK_TOOL, WRITE_TOOL, type Task } from './state'
 import { SITUATION_HELP, situationReminder, situationTool, situationsText } from './situation'
 import { statusRow, showStatus } from './status'
 import { MINE_SHOWN, commentTask, personSays, refreshTasks, signalWaiting, taskOwner, tasksPath, tasksReminder, todoTool, turnEnds, turnTakes } from './tasks'
 import { NO_ANSWER, bandAct, taskTool } from './person'
 import { where } from './terminal'
-import { adoptGroup, editText, readText, writeText } from './texts'
+import { adoptGroup, editText, readText, setFolder, writeText } from './texts'
 import { tick } from './tick'
 import { checkMemory, memoryDir, memoryReport, type MemoryReport } from './memory'
 import { clip, hhmm, key, launchArgs, plain } from './util'
@@ -960,18 +960,21 @@ async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'role') {
       checkParams(e, ASK_TOOL, ['action', 'id', 'subject', 'text', 'options', 'kind', 'about'])
       return { result: await taskTool($, e) }
     }
-    checkParams(e, ROLE_TOOL, ['name', 'search', 'read', 'write', 'edit', 'text', 'version', 'group', 'old_text', 'new_text', 'tasks', 'etat', 'archive', 'unarchive', 'adopt', 'unadopt'])
+    checkParams(e, ROLE_TOOL, ['name', 'search', 'read', 'write', 'edit', 'text', 'version', 'group', 'manager', 'after', 'old_text', 'new_text', 'move', 'folder', 'tasks', 'etat', 'archive', 'unarchive', 'adopt', 'unadopt'])
+    const place = { group: e.group === undefined ? undefined : String(e.group), manager: e.manager === undefined ? undefined : String(e.manager), after: e.after === undefined ? undefined : String(e.after) }
     if (e.search !== undefined) return { result: await searchRoles($, String(e.search)) }
     if (e.read !== undefined) return { result: await readText($, String(e.read)) }
     if (e.write !== undefined) {
       if (typeof e.text !== 'string') throw new Error('write : il faut text, le texte entier.')
       if (e.version !== undefined && !Number.isSafeInteger(e.version)) throw new Error('version : un nombre, celui que read donne.')
-      return { result: await writeText($, String(e.write), e.text, e.version, e.group === undefined ? undefined : String(e.group)) }
+      return { result: await writeText($, String(e.write), e.text, e.version, place) }
     }
     if (e.edit !== undefined) {
       if (typeof e.old_text !== 'string' || typeof e.new_text !== 'string') throw new Error('edit : il faut old_text et new_text.')
       return { result: await editText($, String(e.edit), e.old_text, e.new_text) }
     }
+    if (e.move !== undefined) return { result: await moveRole($, String(e.move), place) }
+    if (e.folder !== undefined) return { result: await setFolder($, place.group, String(e.folder)) }
     if (e.adopt !== undefined) return { result: await adoptGroup($, String(e.adopt), true) }
     if (e.unadopt !== undefined) return { result: await adoptGroup($, String(e.unadopt), false) }
     if (e.tasks !== undefined) return { result: await readRoleTasks($, String(e.tasks)) }
@@ -1101,7 +1104,8 @@ export const register: Register = on => {
       isDeferred: false,
       description: 'Les rôles des sessions du poste : prendre le sien (name), chercher qui tient quoi (search), lire les tâches d\'un exécutant (tasks, pour un manager), l\'état de tout son arbre sans interrompre personne (etat, pour un manager). '
         + 'Les fiches de rôle et les textes des groupes vivent dans yah, pas dans des fichiers : les lire (read), les changer (edit : un passage ; write : tout le texte, ou un texte neuf). '
-        + 'Un texte se désigne par « <rôle> » (sa fiche) ou « <groupe>/<texte> » : description (l\'arbre des rôles et ce qui est donné à tout le groupe), chantier (managers seuls), fiche (du groupe). '
+        + 'Un texte se désigne par « <rôle> » (sa fiche) ou « <groupe>/<texte> » : brief (ce qui est donné à tout le groupe), en cours (cap et priorités, managers seuls). '
+        + 'L\'organigramme se déduit du manager de chaque rôle : un rôle se déplace ou se range par move ; est manager un rôle qui a des rôles actifs sous lui, ou qui n\'en a aucun au-dessus. '
         + 'Sans nom : le rôle en place et les fiches disponibles. Avec un nom : prend ce rôle ; changer de rôle demande l\'accord de la personne. '
         + 'Fiche absente : l\'outil dit comment la créer, à rédiger avec la personne avant de l\'écrire.',
       inputSchema: {
@@ -1116,8 +1120,12 @@ export const register: Register = on => {
           write: { type: 'string', description: 'Au lieu de prendre un rôle : écrit tout ce texte (text), sur la version lue (version) ; sans version, crée un texte neuf' },
           text: { type: 'string', description: 'write : le texte entier' },
           version: { type: 'number', description: 'write : la version lue par read, que ton texte remplace ; absente pour un texte neuf' },
-          group: { type: 'string', description: 'write d\'une fiche neuve : son groupe (« _ » : transverse) ; défaut, celui de la session' },
-          tasks: { type: 'string', description: 'Au lieu de prendre un rôle : la liste de tâches de ce rôle, en lecture seule. Réservé au manager d\'un groupe (« (manager) » dans son arbre), pour un rôle sous lui dans l\'arbre, directement ou non' },
+          group: { type: 'string', description: 'write d\'une fiche neuve, move : le groupe du rôle (« _ » : transverse ; défaut, celui de la session) ; folder : le groupe' },
+          manager: { type: 'string', description: 'write d\'une fiche neuve, move : le rôle au-dessus de lui (« » : aucun)' },
+          after: { type: 'string', description: 'write d\'une fiche neuve, move : le rôle du même groupe qui le précède dans l\'ordre d\'affichage (« » : le premier)' },
+          move: { type: 'string', description: 'Au lieu de prendre un rôle : déplace ou range ce rôle (group, manager, after : ce qui change)' },
+          folder: { type: 'string', description: 'Au lieu de prendre un rôle : le dossier de travail du groupe (group), un chemin sous /data ; « » le retire' },
+          tasks: { type: 'string', description: 'Au lieu de prendre un rôle : la liste de tâches de ce rôle, en lecture seule. Réservé à un manager, pour un rôle sous lui, directement ou non' },
           etat: { type: 'string', description: 'Au lieu de prendre un rôle : l\'état des rôles sous toi dans l\'arbre, toutes machines, en un appel (vide : tous ; un nom : ce rôle, ou le tien) : session ouverte ou fermée, machine, lettres en attente, tâches, et la situation que chacune écrit (outil task, action situation). Réservé au manager pour les autres rôles' },
           archive: { type: 'string', description: 'Au lieu de prendre un rôle : archive ce rôle sur toutes les machines (la personne confirme) ; sa session ne s\'ouvre plus, ne se réveille plus, ne reçoit plus de messages ; yah garde sa fiche' },
           unarchive: { type: 'string', description: 'Au lieu de prendre un rôle : remet ce rôle archivé en service (la personne confirme)' },

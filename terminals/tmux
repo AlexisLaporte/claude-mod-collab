@@ -8,7 +8,9 @@ onglet kitty chacune. Un nom ne garde que lettres, chiffres, espace, - et _
 (accents ôtés) ; un nom déjà pris reçoit « 2 », « 3 »…
 
   where   la session tourne dans tmux ($TMUX, $TMUX_PANE) : sa fenêtre tmux ;
-          « window » est sa session tmux, « join » son nom (tmux attach -t).
+          « window » est sa session tmux, « join » son nom (tmux attach -t),
+          « renders » les machines de rendu de ses clients attachés (leur
+          YAH_RENDU, « ? » pour un client qui n'en a pas).
   close   ferme la fenêtre tmux de la session (sa session tmux avec, si elle
           n'en avait pas d'autre).
   open    une session tmux par onglet demandé, sur le serveur tmux de « near »
@@ -68,6 +70,28 @@ def server_up(socket):
     return subprocess.run(command, capture_output=True).returncode == 0
 
 
+RENDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
+
+
+def render_of(pid):
+    """La machine de rendu d'un client tmux : son YAH_RENDU, « ? » s'il n'en a pas ou qu'il est illisible."""
+    try:
+        environ = open(f"/proc/{pid}/environ", "rb").read().split(b"\0")
+    except OSError:
+        return "?"
+    for line in environ:
+        if line.startswith(b"YAH_RENDU="):
+            value = line[len(b"YAH_RENDU="):].decode("utf-8", "replace")
+            return value if RENDER.fullmatch(value) else "?"
+    return "?"
+
+
+def renders(socket, session):
+    """Les machines de rendu des clients attachés à la session tmux, dédoublonnées, dans l'ordre."""
+    pids = [one for one in tmux(socket, "list-clients", "-t", session, "-F", "#{client_pid}").split("\n") if one.strip().isdigit()]
+    return list(dict.fromkeys(render_of(pid) for pid in pids))
+
+
 def where():
     value, pane = os.environ.get("TMUX"), os.environ.get("TMUX_PANE")
     if not value or not pane:
@@ -78,8 +102,9 @@ def where():
     place = {"socket": socket, "server": server, "started": start, "session": session, "window": window}
     # Visible : un client tmux est attaché à sa session (un onglet de Kitty VPS, par exemple).
     # join : comment la rejoindre sur la machine (tmux attach -t <nom>), publié dans yah.
+    # renders : les machines de rendu des clients attachés (YAH_RENDU de chacun, « ? » sans elle).
     print(json.dumps({"place": place, "window": f"tmux:{socket}#{start}#{session}", "order": int(index), "visible": int(attached) > 0,
-                      "join": {"kind": "tmux", "session": name}}))
+                      "join": {"kind": "tmux", "session": name}, "renders": renders(socket, session)}))
 
 
 def close(place):
