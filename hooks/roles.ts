@@ -12,6 +12,7 @@ import { moveTasksToRole, refreshTasks } from './tasks'
 import { key } from './util'
 import { roleReservedElsewhere } from './yah'
 import { askContext } from './context'
+import { nameAfterRoleChange } from './identity'
 import { modelFor } from './models'
 
 // ---------- Rôles ----------
@@ -111,8 +112,10 @@ export async function refreshFiche($: any) {
 
 // Donne le rôle (déjà vérifié) à la session ; son nom ne change pas.
 async function setRole($: any, role: string) {
+  const before = S.fiche?.name
   S.role = role
   S.fiche = await readFiche($, role)
+  nameAfterRoleChange(before)
   await moveTasksToRole($)
   await writeEntry($)
   await showStatus($)

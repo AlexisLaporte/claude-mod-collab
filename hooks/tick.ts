@@ -1,6 +1,6 @@
 import { measureMemory } from './memory'
 import { refreshDirectory } from './directory'
-import { adoptSession, retryForkRole, syncGroup } from './identity'
+import { adoptSession, nameAfterRole, retryForkRole, syncGroup } from './identity'
 import { drainWaiting, leftoverList } from './drain'
 import { chime } from './chime'
 import { followState, wakeMarkPath, writeEntry } from './registry'
@@ -77,6 +77,7 @@ async function tickSteps($: any) {
     S.term = await where($).catch(() => S.term)
     S.termAt = now
     if (!S.pendingName) S.name = (await lastTitle($, S.transcript, CHUNK)) ?? S.name
+    await nameAfterRole($, now)
   }
   await step($, 'refreshFiche')
   await refreshFiche($)

@@ -2,7 +2,7 @@ import { isTransverse, readFiche } from './cards'
 import { claimPath, entryPath, isAlive, readEntry, writeEntry } from './registry'
 import { G, S } from './state'
 import { showStatus } from './status'
-import { CHUNK, argAfter, lastTitle, launchArgs, readJson, writeAtomic } from './util'
+import { CHUNK, argAfter, key, lastTitle, launchArgs, readJson, writeAtomic } from './util'
 import { askContext } from './context'
 
 // ---------- Identité : nom, rôle et groupe de la session ----------
@@ -144,4 +144,41 @@ export async function adoptSession($: any, sid: string) {
   if (old && !old.closedAt && old.pid === S.pid) await writeAtomic($, entryPath(left), JSON.stringify({ ...old, closedAt: await $.clock.now() }))
   S.heldBy = undefined
   await askContext($)
+}
+
+// ---------- Le nom de la session : celui de son rôle ----------
+// Claude Code tient le nom de la session et sa source dans sessions/<pid>.json : « user » (donné
+// par la personne, /rename), « auto » (tiré de la conversation) ou « derived » (tiré de la machine).
+// Le téléphone et la liste des sessions de claude.ai le montrent.
+async function engineName($: any): Promise<{ name: unknown; source: unknown } | undefined> {
+  if (!S.pid || !S.configDir) return undefined
+  const entry = await readJson($, `${S.configDir}/sessions/${S.pid}.json`)
+  return entry && typeof entry === 'object' ? { name: entry.name, source: entry.nameSource } : undefined
+}
+
+// Une session qui tient un rôle porte le nom du rôle, tel que l'annuaire l'écrit, à la place d'un
+// nom tiré de la conversation ou de la machine ; un nom donné par la personne reste, et une source
+// absente ou inconnue ne change rien. Le renommage part session libre (pendingName, tick.ts), et
+// chaque session attend un délai tiré au hasard : rechargé, le mod renommerait sinon toutes les
+// sessions de la machine au même battement.
+const ROLE_NAME_SPREAD_MS = 150000
+let roleNameFrom: number | undefined
+export async function nameAfterRole($: any, now: number) {
+  const wanted = S.fiche?.name
+  if (!wanted || S.pendingName || S.isOneShot) return
+  roleNameFrom ??= now + Math.floor(Math.random() * ROLE_NAME_SPREAD_MS)
+  if (now < roleNameFrom) return
+  const engine = await engineName($)
+  if (!engine || (engine.source !== 'auto' && engine.source !== 'derived') || engine.name === wanted) return
+  S.pendingName = wanted
+  S.renameAt = undefined
+}
+
+// La session change de rôle : un nom qui était celui de l'ancien rôle, même donné par la personne,
+// devient celui du nouveau.
+export function nameAfterRoleChange(before: string | undefined) {
+  const after = S.fiche?.name
+  if (!before || !after || key(before) === key(after) || key(S.name ?? '') !== key(before)) return
+  S.pendingName = after
+  S.renameAt = undefined
 }
