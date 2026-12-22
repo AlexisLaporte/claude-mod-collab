@@ -1,7 +1,7 @@
 import type { Task, TaskList, TaskPriority } from './state'
 
 // ---------- Files des tâches ----------
-// Décision d'Alexis du 21/12 : les tâches à faire d'un rôle sont rangées dans deux files ordonnées,
+// Décision du 21/12 : les tâches à faire d'un rôle sont rangées dans deux files ordonnées,
 // now (se fait dans l'ordre ; la première est en cours) et later (attend un geste explicite de la
 // session, de son manager ou de la personne). Rien ne bascule de soi-même. Une tâche portée par une
 // personne (owner) n'est dans aucune file. Une tâche fermée quitte la liste à la fin du tour qui la

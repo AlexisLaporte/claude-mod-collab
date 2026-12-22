@@ -76,11 +76,11 @@ export type Task = {
   // Une demande tapée par la personne, dans une session qui tient un rôle : le numéro de son fil dans yah
   // (canal invite), clos par la fin du tour qui y répond (invite.ts).
   thread?: number
-  // Décisions d'Alexis du 21/12 : la priorité, l'échéance (AAAA-MM-JJ) et le renvoi vers la source
+  // Décisions du 21/12 : la priorité, l'échéance (AAAA-MM-JJ) et le renvoi vers la source
   // (https://, une issue GitHub, une page de documentation), lus sans recopier la source ; owner, une personne
   // qui porte la tâche, suivie par ce rôle (hors des files) ; closedAt, la fin ou l'abandon.
   priority?: TaskPriority; due?: string; ref?: string; owner?: string; closedAt?: number
-  // Une demande qui bloque son auteur (blocking) ; une priorité d'Alexis (starred, l'étoile ★).
+  // Une demande qui bloque son auteur (blocking) ; une priorité de la personne (starred, l'étoile ★).
   blocking?: boolean; starred?: boolean
   // Ce que yah en dit (threads.ts, Header) : ce qui presse, le jour où elle revient seule, ses rappels.
   urgency?: Urgency; returnsOn?: string; reminders?: string[]
@@ -100,7 +100,7 @@ export type TaskPriority = (typeof PRIORITIES)[number]
 // fait dans l'ordre, sa première est en cours ; later attend un geste qui la passe en now.
 export type TaskList = { next: number; tasks: Task[]; unseen?: number[]; now: number[]; later: number[] }
 // La ligne sous l'invite (status.tsx).
-export type Status = { role?: string; group?: string; warn?: string; memory?: string; mail?: string; mod?: string }
+export type Status = { role?: string; group?: string; watched?: string; warn?: string; memory?: string; mail?: string; mod?: string }
 
 // Les outils du mod.
 export const WRITE_TOOL = 'send'

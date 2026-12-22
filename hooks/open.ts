@@ -1,15 +1,11 @@
 import { archivedOf } from './cards'
 import { findDirGroup, groupOfRole } from './groups'
 import { entries, isAlive, who } from './registry'
-import { S } from './state'
 import type { Entry } from './state'
 import { terminal } from './terminal'
 
 // ---------- Ouvrir, aller, fermer ----------
 
-function quoted(text: string) {
-  return `'${text.replace(/'/g, `'\\''`)}'`
-}
 
 function resumeCommand(entry: Entry) {
   return `claude --resume ${entry.sid}`

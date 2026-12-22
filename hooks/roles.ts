@@ -88,7 +88,7 @@ function newGroupOf(all: Role[]): string {
   return focusGroup(all) ?? S.dirGroup ?? S.group ?? TRANSVERSE
 }
 
-// Le modèle de yah (GET /models) qui porte le dernier mot du nom d'un rôle (« ol ship » : ship), à lire
+// Le modèle de yah (GET /models) qui porte le dernier mot du nom d'un rôle (« api ship » : ship), à lire
 // avant d'écrire sa fiche ; undefined sans modèle de ce nom, ou yah injoignable : le texte s'en passe.
 async function modelFor($: any, role: string): Promise<string | undefined> {
   const last = key(role.trim().split(/\s+/).at(-1) ?? '')

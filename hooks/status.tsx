@@ -1,4 +1,5 @@
 import { archivedNamed, titleOf } from './cards'
+import { isWatched } from './screens'
 import { readReleve } from './store'
 import { twinLabel, twinOf } from './twins'
 import { L, S } from './state'
@@ -9,11 +10,12 @@ import { modStatus } from './version'
 
 // ---------- Ligne sous l'invite ----------
 
-// La ligne sous l'invite : le rôle et le groupe de la session, et une alerte
+// La ligne sous l'invite : le rôle et le groupe de la session, son écran quand le site de yah le regarde, et une alerte
 // (rôle archivé, fiche introuvable, rôle tenu par une autre session). Les sessions qui
 // attendent la personne sont signalées par les titres d'onglets du terminal.
 export async function showStatus($: any) {
   const next: Status = { group: S.group }
+  if (await isWatched($).catch(() => false)) next.watched = 'écran regardé sur le site de yah'
   if (S.fiche) {
     const title = titleOf(S.fiche)
     next.role = `${key(title) === key(S.fiche.name) ? title : `${title} (${S.fiche.name})`}${S.fiche.isManager ? ' · manager' : ''}`
@@ -42,6 +44,7 @@ export function statusRow($: any, e: any) {
   const items: any[] = []
   if (L.status.role) items.push(<Text key="role"><Text dimColor>rôle </Text><Text bold>{L.status.role}</Text></Text>)
   if (L.status.group) items.push(<Text key="group"><Text dimColor>groupe </Text>{L.status.group}</Text>)
+  if (L.status.watched) items.push(<Text key="watched" color="warning">◉ {L.status.watched}</Text>)
   if (L.status.warn) items.push(<Text key="warn" color="warning">⚠ {L.status.warn}</Text>)
   if (L.status.mail) items.push(<Text key="mail" color="warning">✉ {L.status.mail}</Text>)
   if (L.status.memory) items.push(<Text key="memory" color="warning">⚠ {L.status.memory}</Text>)

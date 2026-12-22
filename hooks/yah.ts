@@ -436,7 +436,7 @@ function utf8Length(text: string) {
 // ---------- HTTP ----------
 
 // Le rôle de la session pour Yah-Role, encodé en pourcent (UTF-8) : un en-tête ne porte que de
-// l'ASCII, et yah le décode (« clin données » part en « clin%20donn%C3%A9es »).
+// l'ASCII, et yah le décode (« api données » part en « api%20donn%C3%A9es »).
 function headerRole(): string | undefined {
   return S.role && SHORT.test(S.role) ? encodeURIComponent(S.role) : undefined
 }

@@ -1,7 +1,7 @@
 // ---------- L'urgence d'une tâche, et la session à l'arrêt ----------
-// Décision d'Alexis (n° 119880) : la couleur dit l'urgence, rouge (high), orange (medium), sinon gris.
+// La couleur dit l'urgence : rouge (high), orange (medium), sinon gris.
 // yah la calcule (urgency de chaque en-tête, yah/agenda.py) et le mod la montre telle quelle, sans la
-// recalculer (Alexis : « nombre de jours = ça doit être piloté par yah cloud ça »). La couleur n'est
+// recalculer : la règle vit dans yah seul. La couleur n'est
 // jamais seule à le dire : la priorité, « bloque », l'échéance et le jour où elle revient sont écrits.
 // Une session au repos depuis 10 minutes au moins, dont la tâche en cours n'est pas close, est « à
 // l'arrêt » : elle l'a peut-être oubliée. Pas quand elle attend : une demande de son rôle ouverte à la

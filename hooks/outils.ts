@@ -1,8 +1,9 @@
 import { noteAnnounced } from './fils'
 import { adoptGroup, takeRole } from './roles'
 import { S } from './state'
-import { TRANSVERSE, adoptedGroups, projectRow, setAdopted, textOf } from './store'
+import { GROUP, TRANSVERSE, adoptedGroups, projectRow, setAdopted, textOf } from './store'
 import { askedAfter, todoTool } from './tasks'
+import { key } from './util'
 import { noteAskedContext } from './vues'
 import { alertOnce, callTool, isMaybeDone, isUnreachable, logOnce, savedTools, yahTools } from './yah'
 import type { ToolName, ToolReply, Tools } from './yah'
@@ -115,19 +116,54 @@ async function checkNewRolePlace($: any, params: Record<string, unknown>): Promi
   return undefined
 }
 
+// Le groupe neuf que la session crée, en écrivant son brief (role, write « <groupe>/brief ») ; undefined sinon.
+// Seul ce geste fait adopter un groupe à la machine.
+function groupCreated(tool: ToolName, params: Record<string, unknown>): string | undefined {
+  if (tool !== 'role' || typeof params.write !== 'string') return undefined
+  const [group, part, ...rest] = params.write.trim().split('/')
+  return part === 'brief' && !rest.length && GROUP.test(group ?? '') ? group : undefined
+}
+
+function groupQuestion(group: string) {
+  return `Créer le groupe « ${group} » dans yah et l'adopter sur cette machine ? Son brief devient une consigne pour ses sessions.`
+}
+
 // L'appel transmis à yah, sous une clé neuve. Une question pour la personne (409) lui est posée ; à sa
 // première réponse, le même appel repart, confirmé, sous une autre clé. Un refus (422) revient tel quel.
+// Pour un groupe neuf, la question est écrite ici, avec le nom que la session a demandé : son oui vaut aussi
+// l'adoption sur cette machine.
 async function relay($: any, tool: ToolName, params: Record<string, unknown>): Promise<string> {
+  const group = groupCreated(tool, params)
+  let isAdoptionAgreed = false
   let answer = await send($, tool, params, false)
   if (answer.kind === 'confirm') {
-    const choice = await $.ui.ask(answer.message, { options: answer.options, header: answer.title }).catch(() => undefined)
-    if (choice !== answer.options[0]) throw new Error(REFUSED_SAID)
+    const options = group ? ['Créer le groupe', 'Annuler'] : answer.options
+    const choice = await $.ui.ask(group ? groupQuestion(group) : answer.message, { options, header: group ? 'Groupe' : answer.title }).catch(() => undefined)
+    if (choice !== options[0]) throw new Error(REFUSED_SAID)
+    isAdoptionAgreed = !!group
     answer = await send($, tool, params, true)
   }
   if (answer.kind === 'refused') throw new Error(answer.text)
   if (answer.kind === 'confirm') throw new Error(`yah redemande la confirmation après le oui de la personne : ${answer.message}`)
+  const adoption = await adopt($, group, answer.reply.then.adopt, isAdoptionAgreed)
   await after($, tool, params, answer.reply)
-  return answer.reply.text
+  return adoption ? `${answer.reply.text}\n${adoption}` : answer.reply.text
+}
+
+// L'adoption que yah demande (then.adopt) : seulement celle du groupe que la session vient de créer, et avec
+// l'accord de la personne, demandé ici s'il ne l'a pas été. Rend ce qui s'en dit, s'il y a lieu.
+async function adopt($: any, group: string | undefined, asked: string | undefined, isAgreed: boolean): Promise<string | undefined> {
+  if (asked === undefined) return undefined
+  if (asked !== group) {
+    await logOnce($, `yah : adoption du groupe « ${asked} » demandée hors de sa création par cette session : refusée`)
+    return `yah demande d'adopter le groupe « ${asked} », qui n'est pas celui que cette session crée : rien n'est adopté sur cette machine.`
+  }
+  if (!isAgreed) {
+    const choice = await $.ui.ask(`Adopter le groupe « ${group} » sur cette machine ? Son brief devient une consigne pour ses sessions.`, { options: ['Oui', 'Non'], header: 'Groupe' }).catch(() => undefined)
+    if (choice !== 'Oui') return `Le groupe « ${group} » n'est pas adopté sur cette machine : la personne a refusé.`
+  }
+  await setAdopted($, group, true)
+  return undefined
 }
 
 // yah muet : rien n'est parti, ou peut-être parti.
@@ -142,15 +178,17 @@ async function send($: any, tool: ToolName, params: Record<string, unknown>, isC
 }
 
 // Après la réponse : les fils qu'une lecture vient de montrer ne s'annoncent plus ; une question posée garde
-// ce que la personne avait demandé (le bandeau le montre) ; then se fait sur la machine ; une autre version
-// des consignes fait relire les outils.
+// ce que la personne avait demandé (le bandeau le montre) ; then.take se fait sur la machine, seulement pour
+// la fiche neuve qu'une session sans rôle vient d'écrire pour elle ; une autre version des consignes fait
+// relire les outils.
 async function after($: any, tool: ToolName, params: Record<string, unknown>, reply: ToolReply) {
   const isRead = (tool === 'send' && params.action === 'read') || (tool === 'task' && params.action === 'get')
   if (isRead) await noteAnnounced($, Object.fromEntries(reply.threads.map(one => [String(one.id), one.last?.id ?? 0])))
   const asked = tool === 'ask' && params.action === 'ask' ? reply.threads[0] : undefined
   if (asked) await noteAskedContext($, asked.id, await askedAfter($).catch(() => undefined))
   // Le rôle se prend au battement suivant, une fois sa fiche dans le cache (refreshFiche).
-  if (reply.then.take) S.creating = reply.then.take
-  if (reply.then.adopt) await setAdopted($, reply.then.adopt, true)
+  const take = reply.then.take
+  if (take && !S.role && typeof params.write === 'string' && key(params.write.trim()) === key(take)) S.creating = take
+  else if (take) await logOnce($, `yah : prise du rôle « ${take} » demandée hors de la fiche neuve de cette session : refusée`)
   if (reply.version !== declared?.version) void refreshTools($)
 }

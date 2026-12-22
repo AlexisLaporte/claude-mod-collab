@@ -28,7 +28,7 @@ export type Header = {
   assignee: string | null; status: ThreadStatus | null; queue: Queue | null; rank: number | null
   priority: Priority | null; blocking: boolean; due: string | null; ref: string | null; owner: string | null
   options: string[] | null; about: string | null
-  // Une priorité d'Alexis (l'étoile ★), qu'elle seule retire, sur le site ; un yah plus ancien ne la
+  // Une priorité de la personne (l'étoile ★), qu'elle seule retire, sur le site ; un yah plus ancien ne la
   // rend pas : absente vaut faux.
   starred?: boolean
   // Ses rappels (des jours, triés), le jour où elle revient seule en tête de « maintenant », et ce qui
@@ -142,10 +142,20 @@ export function wakeCause(actor: string, headers: Iterable<Header>): Header | un
   return causes.sort(wakeOrder)[0]
 }
 
-// La machine d'où le bandeau vaut la personne sur ce fil (règle de yah) : celle de la session qui lui a
-// passé la demande, sinon celle qui a ouvert le fil.
-export function bandMachine(thread: Thread): string | null {
-  const isPersons = thread.assignee === PERSON
-  const asking = thread.messages.filter(one => one.id === thread.id || (isPersons && one.kind === 'passee')).at(-1)
-  return asking?.machine ?? null
+// Où le bandeau vaut la personne sur ce fil : sur la machine qui a ouvert le fil (machine), si aucune autre ne
+// lui a passé la demande (passedBy : la première qui l'a fait) ; ailleurs, la page /boite. Plus stricte que la
+// règle d'avant de yah (la machine de la dernière session qui lui a passé la demande, sinon celle qui a ouvert
+// le fil) : ce qu'elle admet, les deux règles l'admettent. Un passage dont on ne sait pas à qui il est allé
+// compte comme passé à la personne.
+export type BandPlace = { machine: string | null; passedBy?: string }
+
+export function bandPlace(thread: Thread): BandPlace {
+  const machine = thread.messages.find(one => one.id === thread.id)?.machine ?? null
+  const passer = thread.messages.find(one => one.kind === 'passee' && one.machine !== machine && isPassedToPerson(one, thread))
+  return passer ? { machine, passedBy: passer.machine ?? '?' } : { machine }
+}
+
+function isPassedToPerson(message: Message, thread: Thread): boolean {
+  const to = (message.detail as { to?: unknown } | null)?.to
+  return typeof to === 'string' ? key(to) === PERSON : thread.assignee === PERSON
 }

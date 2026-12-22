@@ -2,9 +2,9 @@ import { atom, read, update } from 'claude-code'
 import { forPerson, noteAnnounced, newsLine } from './fils'
 import { S, T } from './state'
 import type { Task, TaskStatus } from './state'
-import { bandMachine, viewsOf } from './threads'
-import type { Header, Message, Thread } from './threads'
-import { NAME_MAX, SUBJECT_MAX, clip, oneLine, plainText } from './util'
+import { bandPlace, viewsOf } from './threads'
+import type { BandPlace, Header, Message, Thread } from './threads'
+import { NAME_MAX, SUBJECT_MAX, clip, oneLine } from './util'
 import { PERSON, ThreadRefused, alert, boitePage, closeThread, isUnanswered, reflect, unreflect, logOnce, mailPause, threadHeaders, writeThread, yahThreadRead, yahThreads } from './yah'
 
 // ---------- Les fils à l'écran ----------
@@ -17,7 +17,7 @@ import { PERSON, ThreadRefused, alert, boitePage, closeThread, isUnanswered, ref
 // au moment de la relève (upTo de la réponse : yah la refuse si un autre a écrit depuis) et la machine
 // d'où le bandeau vaut la personne : relevés à part (le bandeau n'en a que l'en-tête), gardés tant que
 // le fil ne bouge pas.
-const bodies = new Map<number, { last: number; text: string; machine: string | null }>()
+const bodies = new Map<number, { last: number; text: string; place: BandPlace }>()
 
 // Le numéro d'une demande tel que la personne le voit : « n° » et ses trois derniers chiffres, ceux
 // qu'elle dit à la session (« termine 852 » ; outils task, ask et send). Entier quand une autre demande
@@ -63,13 +63,18 @@ function asTask(one: Header, status: TaskStatus): Task {
 }
 
 // Ce qui empêche la personne de répondre d'ici, dit à la place des boutons ; undefined : elle le peut.
-function heldOf(one: Header, body: { machine: string | null } | undefined, waiting: BandGesture | undefined): string | undefined {
+function heldOf(one: Header, body: { place: BandPlace } | undefined, waiting: BandGesture | undefined): string | undefined {
   if (waiting) return `Ta réponse « ${clip(waiting.said, 80)} » n'est pas encore partie : yah ne répond pas. Elle repart seule.`
   if (!body) return 'Texte en cours de relève : un instant.'
-  if (body.machine === S.machine) return undefined
-  return one.kind === 'info'
-    ? `Écrite depuis la machine ${body.machine ?? '?'} : « Lu » sur ${boitePage()}.`
-    : `Posée depuis la machine ${body.machine ?? '?'} : réponds sur ${boitePage()}.`
+  return elsewhere(body.place, one.kind === 'info')
+}
+
+// Le bandeau ne vaut pas la personne sur ce fil depuis cette machine (bandPlace) : où répondre ; undefined, ici.
+function elsewhere(place: BandPlace, isInfo: boolean): string | undefined {
+  const gesture = isInfo ? '« Lu »' : 'réponds'
+  if (place.passedBy) return `Passée à toi depuis la machine ${place.passedBy} : ${gesture} sur ${boitePage()}.`
+  if (place.machine === S.machine) return undefined
+  return `${isInfo ? 'Écrite' : 'Posée'} depuis la machine ${place.machine ?? '?'} : ${gesture} sur ${boitePage()}.`
 }
 
 // Ce que l'affichage montre d'un rôle : ses tâches en « maintenant » (hors demandes tapées, qui sont le
@@ -114,7 +119,7 @@ export async function fetchBandBodies($: any) {
   if (!wanted.length) return
   const found = await yahThreads($, wanted.slice(0, 50).map(one => one.id))
   for (const one of found) {
-    bodies.set(one.id, { last: one.messages.at(-1)?.id ?? one.id, text: bandText(one), machine: bandMachine(one) })
+    bodies.set(one.id, { last: one.messages.at(-1)?.id ?? one.id, text: bandText(one), place: bandPlace(one) })
   }
 }
 
@@ -201,9 +206,8 @@ export async function bandAct($: any, id: number, answer: string | undefined) {
   // Le texte montré, et le dernier message qu'il couvre : la réponse ne couvre que lui.
   const body = bodies.get(id)
   if (!body) throw new Error(`Le texte du ${shortNumber(id)} n'est pas encore relevé : réessaie dans un instant.`)
-  // yah n'admet le bandeau que sur la machine de la session qui a passé la demande à la personne, sinon
-  // celle qui a ouvert le fil.
-  if (body.machine !== S.machine) throw new Error(`Posée depuis la machine ${body.machine ?? '?'} : réponds sur ${boitePage()}.`)
+  const refused = elsewhere(body.place, header.kind === 'info')
+  if (refused) throw new Error(refused)
   if ((await read($, pendingBand)).some(one => one.id === id)) throw new Error(`Ta réponse au ${shortNumber(id)} attend encore yah : elle repart seule.`)
   const base = { id, key: crypto.randomUUID(), at: await $.clock.now(), subject: oneLine(header.subject, SUBJECT_MAX), upTo: body.last }
   // Le bouton choisi, par sa place parmi ceux que le bandeau montre.
