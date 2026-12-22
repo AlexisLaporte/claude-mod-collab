@@ -1479,22 +1479,26 @@ export const register: Register = (on, options) => {
     T.bandRequest = (e as any).requestId
     const text = task ? bandText(task) : undefined
     const today = dayOf(await $.clock.now())
-    // Repliée : les tâches au-delà des MINE_SHOWN premières, leur nombre, et celles en rouge, pour qu'une
-    // urgente ne disparaisse pas sous « +N » ; puis le nombre des autres files.
-    const hidden = T.isUnfolded ? [] : T.mine.slice(MINE_SHOWN)
+    // Repliée : les MINE_SHOWN premières tâches en cours ; sans tâche en cours, celles de « plus tard »,
+    // sous leur titre. Au-delà, leur nombre, et celles en rouge, pour qu'une urgente ne disparaisse pas
+    // sous « +N » ; puis le nombre des autres files.
+    const isLaterShown = !T.isUnfolded && !T.mine.length && T.later.length > 0
+    const shown = isLaterShown ? T.later : T.mine
+    const hidden = T.isUnfolded ? [] : shown.slice(MINE_SHOWN)
     const hiddenUrgent = hidden.filter(one => urgencyOf(one, today) === 'high').length
     const others = T.isUnfolded ? [] : [
-      hidden.length ? `+${hidden.length} maintenant` : '',
+      hidden.length ? `+${hidden.length} ${isLaterShown ? 'plus tard' : 'maintenant'}` : '',
       T.news.length ? `${T.news.length} ${T.news.length > 1 ? 'nouvelles' : 'nouvelle'}` : '',
-      T.later.length ? `${T.later.length} plus tard` : '',
+      T.later.length && !isLaterShown ? `${T.later.length} plus tard` : '',
       T.awaited.length ? `${T.awaited.length} j'attends` : '',
     ].filter(Boolean)
     return (
       <Box flexDirection="column">
         {hasTasks() && <Text dimColor>Ce que la session fait · {TASKS_KEY} : {T.isUnfolded ? 'replier' : 'tout voir'} · {OVERVIEW_KEY} : ouvrir</Text>}
         {stalledLine($, e)}
-        {T.isUnfolded ? unfoldedLines($, e, today) : T.mine.slice(0, MINE_SHOWN).map((one, at) => (
-          <Text key={`mine:${one.id}`} wrap="truncate-end"><Text dimColor>{at ? '○' : '◐'} </Text>{numberOf($, e, one.id)} {taskMarks($, e, one, today)}<Text dimColor>{clip(one.subject, 150)}</Text></Text>
+        {isLaterShown && <Text dimColor>Rien en cours · plus tard ({T.later.length})</Text>}
+        {T.isUnfolded ? unfoldedLines($, e, today) : shown.slice(0, MINE_SHOWN).map((one, at) => (
+          <Text key={`folded:${one.id}`} wrap="truncate-end"><Text dimColor>{isLaterShown ? ' ' : at ? '○' : '◐'} </Text>{numberOf($, e, one.id)} {taskMarks($, e, one, today)}<Text dimColor>{clip(one.subject, 150)}</Text></Text>
         ))}
         {others.length > 0 && (
           <Text>
