@@ -4,18 +4,18 @@ import { focusGroup, isTransverse, roleLabel, roles, rolesOf, titleOf } from './
 import { refreshChantier } from './chantier'
 import { refreshDirectory, searchRoles } from './directory'
 import { findDirGroup } from './groups'
-import { groupOf, loadIdentity, syncGroup } from './identity'
-import { MAIL_HEAD, WAKE, closeMail, defaultMaxOpen, readMail, refreshMail, sendMail, threshold, wakeOf } from './mail'
+import { groupOf, loadIdentity } from './identity'
+import { LINE_HEAD } from './fils'
+import { WAKE, defaultMaxOpen, threshold } from './wake'
+import { askTool, sendTool, taskTool, viewsText } from './outils'
+import { NO_ANSWER, bandAct, commentThread, noteCompacted, noteStart, noteTurnEnd } from './vues'
+import { etatText } from './etat'
 import { isStopping } from './open'
-import { inboxDir, machineName, writeEntry } from './registry'
-import { archivedTasks, managedTasks, syncRoleTasks } from './yah'
-import { archiveRole, chooseRole, currentRoleText, ficheText, managedRole, moveRole, readRoleTasks, refreshFiche, rolesText, takeRole } from './roles'
+import { machineName, writeEntry } from './registry'
+import { archiveRole, chooseRole, currentRoleText, ficheText, managedRole, moveRole, refreshFiche, rolesText, takeRole } from './roles'
 import { G, ROLE_TOOL, S, T, ASK_TOOL, TASK_TOOL, WRITE_TOOL, type Task } from './state'
-import { SITUATION_HELP, situationReminder, situationTool, situationsText } from './situation'
 import { statusRow, showStatus } from './status'
-import { MINE_SHOWN, commentTask, personSays, refreshTasks, signalWaiting, taskOwner, tasksPath, tasksReminder, todoTool, turnEnds, turnTakes } from './tasks'
-import { NO_ANSWER, bandAct, taskTool } from './person'
-import { where } from './terminal'
+import { MINE_SHOWN, commentTask, personSays, rereadDone, signalWaiting, todoTool, turnEnds, turnTakes } from './tasks'
 import { adoptGroup, editText, readText, setFolder, writeText } from './texts'
 import { tick } from './tick'
 import { checkMemory, memoryDir, memoryReport, type MemoryReport } from './memory'
@@ -221,6 +221,11 @@ function paneMove($: any, pane: PaneId, step: number) {
 // champ de cette question, ou, sans id, dans celui de l'élément choisi ; la vue sans le clavier le
 // redemande, ce que Claude Code n'accorde que depuis une invite vide.
 async function bandRespond($: any, id: number | undefined) {
+  const held = id === undefined ? undefined : T.band.find(one => one.id === id)?.held
+  if (held) {
+    $.ui.toast(held)
+    return
+  }
   const at = id === undefined ? -1 : T.band.findIndex(one => one.id === id)
   if (at >= 0) {
     T.bandAt = at
@@ -289,6 +294,11 @@ async function bandCancel($: any) {
 // Répondre, écarter ou « Lu » : la réponse part à la session. La vue passe à la suivante,
 // et se ferme une fois plus rien en attente ni à relire.
 async function bandAnswer($: any, id: number, answer: string | undefined) {
+  const held = T.band.find(one => one.id === id)?.held
+  if (held) {
+    $.ui.toast(held)
+    return
+  }
   try {
     await bandAct($, id, answer)
   } catch (err: any) {
@@ -304,10 +314,22 @@ async function bandAnswer($: any, id: number, answer: string | undefined) {
   focusPane($, BAND_PANE)
 }
 
+// Une réponse à relire, lue : elle quitte la vue d'ensemble, qui se ferme si plus rien n'attend.
+async function rereadAnswer($: any, id: number) {
+  try {
+    await rereadDone($, id)
+  } catch (err: any) {
+    $.ui.toast(err?.message ?? String(err))
+    return
+  }
+  if (!T.band.length && !T.reread.length) await $.ui.close({ id: BAND_PANE })
+}
+
 // Le commentaire sur une tâche de la session, depuis son panneau : il part à la session, la tâche reste ouverte.
 async function paneComment($: any, id: number, text: string) {
   try {
-    await commentTask($, id, text)
+    if (S.role) await commentThread($, id, text)
+    else await commentTask($, id, text)
   } catch (err: any) {
     $.ui.toast(err?.message ?? String(err))
     return
@@ -337,6 +359,7 @@ function answerDigits(task: Task) {
 
 // L'aide du champ de réponse, et de la vue sur une question : « 1, 2 ou 9 : ce bouton (champ vide) ; … ».
 function answerHelp(task: Task) {
+  if (task.held) return task.held
   return `${answerDigits(task)} : ce bouton (champ vide) ; sinon ta réponse, puis Entrée`
 }
 
@@ -351,6 +374,7 @@ function digitAction($: any, task: Task, digit: number, isBig: boolean): (() => 
     const following = T.band[(T.band.findIndex(one => one.id === task.id) + 1) % T.band.length]!
     return async () => (isBig ? paneSelect($, BAND_PANE, { key: `band:${following.id}`, task: following, kind: 'band' }) : bandNext($))
   }
+  if (task.held) return undefined
   // Toujours là : la personne peut ne pas répondre ; la session l'apprend et ne repose pas la question.
   if (digit === 9) return () => bandAnswer($, task.id, task.status === 'to_you' ? NO_ANSWER : undefined)
   const label = digit >= 1 ? bandChoices(task)[digit - 1] : undefined
@@ -382,9 +406,20 @@ const ANSWER_ROWS = 2
 // (pas dans la vue d'ensemble, déjà agrandie), « C. Annuler », « 7. Suivante » et « 9. Écarter » ; les
 // mêmes dans le bandeau et dans la vue d'ensemble (isBig), qui seule a le champ de réponse.
 function bandControls($: any, e: any, task: Task, isBig: boolean) {
-  const { Box, Button, Input } = $.ui.resolve(e)
+  const { Box, Button, Input, Text } = $.ui.resolve(e)
   const press = (digit: number) => () => void digitAction($, task, digit, isBig)?.()
   const field = answerKey(task.id)
+  // Pas de réponse possible d'ici : la raison, et de quoi passer ou refermer.
+  if (task.held) {
+    return [
+      <Text key="band:held" color="warning">{task.held}</Text>,
+      <Box key="band:buttons" flexWrap="wrap">
+        {!isBig && <Button key="band:big" hotkey="a" label="A. Agrandir" onPress={() => void toggleOverview($)} />}
+        <Button key="band:cancel" hotkey="c" label="C. Annuler" onPress={() => void bandCancel($)} />
+        {T.band.length > 1 && <Button key="band:next" hotkey="7" label="7. Suivante" onPress={press(7)} />}
+      </Box>,
+    ]
+  }
   return [
     <Box key="band:buttons" flexWrap="wrap">
       {bandChoices(task).map((label, at) => (
@@ -409,7 +444,7 @@ function rereadControls($: any, e: any, task: Task) {
   const { Box, Button } = $.ui.resolve(e)
   return (
     <Box key="reread:buttons" flexWrap="wrap">
-      <Button key={`reread:${task.id}:read`} hotkey="1" label="1. Lu" autoFocus onPress={() => void bandAnswer($, task.id, undefined)} />
+      <Button key={`reread:${task.id}:read`} hotkey="1" label="1. Lu" autoFocus onPress={() => void rereadAnswer($, task.id)} />
       <Button key="reread:cancel" hotkey="c" label="C. Annuler" onPress={() => void bandCancel($)} />
     </Box>
   )
@@ -925,40 +960,23 @@ async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'role') {
   if (!S.isStarted) return { deny: 'Le mod collab redémarre : réessaie dans quelques secondes.' }
   try {
     if (tool === 'send') {
-      checkParams(e, WRITE_TOOL, ['action', 'to', 'kind', 'subject', 'message', 'reply_to', 'id', 'wake'])
-      const action = String(e.action ?? 'send')
-      if (action !== 'send') {
-        for (const field of ['to', 'kind', 'subject', 'message', 'reply_to', 'wake']) if (e[field] !== undefined) throw new Error(`${field} : seulement pour l'action send.`)
-        if (action === 'read') return { result: await readMail($, e.id) }
-        if (action === 'close' || action === 'withdraw') return { result: await closeMail($, e.id, action) }
-        throw new Error(`Action inconnue « ${action} » : send, read, close, withdraw.`)
-      }
-      if (e.id !== undefined) throw new Error('id : pour les actions read, close et withdraw ; une réponse se donne avec reply_to.')
-      return { result: await sendMail($, { to: String(e.to ?? ''), kind: e.kind, subject: e.subject, text: e.message, wake: wakeOf(e.wake), replyTo: e.reply_to }) }
+      checkParams(e, WRITE_TOOL, ['action', 'to', 'to_group', 'to_all', 'kind', 'subject', 'message', 'reply_to', 'blocking', 'priority', 'about', 'due', 'ref', 'id', 'ids'])
+      return { result: await sendTool($, e) }
     }
     if (tool === 'task') {
-      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result', 'priority', 'due', 'ref', 'text', 'queue', 'at', 'owner', 'role', 'since', 'until'])
-      if (e.action === 'situation') {
-        if (e.role !== undefined) throw new Error('role : la situation est la tienne.')
-        return { result: await situationTool($, e.text === undefined ? undefined : String(e.text)) }
+      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result', 'priority', 'due', 'ref', 'queue', 'at', 'owner', 'assignee', 'blocking', 'role', 'since', 'until'])
+      const { tool: _t, tool_use_id: _u, agentId: _a, requestMeta: _m, ...params } = e
+      // Une session sans rôle n'a pas de fils : sa liste reste sur le poste.
+      if (!S.role) {
+        for (const field of ['assignee', 'blocking', 'role', 'since', 'until']) if (e[field] !== undefined) throw new Error(`${field} : pour une session qui tient un rôle (/role <nom>).`)
+        return { result: await todoTool($, params) }
       }
-      if (e.text !== undefined) throw new Error('text : seulement pour l\'action situation.')
-      if ((e.since !== undefined || e.until !== undefined) && e.action !== 'archive') throw new Error('since, until : seulement pour l\'action archive.')
-      if (e.action === 'archive') {
-        const isOwn = e.role === undefined || (!!S.role && key(String(e.role)) === key(S.role))
-        if (isOwn && !S.role) throw new Error('archive : une session sans rôle n\'a pas de liste dans yah.')
-        const role = isOwn ? S.role! : await managedRole($, String(e.role), 'Lecture', 'role')
-        return { result: await archivedTasks($, role, e.since === undefined ? undefined : String(e.since), e.until === undefined ? undefined : String(e.until)) }
-      }
-      if (e.role !== undefined && !(S.role && key(String(e.role)) === key(S.role))) {
-        const { role: _, ...rest } = e
-        return { result: await managedTasks($, await managedRole($, String(e.role), 'Écriture', 'role'), rest) }
-      }
-      return { result: await todoTool($, e) }
+      return { result: await taskTool($, params) }
     }
     if (tool === 'ask') {
-      checkParams(e, ASK_TOOL, ['action', 'id', 'subject', 'text', 'options', 'kind', 'about'])
-      return { result: await taskTool($, e) }
+      checkParams(e, ASK_TOOL, ['action', 'id', 'subject', 'text', 'options', 'about', 'blocking', 'priority', 'kind'])
+      const { tool: _t, tool_use_id: _u, agentId: _a, requestMeta: _m, ...params } = e
+      return { result: await askTool($, params) }
     }
     checkParams(e, ROLE_TOOL, ['name', 'search', 'read', 'write', 'edit', 'text', 'version', 'group', 'manager', 'after', 'old_text', 'new_text', 'move', 'folder', 'tasks', 'etat', 'archive', 'unarchive', 'adopt', 'unadopt'])
     const place = { group: e.group === undefined ? undefined : String(e.group), manager: e.manager === undefined ? undefined : String(e.manager), after: e.after === undefined ? undefined : String(e.after) }
@@ -977,8 +995,8 @@ async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'role') {
     if (e.folder !== undefined) return { result: await setFolder($, place.group, String(e.folder)) }
     if (e.adopt !== undefined) return { result: await adoptGroup($, String(e.adopt), true) }
     if (e.unadopt !== undefined) return { result: await adoptGroup($, String(e.unadopt), false) }
-    if (e.tasks !== undefined) return { result: await readRoleTasks($, String(e.tasks)) }
-    if (e.etat !== undefined) return { result: await situationsText($, String(e.etat)) }
+    if (e.tasks !== undefined) return { result: await viewsText($, await managedRole($, String(e.tasks), 'Lecture', 'tasks')) }
+    if (e.etat !== undefined) return { result: await etatText($, String(e.etat)) }
     if (e.archive !== undefined) return { result: await archiveRole($, String(e.archive), true) }
     if (e.unarchive !== undefined) return { result: await archiveRole($, String(e.unarchive), false) }
     return { result: await takeRole($, String(e.name ?? '')) }
@@ -1061,11 +1079,10 @@ export const register: Register = on => {
     S.isBackground = (await $.env.get('CLAUDE_CODE_SESSION_KIND')) === 'bg'
     WAKE.maxOpen = threshold('SESSION_WAKE_MAX_OPEN', await $.env.get('SESSION_WAKE_MAX_OPEN'), await defaultMaxOpen($))
     WAKE.minFreeGb = threshold('SESSION_WAKE_MIN_FREE_GB', await $.env.get('SESSION_WAKE_MIN_FREE_GB'), 4)
-    const background = (await $.env.get('SESSION_WAKE_BACKGROUND')) ?? 'on'
-    if (background !== 'on' && background !== 'off') throw new Error(`SESSION_WAKE_BACKGROUND=${background} : on ou off`)
-    WAKE.isBackgroundOn = background === 'on'
     await loadIdentity($, sid, transcript)
     S.isStarted = true
+    // L'ouverture ou la reprise de la session (pas un rechargement du mod) : le rappel des tâches est dû.
+    if (!S.isOneShot) await noteStart($)
     S.group = groupOf()
     await $.command.register({ name: 'role', description: 'Cette session et son rôle : la fiche, le groupe, les consignes reçues, la mémoire ; /role <nom> pour prendre un rôle', argumentHint: '<nom>' })
     await $.command.register({ name: 'attend', description: `Vue d'ensemble : ce qui t'attend, avec un champ pour répondre, et les réponses à relire (aussi ${OVERVIEW_KEYS})` })
@@ -1076,26 +1093,30 @@ export const register: Register = on => {
     await $.tool.register({
       name: 'send',
       isDeferred: false,
-      description: 'Écrit à une autre session Claude Code, sur n\'importe quelle machine, désignée par son rôle (l\'identifiant de sa fiche, celui de l\'annuaire), ou, pour une session sans rôle, par son identifiant (ses 8 premiers caractères, que montre son /role), même fermée : '
-        + 'le message passe par yah et attend dans sa boîte. Selon le réglage de la personne, il lui arrive comme un tour dès qu\'elle est libre, ou il lui est d\'abord annoncé (sorte, expéditrice, sujet) et elle le lit quand elle le décide ; en pause, rien ne devient un tour. '
-        + 'kind dit ce que c\'est : tache (une nouvelle tâche pour elle), bloque (tu es bloquée et tu l\'attends), fait (un travail fini), info, reponse (la réponse à un message reçu, avec reply_to, sans to). subject : la ligne que l\'annonce montre. '
-        + 'wake rouvre une session fermée de cette machine pour qu\'elle le reçoive tout de suite : "tab" dans un onglet de la fenêtre de son groupe' + (WAKE.isBackgroundOn ? ', "background" en arrière-plan sans fenêtre (une tâche ponctuelle : compte rendu, brouillon)' : '') + ' ; au-delà de ' + WAKE.maxOpen + ' sessions ouvertes ou sous ' + WAKE.minFreeGb + ' Go de mémoire libre, le réveil est remis à plus tard et part seul dès que le poste repasse sous ces seuils. Réveillée, elle se referme seule après 30 min sans activité si personne ne la reprend : ne réveille que pour un travail qui ne peut pas attendre. '
+      description: 'Écrit à une autre session Claude Code, désignée par son rôle (l\'identifiant de sa fiche, celui de l\'annuaire), sur n\'importe quelle machine, même fermée : '
+        + 'yah le garde, et sa machine la rouvre pour une demande. kind dit ce que c\'est : demande (un travail ; son porteur la range, puis la clôt avec un résultat que tu reçois ; '
+        + 'blocking si tu ne peux plus avancer sans elle) ou info (à lire). reply_to écrit dans un fil existant (une réponse, une précision), sans kind ni to. subject : la ligne que l\'annonce montre. '
         + 'Écris le message nu, sans en-tête « X → Y » ni signature : le mod dit qui l\'envoie. '
-        + 'Ton courrier annoncé : action read (id) pour le lire ; close (id) ferme un message reçu devenu sans objet, withdraw (id) retire le tien encore ouvert. Pour la personne : l\'outil ' + ASK_TOOL + '. '
+        + 'Ce qui t\'arrive s\'annonce par une ligne, comme un tour ; action read (id, ou ids pour plusieurs) le lit et pose l\'accusé. Tes demandes et leurs suites : l\'outil ' + TASK_TOOL + '. Pour la personne : l\'outil ' + ASK_TOOL + '. '
         + 'À préférer à SendMessage dès que la destinataire peut être fermée.',
       inputSchema: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['send', 'read', 'close', 'withdraw'], description: 'Défaut : send' },
-          to: { type: 'string', description: 'send : rôle de la session destinataire (ex. « ol cto »), « rôle@machine », ou identifiant d\'une session sans rôle (ex. « 0c2908b1 ») ; jamais son nom, libre et changeant ; absent pour une réponse' },
-          kind: { type: 'string', enum: ['tache', 'bloque', 'fait', 'info', 'reponse'], description: 'send : la sorte du message' },
+          action: { type: 'string', enum: ['send', 'read'], description: 'Défaut : send' },
+          to: { type: 'string', description: 'send : le rôle destinataire (ex. « ol cto »), sans machine ; absent pour reply_to' },
+          to_group: { type: 'string', description: 'send, au lieu de to : un groupe ; une demande va alors à son manager' },
+          to_all: { type: 'boolean', description: 'send, au lieu de to : une info pour tous les rôles' },
+          kind: { type: 'string', enum: ['demande', 'info'], description: 'send : demande (un travail, que son porteur clôt) ou info (à lire)' },
           subject: { type: 'string', description: 'send : le sujet, en une ligne (120 caractères au plus), lisible sans le message' },
           message: { type: 'string', description: 'send : le message, lisible sans le contexte de cette session' },
-          reply_to: { type: 'number', description: 'send, kind reponse : le numéro du message auquel tu réponds (dans son en-tête)' },
-          id: { type: 'number', description: 'read, close, withdraw : le numéro du message' },
-          wake: WAKE.isBackgroundOn
-            ? { type: 'string', enum: ['tab', 'background'], description: 'Rouvrir la destinataire si elle est fermée : "tab" dans un onglet, "background" en arrière-plan (absent : non, elle lira à sa réouverture)' }
-            : { type: 'string', enum: ['tab'], description: 'Rouvrir la destinataire si elle est fermée, dans un onglet (absent : non, elle lira à sa réouverture)' },
+          reply_to: { type: 'number', description: 'send : écrit dans ce fil (son numéro, ou celui d\'un de ses messages), sans kind ni to' },
+          blocking: { type: 'boolean', description: 'send, demande : tu ne peux plus avancer sans elle' },
+          priority: { type: 'string', enum: ['P1', 'P2', 'P3'], description: 'send, demande : la priorité' },
+          about: { type: 'string', description: 'send, demande : une clé courte et stable du sujet (minuscules, chiffres, « . » et « - », 40 au plus) ; yah refuse une seconde demande ouverte de toi sur le même' },
+          due: { type: 'string', description: 'send, demande : l\'échéance, AAAA-MM-JJ' },
+          ref: { type: 'string', description: 'send, demande : le renvoi vers la source (URL https d\'une issue, d\'une page oto.now)' },
+          id: { type: 'number', description: 'read : le numéro du fil, ou d\'un de ses messages' },
+          ids: { type: 'array', items: { type: 'number' }, description: 'read : plusieurs numéros (50 au plus)' },
         },
       },
     })
@@ -1125,8 +1146,8 @@ export const register: Register = on => {
           after: { type: 'string', description: 'write d\'une fiche neuve, move : le rôle du même groupe qui le précède dans l\'ordre d\'affichage (« » : le premier)' },
           move: { type: 'string', description: 'Au lieu de prendre un rôle : déplace ou range ce rôle (group, manager, after : ce qui change)' },
           folder: { type: 'string', description: 'Au lieu de prendre un rôle : le dossier de travail du groupe (group), un chemin sous /data ; « » le retire' },
-          tasks: { type: 'string', description: 'Au lieu de prendre un rôle : la liste de tâches de ce rôle, en lecture seule. Réservé à un manager, pour un rôle sous lui, directement ou non' },
-          etat: { type: 'string', description: 'Au lieu de prendre un rôle : l\'état des rôles sous toi dans l\'arbre, toutes machines, en un appel (vide : tous ; un nom : ce rôle, ou le tien) : session ouverte ou fermée, machine, lettres en attente, tâches, et la situation que chacune écrit (outil task, action situation). Réservé au manager pour les autres rôles' },
+          tasks: { type: 'string', description: 'Au lieu de prendre un rôle : les quatre vues de ce rôle (outil task, list), en lecture seule. Réservé à un manager, pour un rôle sous lui, directement ou non' },
+          etat: { type: 'string', description: 'Au lieu de prendre un rôle : l\'état des rôles sous toi dans l\'arbre, toutes machines, en un appel (vide : tous ; un nom : ce rôle, ou le tien), tiré des fils : session ouverte ou fermée, machine, demande en cours, files, J\'attends avec leur ancienneté, dernières clôtures avec leur résultat. Réservé au manager pour les autres rôles' },
           archive: { type: 'string', description: 'Au lieu de prendre un rôle : archive ce rôle sur toutes les machines (la personne confirme) ; sa session ne s\'ouvre plus, ne se réveille plus, ne reçoit plus de messages ; yah garde sa fiche' },
           unarchive: { type: 'string', description: 'Au lieu de prendre un rôle : remet ce rôle archivé en service (la personne confirme)' },
           adopt: { type: 'string', description: 'Au lieu de prendre un rôle : adopte ce groupe de yah sur cette machine (la personne confirme) : ses rôles y deviennent disponibles, ses textes des consignes' },
@@ -1137,41 +1158,43 @@ export const register: Register = on => {
     await $.tool.register({
       name: 'task',
       isDeferred: false,
-      description: 'Tes tâches, en deux files remises sous tes yeux : now, que tu fais dans l\'ordre (la première est en cours), et later, qui attend qu\'on la passe en now (move) : toi, ton manager ou la personne, jamais d\'elle-même. '
-        + 'Celles de now s\'affichent au-dessus de l\'invite de la personne ; chaque message qu\'elle tape y entre comme demande, et se ferme seul à la fin du tour qui y répond. '
-        + 'Un travail qui dure : découpe-le en tâches (create), à l\'impératif et dans tes mots, puis ferme chacune : completed, ou dropped si tu y renonces ; fermée, elle quitte la liste à la fin du tour, et yah l\'archive. '
-        + 'Un engagement suivi ailleurs (une issue, une demande reçue d\'une session) : crée sa tâche avec son lien (ref) dès que tu le prends. Une tâche portée par une personne (owner) reste hors des files. '
-        + 'Ce que tu attends de la personne : l\'outil ' + ASK_TOOL + ', pas celui-ci. Manager : role, pour la liste d\'un rôle sous toi dans l\'organigramme. create, update, move, list, get ; archive : les tâches fermées sorties de la liste (since, until). ' + SITUATION_HELP,
+      description: 'Les demandes que ton rôle porte, et celles qu\'il attend, en quatre vues (list) : Nouvelles (arrivées et pas encore rangées, ou un message non lu), '
+        + 'Maintenant (dans l\'ordre, la première en cours), Plus tard (attend qu\'on la passe en maintenant : toi, ton manager ou la personne, jamais d\'elle-même), J\'attends (tes demandes chez un autre). '
+        + 'Ranger une Nouvelle, ou changer une place : move (queue, at). Un travail qui dure : découpe-le en tâches à toi (create), à l\'impératif et dans tes mots. '
+        + 'Clore : update, status completed avec result (ce qui est fait, avec le commit ou le lien), ou dropped avec la raison ; une demande reçue, sa clôture arrive à son auteur ; la tienne chez un autre, dropped la retire. '
+        + 'Passer à un autre rôle : update, assignee. Chaque message que la personne tape devient une demande en maintenant, close seule à la fin du tour qui y répond. '
+        + 'Un engagement suivi ailleurs (une issue) : ref. Une demande que tu suis pour une personne extérieure : owner (dans J\'attends). get lit un fil ; archive : tes demandes closes (since, until). '
+        + 'Manager : role, pour un rôle sous toi. Ce que tu attends de la personne : l\'outil ' + ASK_TOOL + '. Une session sans rôle garde une liste sur son poste.',
       inputSchema: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['create', 'update', 'move', 'list', 'get', 'archive', 'situation'], description: 'Défaut : list' },
-          id: { type: 'number', description: 'update, move, get : le numéro' },
+          action: { type: 'string', enum: ['list', 'get', 'create', 'update', 'move', 'archive'], description: 'Défaut : list' },
+          id: { type: 'number', description: 'get, update, move : le numéro' },
           subject: { type: 'string', description: 'create : la tâche en une ligne, à l\'impératif, lisible par la personne sans le fil' },
           description: { type: 'string', description: 'create : le détail, si besoin' },
-          status: { type: 'string', enum: ['pending', 'completed', 'dropped'], description: 'update : completed (faite), dropped (abandonnée), pending (rouverte, au bout de now)' },
+          status: { type: 'string', enum: ['completed', 'dropped', 'pending'], description: 'update : completed (faite), dropped (abandonnée, ou ta demande retirée), pending (rouverte)' },
+          result: { type: 'string', description: 'update, avec status : ce qui est fait (avec le commit ou le lien), ou pourquoi tu y renonces' },
           queue: { type: 'string', enum: ['now', 'later'], description: 'create (défaut now), move : la file' },
-          at: { type: 'number', description: 'create, move : la place dans la file, 1 pour la tête (now : la tâche en cours) ; absente, au bout' },
-          owner: { type: 'string', description: 'create, update : la personne qui porte la tâche, que tu suis (hors des files ; due : la date attendue ; vide le retire)' },
-          role: { type: 'string', description: 'Manager : le rôle sous toi dont tu lis ou changes la liste (dans yah) ; absent, la tienne' },
-          since: { type: 'string', description: 'archive : depuis ce jour, AAAA-MM-JJ' },
-          until: { type: 'string', description: 'archive : jusqu\'à ce jour compris, AAAA-MM-JJ' },
-          result: { type: 'string', description: 'update : ce qui a été fait, ou pourquoi tu y renonces' },
+          at: { type: 'number', description: 'create, move : la place dans la file, 1 pour la tête (now : la demande en cours) ; absente, au bout' },
           priority: { type: 'string', enum: ['P1', 'P2', 'P3', ''], description: 'create, update : la priorité (vide la retire)' },
           due: { type: 'string', description: 'create, update : l\'échéance, AAAA-MM-JJ (vide la retire)' },
           ref: { type: 'string', description: 'create, update : le renvoi vers la source (URL https d\'une issue GitHub, d\'une page oto.now), au lieu d\'en recopier le contenu (vide le retire)' },
-          text: { type: 'string', description: 'situation : ta situation, qui remplace la précédente ; absent, la rend' },
+          owner: { type: 'string', description: 'create, update : la personne extérieure pour qui tu la suis (vide le retire)' },
+          assignee: { type: 'string', description: 'update : passe la demande à ce rôle (elle y arrive en Nouvelles)' },
+          blocking: { type: 'boolean', description: 'update, ta demande chez un autre : tu ne peux plus avancer sans elle' },
+          role: { type: 'string', description: 'Manager : le rôle sous toi dont tu lis ou ranges les demandes ; absent, le tien' },
+          since: { type: 'string', description: 'archive : depuis ce jour, AAAA-MM-JJ (défaut : 7 jours)' },
+          until: { type: 'string', description: 'archive : jusqu\'à ce jour compris, AAAA-MM-JJ' },
         },
       },
     })
     await $.tool.register({
       name: 'ask',
       isDeferred: false,
-      description: 'Ce que tu veux de la personne sans t\'arrêter : une question qui peut attendre (ask, avec les 2 ou 3 réponses que tu proposes, la recommandée d\'abord), '
-        + 'ou ce qu\'elle doit lire et n\'a sans doute pas vu (tell : kind info, ou bloque si tu l\'attends pour avancer, ou fait pour un travail fini). Affiché dans un bandeau au-dessus de son invite et sur sa page /boite (téléphone compris) jusqu\'à ce qu\'elle y réponde, d\'un côté ou de l\'autre ; sa réponse t\'arrive comme un message. '
+      description: 'Ce que tu veux de la personne sans t\'arrêter : une question qui peut attendre (ask, avec les 2 ou 3 réponses que tu proposes, la recommandée d\'abord ; blocking si tu ne peux plus avancer sans elle), '
+        + 'ou ce qu\'elle doit lire et n\'a sans doute pas vu (tell). Affiché dans un bandeau au-dessus de son invite et sur sa page /boite (téléphone compris) jusqu\'à ce qu\'elle y réponde, d\'un côté ou de l\'autre ; sa réponse t\'arrive comme un tour. '
         + 'Une question ne se pose qu\'une fois : about, une clé stable de son sujet, fait refuser par yah une seconde question ouverte sur le même sujet. '
-        + 'Urgent, ou tu ne peux plus avancer sans elle : AskUserQuestion. Tes propres tâches : l\'outil ' + TASK_TOOL + '. '
-        + 'Pour une autre session : l\'outil ' + WRITE_TOOL + '. close : retirer ce qui n\'a plus lieu d\'être ; list : ce qui l\'attend.',
+        + 'Urgent, ou tu ne peux plus avancer sans elle : AskUserQuestion. Tes tâches : l\'outil ' + TASK_TOOL + '. Pour une autre session : l\'outil ' + WRITE_TOOL + '. close : retirer une question qui n\'a plus lieu d\'être ; list : ce qui l\'attend de toi.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1179,8 +1202,9 @@ export const register: Register = on => {
           subject: { type: 'string', description: 'ask, tell : le sujet, en une ligne' },
           text: { type: 'string', description: 'Lu par la personne hors contexte, au-dessus de son invite : des mots qu\'elle comprend sans le fil, sans jargon. ask : ta question ; tell : ce qu\'elle doit lire ; close : pourquoi, si utile' },
           options: { type: 'array', items: { type: 'string' }, description: 'ask : 2 ou 3 réponses courtes (80 caractères au plus), la recommandée d\'abord' },
-          kind: { type: 'string', enum: ['info', 'bloque', 'fait'], description: 'tell : info (défaut), bloque (tu l\'attends pour avancer), fait (un travail fini)' },
           about: { type: 'string', description: 'ask : une clé courte et stable du sujet (ex. « mise-en-ligne-0.63 » ; minuscules, chiffres, « . » et « - », 40 au plus)' },
+          blocking: { type: 'boolean', description: 'ask : tu ne peux plus avancer sans sa réponse' },
+          priority: { type: 'string', enum: ['P1', 'P2', 'P3'], description: 'ask : la priorité' },
           id: { type: 'number', description: 'close : le numéro' },
         },
       },
@@ -1196,7 +1220,7 @@ export const register: Register = on => {
   on('prompt.submit', async ($, e, next) => {
     S.doneAt = undefined
     S.askingSince = undefined
-    S.isMailTurn = MAIL_HEAD.test(String((e as any).text ?? ''))
+    S.isMailTurn = LINE_HEAD.test(String((e as any).text ?? ''))
     // Un tour de la personne : la session réveillée est reprise, elle reste ouverte.
     if (!S.isMailTurn) S.wokenAt = undefined
     const kind = (e as any).origin?.kind
@@ -1243,19 +1267,12 @@ export const register: Register = on => {
     await refreshFiche($)
     await refreshDirectory($)
     await refreshChantier($)
-    await refreshTasks($)
-    await refreshMail($)
-    // La fiche de la session, l'annuaire de son groupe, le chantier du groupe et ses tâches, chacun s'il existe.
+    // La fiche de la session, l'annuaire de son groupe et le chantier du groupe, chacun s'il existe. Les
+    // tâches et les fils n'y entrent plus : ils s'annoncent par une ligne, et un rappel (vues.ts).
     const added: { path: string; kind: 'user'; content: string }[] = []
     if (S.fiche) added.push({ path: S.fiche.path, kind: 'user', content: ficheText() })
     if (G.directory) added.push({ path: G.directory.path, kind: 'user', content: G.directory.text })
     if (G.chantier?.text) added.push({ path: G.chantier.path, kind: 'user', content: G.chantier.text })
-    if (T.tasksText) added.push({ path: tasksPath(taskOwner()).replace(/\.json$/, '.md'), kind: 'user', content: T.tasksText })
-    if (S.mailText) added.push({ path: `${inboxDir(S.sid)}/annonces.md`, kind: 'user', content: S.mailText })
-    const reminder = await situationReminder($).catch(() => undefined)
-    if (reminder) added.push({ ...reminder, kind: 'user' })
-    const tasksRecall = await tasksReminder($).catch(() => undefined)
-    if (tasksRecall) added.push({ ...tasksRecall, kind: 'user' })
     const below: readonly any[] = out.instructionFiles ?? e.instructionFiles ?? []
     const files = [...below.filter((one: any) => !added.some(mine => mine.path === one.path)), ...added]
     await recordContext($, injected, files).catch(() => undefined)
@@ -1294,7 +1311,7 @@ export const register: Register = on => {
       S.doneAt = e.reason === 'aborted' || S.isMailTurn ? undefined : await $.clock.now()
       S.lastTurnAt = await $.clock.now()
       // Une demande de prompt.context faite avant ce tour, et toujours sans appel à sa fin : un plugin
-      // placé avant le mod l'a sautée, et la session n'a reçu ni sa fiche, ni ses tâches, ni l'annuaire.
+      // placé avant le mod l'a sautée, et la session n'a reçu ni sa fiche ni l'annuaire.
       // Un tour sans demande ne dit rien : le moteur n'appelle prompt.context que sur demande.
       const wanted = S.contextWanted ?? 0
       const isCut = e.reason !== 'aborted' && wanted > 0 && wanted < T.turnStartAt && (S.contextAt ?? 0) < wanted
@@ -1316,7 +1333,16 @@ export const register: Register = on => {
       T.liveTurnAt = 0
       T.turnStartAt = 0
       await update($, personTurn, () => 0)
+      noteTurnEnd()
     }
+    return out
+  })
+
+  // Un résumé posé sur la conversation de la session (pas un précalcul, ni celle d'un sous-agent) :
+  // il efface les tâches qu'elle avait sous les yeux ; le rappel part à la fin du tour qui suit.
+  on('session.compact', async ($, e, next) => {
+    const out = await next(e)
+    if (e.agentId === undefined && e.trigger !== 'precompute' && !(out as any).skip) noteCompacted()
     return out
   })
 
@@ -1325,8 +1351,6 @@ export const register: Register = on => {
   // reste « perdue » : ouverte à l'arrêt, à rouvrir.
   on('session.end', async ($, e, next) => {
     const isShutdown = e.reason === 'other' && (await isStopping($))
-    // Les derniers changements de la liste du rôle partent avant la fermeture (l'autre machine la reprend).
-    await syncRoleTasks($, true).catch(() => undefined)
     await writeEntry($, isShutdown ? undefined : await $.clock.now()).catch(() => undefined)
     return next(e)
   })

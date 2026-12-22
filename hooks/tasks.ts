@@ -1,10 +1,11 @@
+import { closeTyped, openTyped, reopenTyped } from './invite'
+import { screenOf } from './vues'
 import { PRIORITIES, S, T, ASK_TOOL, TASK_TOOL } from './state'
-import type { Task, TaskCounts, TaskList, TaskPriority, TaskStatus } from './state'
-import { QUEUES, isClosed, isQueued, normalize, place, purgeClosed, settle, tasksOf } from './queues'
+import type { Task, TaskList, TaskPriority, TaskStatus } from './state'
+import { QUEUES, isClosed, normalize, place, purgeClosed, settle, tasksOf } from './queues'
 import type { Queue } from './queues'
-import { clip, cut, hhmm, key, plain, plainText, textBeforeTool, writeAtomic } from './util'
-import { yahGesture } from './yah'
-import { askContext } from './context'
+import { clip, cut, hhmm, key, plain, stableUuid, textBeforeTool, writeAtomic } from './util'
+import { openThread } from './yah'
 
 // La réponse gardée pour le bandeau, qui la montre en entier ou réduite.
 const ANSWER_MAX = 6000
@@ -12,34 +13,25 @@ const ANSWER_MAX = 6000
 const CONTEXT_MAX = 4000
 
 // ---------- Tâches ----------
-// La liste de tâches de la session, tenue par le mod (et non celle de Claude
-// Code) : celle de son rôle, qui survit à une nouvelle session du même rôle,
-// sinon la sienne. Elle dit qui a la main : la session (à faire, en cours) ou
-// la personne (à lire : la session a répondu ; à toi : elle attend sa réponse).
-// Chaque message que la personne tape y entre d'office comme demande. Ce qui
-// attend la personne s'affiche dans un bandeau au-dessus de son invite, où elle
-// le ferme ou y répond ; une réponse directe dans la conversation permet aussi
-// à la session de fermer la demande. Les tâches ouvertes sont
-// envoyées comme un fichier d'instructions, sous les yeux de la session même
-// après un résumé de contexte.
+// La liste du poste, tenue par le mod (et non celle de Claude Code). Pour une session qui tient un
+// rôle, les tâches sont des fils (outils.ts, vues.ts) : la liste ne garde que ce que la personne a tapé
+// (chaque message de REQUEST_MIN caractères ou plus devient aussi une demande d'elle au rôle, invite.ts)
+// et l'écran qui en découle (les réponses à relire). Une session sans rôle n'a que cette liste : elle y
+// tient ses tâches, et ce qui attend la personne s'affiche au bandeau, où elle le ferme ou y répond.
 
 export const MINE_SHOWN = 5
-// Ce qui reste d'une question ou d'une réponse dans le fichier des tâches envoyé à la session.
-const RESULT_SHOWN = 160
-// Le rappel des tâches : une liste inchangée depuis ce temps, la session au travail depuis.
-const TASKS_REMIND_MS = 40 * 60_000
 // Un message plus court (« ok », « go ») n'est pas une demande.
 const REQUEST_MIN = 20
 const TASK_STATE: Record<TaskStatus, string> = {
   pending: 'à faire', to_read: 'à lire', to_you: 'à toi', completed: 'fait', dropped: 'abandonné',
 }
 const QUEUE_NAME: Record<Queue, string> = { now: 'maintenant', later: 'plus tard' }
-// Ce que le texte envoyé à la session montre de later : le nombre, et ses premières.
-const LATER_SHOWN = 3
-export const PERSON_HAS_IT: TaskStatus[] = ['to_you', 'to_read']
 
 // Juste après un rechargement du mod, son état n'est pas encore relu : la liste
 // d'une session sans rôle serait prise pour la sienne, d'où l'erreur.
+// Ce qui attend la personne dans une liste du poste (une session sans rôle n'en pose plus) : hors de l'outil task.
+const PERSON_HAS_IT: TaskStatus[] = ['to_you', 'to_read']
+
 export function taskOwner(role: string | undefined = S.role): string {
   if (!S.base || !S.sid || !S.isStarted) throw new Error('Le mod collab redémarre : réessaie dans quelques secondes.')
   return ownerOf(role, S.sid)
@@ -82,11 +74,6 @@ function marksOf(task: Task) {
     .filter(Boolean).map(one => ` · ${one}`).join('')
 }
 
-// Une ligne du texte envoyé à la session : le titre et ses marques, sans le détail.
-function titleLine(task: Task) {
-  return `#${task.id} ${task.subject}${marksOf(task)}${task.isRequest ? ` (demande de ${task.by}, ${hhmm(task.createdAt)})` : ''}`
-}
-
 // Le jour (AAAA-MM-JJ, heure du poste), pour les échéances.
 export function dayOf(ms: number) {
   const date = new Date(ms)
@@ -107,40 +94,6 @@ export function taskLine(task: Task, resultMax = Infinity, list?: TaskList) {
     result ? `${task.status === 'to_you' ? 'question' : 'réponse'} : ${result}` : ''].filter(Boolean).join(' ; ')
   const state = list && task.status === 'pending' ? placeOf(list, task) : TASK_STATE[task.status]
   return `#${task.id} [${state}] ${task.subject}${marksOf(task)}${notes ? ` (${notes})` : ''}`
-}
-
-// Le texte envoyé à la session : les titres seuls (le détail se lit à la demande) ; '' sans rien.
-// now en entier, dans l'ordre ; later, le nombre et ses premières ; les tâches portées par d'autres ;
-// en tête, une tâche de later arrivée à échéance, signalée sans être déplacée. Une demande du tour en
-// cours (liveTurnAt) n'y est pas : la session a ce message sous les yeux, et le texte ne change plus à
-// chaque message tapé. Restée sans réponse à la fin du tour, elle y revient.
-function tasksBody(list: TaskList, today: string, liveTurnAt = 0): string {
-  const isLive = (one: Task) => !!liveTurnAt && !!one.isRequest && one.status === 'pending' && one.turnAt === liveTurnAt
-  const now = tasksOf(list, 'now').filter(one => !isLive(one))
-  const later = tasksOf(list, 'later')
-  const carried = list.tasks.filter(one => one.status === 'pending' && one.owner)
-  const due = later.filter(one => one.due && one.due <= today)
-  const theirs = list.tasks.filter(one => PERSON_HAS_IT.includes(one.status))
-  const parts: string[] = []
-  if (now.length || later.length || carried.length) {
-    const lines = [
-      `# Tes tâches\n(outil ${TASK_TOOL}, qui en donne le détail : get. « Maintenant » se fait dans l'ordre, la première est en cours ; ` +
-      `« plus tard » attend qu'on la passe en maintenant (move) : toi, ton manager ou la personne, jamais d'elle-même. ` +
-      `Un message de la personne resté sans réponse à la fin de son tour y entre comme demande : réponds-y, ou ferme-la. ` +
-      `Dès que tu prends un engagement suivi ailleurs (une issue, une demande reçue d'une session), crée sa tâche avec son lien (ref).)`,
-    ]
-    if (due.length) lines.push(`À échéance, encore en plus tard : ${due.map(titleLine).join(' ; ')}`)
-    lines.push(now.length ? `Maintenant :\n${now.map((one, at) => `${at + 1}. ${titleLine(one)}`).join('\n')}` : 'Maintenant : rien.')
-    if (later.length) lines.push(`Plus tard : ${later.length} ${later.length > 1 ? 'tâches' : 'tâche'}${later.length > LATER_SHOWN ? ', dont' : ''} : ${later.slice(0, LATER_SHOWN).map(titleLine).join(' ; ')}`)
-    if (carried.length) lines.push(`Portées par d'autres :\n${carried.map(one => `- ${titleLine(one)}`).join('\n')}`)
-    parts.push(lines.join('\n\n'))
-  }
-  if (theirs.length) {
-    parts.push(`# Ce qui attend la personne\n(outil ${ASK_TOOL} : affiché dans un bandeau au-dessus de son invite ; sa réponse t'arrive comme un message. ` +
-      `Ne le refais pas ; quand elle y a répondu ou que ce n'est plus utile, ferme-le (close). Une réponse ne vaut jamais accord pour un autre geste que celui demandé.)\n\n` +
-      theirs.map(one => `- ${taskLine(one, RESULT_SHOWN)}`).join('\n'))
-  }
-  return parts.join('\n\n')
 }
 
 // priority, due et ref de l'outil, vérifiés comme yah les vérifie ; une chaîne vide retire le champ
@@ -169,45 +122,16 @@ function markFields(e: any, task: Task) {
   }
 }
 
-// Les tâches d'une session (de son rôle, sinon les siennes), telles que sa machine les publie dans yah
-// et qu'un manager les lit : comptées, avec les sujets de celles en cours, dans les mots de la session
-// (jamais les messages de la personne). undefined : aucune liste. Relues seulement quand le fichier change.
-export const DOING_MAX = 3
-export const DOING_LENGTH = 120
-const loads = new Map<string, { mtimeMs: number; load: { tasks: TaskCounts; doing: string[] } }>()
-
-export async function taskLoad($: any, role: string | undefined, sid: string): Promise<{ tasks: TaskCounts; doing: string[] } | undefined> {
-  const owner = ownerOf(role, sid)
-  const stat = await $.fs.stat(tasksPath(owner)).catch(() => undefined)
-  if (stat?.kind !== 'file') return undefined
-  const known = loads.get(owner)
-  if (known && known.mtimeMs === stat.mtimeMs) return known.load
-  const list = await readTasks($, owner)
-  // La tâche en cours : la première de now (yah garde la forme in_progress de ses compteurs).
-  const current = tasksOf(list, 'now').slice(0, 1)
-  const doing = current.filter(one => !one.isRequest)
-    .map(one => clip(plainText(String(one.subject ?? '')), DOING_LENGTH)).filter(Boolean).slice(0, DOING_MAX)
-  const pending = list.tasks.filter(one => one.status === 'pending').length - current.length
-  const load = { tasks: { in_progress: current.length, pending, to_you: list.tasks.filter(one => one.status === 'to_you').length }, doing }
-  loads.set(owner, { mtimeMs: stat.mtimeMs, load })
-  return load
-}
-
-// Les tâches d'un autre rôle, telles que sa session les reçoit ; en lecture seule (l'outil role, paramètre tasks).
-export async function roleTasksText($: any, role: string): Promise<string> {
-  const owner = taskOwner(role)
-  const body = tasksBody(await readTasks($, owner), dayOf(await $.clock.now()))
-  return `Tâches du rôle « ${role} », telles que sa session les reçoit (lecture seule ; ${tasksPath(owner)}) :\n\n${body || 'Aucune tâche ouverte, rien n\'attend la personne.'}`
-}
-
 export async function refreshTasks($: any) {
   if (!S.isStarted) return
   const list = await readTasks($).catch(() => emptyList())
-  const count = { toRead: list.tasks.filter(one => one.status === 'to_read').length, toYou: list.tasks.filter(one => one.status === 'to_you').length }
+  // Une session qui tient un rôle : ses tâches et son bandeau viennent des fils (vues.ts) ; sa liste du
+  // poste ne garde que les demandes tapées par la personne, pour l'écran (réponses à relire).
+  const screen = await screenOf($).catch(() => undefined)
   // Affichées : les tâches que la session s'est données, dans ses mots ; les messages
   // de la personne restent notés pour la session, sans s'afficher comme tâches.
-  const nextMine = tasksOf(list, 'now').filter(one => !one.isRequest)
-  const later = list.later.length
+  const nextMine = screen ? screen.mine : tasksOf(list, 'now').filter(one => !one.isRequest)
+  const later = screen ? screen.later : list.later.length
   const isLaterChanged = later !== T.later
   T.later = later
   const isMineChanged = JSON.stringify(nextMine) !== JSON.stringify(T.mine)
@@ -219,9 +143,8 @@ export async function refreshTasks($: any) {
   T.mine = nextMine
   // Le bandeau : les questions, puis ce que la session pousse elle-même (tell). Les demandes de la
   // personne à relire n'y sont qu'une ligne ; elles se lisent dans la vue d'ensemble (T.reread).
-  const order: TaskStatus[] = ['to_you', 'to_read']
-  const nextBand = list.tasks.filter(one => one.status === 'to_you' || (one.status === 'to_read' && !one.isRequest))
-    .sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.id - b.id)
+  const nextBand = screen ? screen.band : []
+  const count = { toRead: nextBand.filter(one => one.status === 'to_read').length, toYou: nextBand.filter(one => one.status === 'to_you').length }
   const nextReread = list.tasks.filter(one => one.status === 'to_read' && one.isRequest)
   const isRereadChanged = JSON.stringify(nextReread) !== JSON.stringify(T.reread)
   T.reread = nextReread
@@ -237,49 +160,32 @@ export async function refreshTasks($: any) {
     T.waiting = count
     $.ui.invalidate('ui.render')
   }
-  const next = tasksBody(list, dayOf(await $.clock.now()), T.liveTurnAt)
-  if (next === T.tasksText) return
-  T.tasksText = next
-  T.tasksTextAt = await $.clock.now()
-  await askContext($)
-}
-
-// Le rappel des tâches : le fichier des tâches ne repart que quand la liste change ; une session qui
-// travaille longtemps sans y toucher l'a loin derrière elle. Toutes les TASKS_REMIND_MS de travail
-// sans changement, une ligne par tâche ouverte, en court ; le texte ne change qu'à chaque rappel
-// (Claude Code ne renvoie un fichier d'instructions que s'il a changé).
-export async function tasksReminder($: any): Promise<{ path: string; content: string } | undefined> {
-  if (!T.tasksTextAt || !T.mine.length) return undefined
-  const now = await $.clock.now()
-  const round = Math.floor((now - T.tasksTextAt) / TASKS_REMIND_MS)
-  const worked = Math.max(T.workedAt, T.turnWorkAt)
-  if (round < 1 || worked <= T.tasksTextAt + TASKS_REMIND_MS) return undefined
-  return {
-    path: tasksPath(taskOwner()).replace(/\.json$/, '-rappel.md'),
-    content: `# Rappel de tes tâches\n(ta liste n'a pas changé depuis ${hhmm(T.tasksTextAt)} ; rappel ${round}. Où en es-tu ? Passe-les en cours, faites ou abandonnées, outil ${TASK_TOOL}.)\n\n`
-      + T.mine.slice(0, MINE_SHOWN).map((one, at) => `- #${one.id} [${at ? `maintenant, ${at + 1}` : 'en cours'}] ${clip(one.subject, 120)}`).join('\n'),
-  }
 }
 
 // Les tâches d'une session sans rôle passent à son rôle quand elle en prend un.
+// Ses tâches ouvertes deviennent des demandes du rôle à lui-même, dans leur file (une clé stable : une
+// reprise ne double rien) ; les demandes tapées par la personne restent sur le poste, pour l'écran. Une
+// ouverture refusée ou yah injoignable : la liste d'avant reste, et le prochain passage reprend.
 export async function moveTasksToRole($: any) {
   const from = `sid-${S.sid}`
   if (!S.role || !(await $.fs.exists(tasksPath(from)))) return
-  // Un message écrit sans rôle n'est pas celui du rôle : yah refuserait la liste qui le rattache. Il
-  // est retiré de yah (le réseau d'abord), et la tâche reste dans le bandeau d'ici seulement.
-  for (const one of (await readTasks($, from)).tasks) {
-    if (one.mail === undefined) continue
-    await yahGesture($, one.mail, 'withdraw').catch((err: any) => $.ui.toast(`collab : message ${one.mail} non retiré de yah (${err?.message ?? err})`))
-  }
   const mine = await readTasks($, from)
   const list = await readTasks($)
   for (const one of mine.tasks) {
-    // La demande du tour en cours change de numéro : la fin du tour doit la retrouver.
-    if (one.id === T.turnRequest) T.turnRequest = list.next
-    const { mail: _, ...task } = one
-    const id = list.next++
-    list.tasks.push({ ...task, id })
-    for (const queue of QUEUES) if (mine[queue].includes(one.id)) list[queue].push(id)
+    if (one.isRequest) {
+      // La demande du tour en cours change de numéro : la fin du tour doit la retrouver.
+      if (one.id === T.turnRequest) T.turnRequest = list.next
+      const id = list.next++
+      list.tasks.push({ ...one, id })
+      for (const queue of QUEUES) if (mine[queue].includes(one.id)) list[queue].push(id)
+      continue
+    }
+    if (isClosed(one)) continue
+    await openThread($, {
+      kind: 'demande', to: { actor: S.role }, subject: clip(one.subject, 120), queue: mine.later.includes(one.id) ? 'later' : 'now',
+      ...(one.description ? { text: one.description } : {}), ...(one.priority ? { priority: one.priority } : {}),
+      ...(one.due ? { due: one.due } : {}), ...(one.ref ? { ref: one.ref } : {}), ...(one.owner ? { owner: one.owner } : {}),
+    }, { idempotencyKey: stableUuid(`${S.sid}/${one.id}/${one.createdAt}`) })
   }
   await writeTasks($, list)
   await $.fs.remove(tasksPath(from))
@@ -382,6 +288,7 @@ export async function personSays($: any, text: string, turnAt: number) {
       turnAt, createdAt: now, updatedAt: now }
     list.tasks.push(task)
     T.turnRequest = task.id
+    openTyped($, task, clean, (taskId, thread) => noteThread($, taskId, thread))
   } else if (!isSeen) return
   await writeTasks($, list)
   await refreshTasks($)
@@ -438,6 +345,8 @@ export async function turnEnds($: any, answer: string) {
     // Ce que la personne a eu à l'écran : la réponse du tour, gardée pour le bandeau si
     // elle est recouverte (le result que la session écrit en fermant peut n'en rien dire).
     for (const task of closed) task.answer = cut(plain(answer), ANSWER_MAX)
+    // Dans yah, chaque demande du tour est close avec le début de cette réponse.
+    for (const task of closed) await closeTyped($, task, answer)
   }
   list.unseen = closed.length ? [...new Set(closed.map(one => one.id))] : undefined
   // Les tâches fermées pendant ce tour quittent la liste (sauf les demandes dont la réponse est à
@@ -468,7 +377,29 @@ export async function turnTakes($: any, text: string, turnAt: number): Promise<b
   if (list.unseen) list.unseen = list.unseen.filter(id => id !== task.id)
   await writeTasks($, list)
   await refreshTasks($)
+  await reopenTyped($, task)
   return true
+}
+
+// Une réponse à relire, lue par la personne dans la vue d'ensemble.
+export async function rereadDone($: any, id: number) {
+  const list = await readTasks($)
+  const task = list.tasks.find(one => one.id === id && one.isRequest && one.status === 'to_read')
+  if (!task) throw new Error(`La réponse #${id} n'est plus à relire.`)
+  task.status = 'completed'
+  task.updatedAt = await $.clock.now()
+  list.unseen = undefined
+  await writeTasks($, list)
+  await refreshTasks($)
+}
+
+// Le numéro du fil d'une demande tapée, noté dans la liste du poste dès que yah l'a ouvert.
+async function noteThread($: any, taskId: number, thread: number) {
+  const list = await readTasks($)
+  const task = list.tasks.find(one => one.id === taskId && one.isRequest)
+  if (!task) return
+  task.thread = thread
+  await writeTasks($, list)
 }
 // Au-delà, un texte identique est une nouvelle demande, pas celle mise en file.
 const REQUEST_TAKEN_MS = 15 * 60 * 1000

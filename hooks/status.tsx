@@ -4,7 +4,7 @@ import { twinLabel, twinOf } from './twins'
 import { L, S } from './state'
 import type { Status } from './state'
 import { hhmm, key } from './util'
-import { keptCounts, mailPause, publishedMod, yahMoved, yahQueued } from './yah'
+import { mailPause, publishedMod } from './yah'
 import { modStatus } from './version'
 
 // ---------- Ligne sous l'invite ----------
@@ -25,28 +25,16 @@ export async function showStatus($: any) {
       : (await readTexts($)) ? `rôle « ${S.role} » : fiche introuvable` : 'fiches pas encore relevées de yah sur cette machine'
   }
   // Prime sur toute autre alerte : sans prompt.context, la session ne sait rien de son rôle.
-  if (S.contextCut) next.warn = `cette session ne reçoit ni sa fiche, ni ses tâches, ni l'annuaire : sur le profil ${S.claudeProfile ?? S.profile}, cc-plugin-sec-default bloque les consignes du mod`
+  if (S.contextCut) next.warn = `cette session ne reçoit ni sa fiche ni l'annuaire : sur le profil ${S.claudeProfile ?? S.profile}, cc-plugin-sec-default bloque les consignes du mod`
   if (S.memoryWarn) next.memory = S.memoryWarn
-  // Le courrier : la pause que la personne a posée, et ce qui attend yah dans la file de la machine.
+  // La pause que la personne a posée : aucune ligne ne devient un tour.
   const pause = await mailPause($)
-  const queued = await yahQueued($)
-  const moved = await movedLine($)
-  const mail = [pause ? `courrier en pause depuis ${hhmm(pause.since)}` : '', moved ?? (queued ? `${queued} message(s) en attente de yah` : '')].filter(Boolean)
-  if (mail.length) next.mail = mail.join(' · ')
+  if (pause) next.mail = `courrier en pause depuis ${hhmm(pause.since)}`
   const mod = await modStatus($, () => publishedMod($)).catch((err: any) => `mod collab : ${err?.message ?? err}`)
   if (mod) next.mod = mod
   if (JSON.stringify(next) === JSON.stringify(L.status)) return
   L.status = next
   $.ui.invalidate('ui.render')
-}
-
-// yah est passé aux fils : ce que cette session garde pour la mise à jour du mod. Après un rechargement
-// du mod (qui retentera une écriture), ce qui est gardé suffit à le dire.
-async function movedLine($: any): Promise<string | undefined> {
-  const { letters, answers, gestures } = await keptCounts($)
-  if (!yahMoved() && !answers && !gestures) return undefined
-  const parts = [letters ? `${letters} lettre(s)` : '', answers ? `${answers} réponse(s) de toi` : '', gestures ? `${gestures} geste(s)` : ''].filter(Boolean)
-  return `yah est passé aux fils, ce mod attend sa mise à jour${parts.length ? ` ; gardés ici jusque-là : ${parts.join(', ')}` : ''}`
 }
 
 export function statusRow($: any, e: any) {

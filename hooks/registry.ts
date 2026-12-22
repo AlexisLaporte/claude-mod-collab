@@ -154,8 +154,9 @@ export async function saneRemote($: any, found: { machine: string; entry: any }[
   return all
 }
 
-export function inboxDir(sid: string) {
-  return `${S.base}/inbox/${sid}`
+// Le marqueur d'une session rouverte par un réveil (wake.ts) : l'heure du réveil.
+export function wakeMarkPath(sid: string) {
+  return `${S.base}/reveils/${sid}`
 }
 
 // Une invite qui attend la personne en plein tour (autorisation, question, dialogue) :

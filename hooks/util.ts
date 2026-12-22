@@ -183,3 +183,17 @@ export function hashOf(text: string) {
   h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
   return `${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}:${text.length}`
 }
+
+// Un uuid tiré d'un texte, toujours le même pour le même texte : la clé d'idempotence d'un geste
+// rejoué (yah n'en prend qu'un uuid). Quatre empreintes de 32 bits, aux graines distinctes.
+export function stableUuid(text: string) {
+  const part = (seed: number) => {
+    let h = seed >>> 0
+    for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 2654435761) >>> 0
+    h = Math.imul(h ^ (h >>> 16), 2246822507) >>> 0
+    h = Math.imul(h ^ (h >>> 13), 3266489909) >>> 0
+    return ((h ^ (h >>> 16)) >>> 0).toString(16).padStart(8, '0')
+  }
+  const hex = part(0x9e3779b9) + part(0x85ebca6b) + part(0xc2b2ae35) + part(0x27d4eb2f)
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${(8 + (parseInt(hex[16]!, 16) & 3)).toString(16)}${hex.slice(17, 20)}-${hex.slice(20, 32)}`
+}

@@ -14,8 +14,8 @@ posée en plein tour, ou la réponse d'un tour fini qu'elle n'a pas relancée),
 « réponse » ; depuis est en millisecondes depuis l'époque. tmux : la session
 tmux qui la porte ({"socket", "session"}, l'identifiant « $n » de tmux), ou null.
 
-stop refuse une session qui travaille, pose une question ou a du courrier non
-lu : rien ne s'y perd. Il ferme sa place par l'adaptateur de terminal du mod
+stop refuse une session qui travaille ou pose une question : rien ne s'y perd
+(ce qui lui arrive l'attend dans yah). Il ferme sa place par l'adaptateur de terminal du mod
 (SESSION_TERMINAL, sinon terminals/default), attend la fin de son processus,
 et la note fermée au registre. Sa conversation reste à rouvrir.
 """
@@ -88,11 +88,6 @@ def described(entry, now):
     }
 
 
-def unread_mail(sid):
-    folder = os.path.join(BASE, "inbox", sid)
-    return os.path.isdir(folder) and bool(os.listdir(folder))
-
-
 def find(who):
     entries = alive_entries()
     matches = [one for one in entries if one.get("role") and key(one["role"]) == key(who)]
@@ -121,8 +116,6 @@ def stop(who):
         sys.exit(f"« {who} » travaille : rien n'est arrêté")
     if attente == "question":
         sys.exit(f"« {who} » pose une question à la personne : rien n'est arrêté")
-    if unread_mail(sid):
-        sys.exit(f"« {who} » a du courrier non lu : rien n'est arrêté")
     term = (entry.get("term") or {}).get("place")
     if term:
         adapter = os.environ.get("SESSION_TERMINAL", os.path.join(HERE, "..", "terminals", "default"))

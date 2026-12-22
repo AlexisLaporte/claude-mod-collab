@@ -30,12 +30,10 @@ export type Entry = {
   machine?: string
   // Ce que sa machine a publié dans yah (session d'une autre machine seulement) : les lettres qui
   // l'attendent, ses tâches, les sujets de celles en cours. Ici, on les lit sur le disque.
-  inbox?: number; tasks?: TaskCounts; doing?: string[]
   // La version du mod qu'elle a chargée.
   mod?: string
 }
 // Les tâches d'une session, comptées : celles qu'elle a en cours, à faire, et ce qui attend la personne.
-export type TaskCounts = { in_progress: number; pending: number; to_you: number }
 // group : le groupe où yah tient la fiche ; '' pour un rôle transverse (groupe « _ » de yah).
 // path : son adresse (yah://<groupe>/roles/<rôle>), pas un fichier. isManager : le rôle est marqué
 // « (manager) » dans l'arbre de son groupe ; isOutOfTree : absent de cet arbre, et ne se prend donc pas.
@@ -67,10 +65,17 @@ export type Task = {
   // Une question ou une information pour la personne (to_you, to_read) : le numéro de son message dans
   // yah. Il suit la liste du rôle d'une machine à l'autre ; yah n'admet qu'un message de ce rôle.
   mail?: number
+  // Une demande tapée par la personne, dans une session qui tient un rôle : le numéro de son fil dans yah
+  // (canal invite), clos par la fin du tour qui y répond (invite.ts).
+  thread?: number
   // Décisions d'Alexis du 21/12 : la priorité, l'échéance (AAAA-MM-JJ) et le renvoi vers la source
   // (https://, une issue GitHub, une page oto.now), lus sans recopier la source ; owner, une personne
   // qui porte la tâche, suivie par ce rôle (hors des files) ; closedAt, la fin ou l'abandon.
   priority?: TaskPriority; due?: string; ref?: string; owner?: string; closedAt?: number
+  // Une question ou une information du bandeau à laquelle la personne ne peut pas répondre d'ici (sa
+  // réponse attend yah, le texte n'est pas relevé, ou le fil vaut sur une autre machine) : la raison,
+  // dite à la place des boutons de réponse.
+  held?: string
 }
 export const PRIORITIES = ['P1', 'P2', 'P3'] as const
 export type TaskPriority = (typeof PRIORITIES)[number]
@@ -80,25 +85,9 @@ export type TaskPriority = (typeof PRIORITIES)[number]
 // now, later : les files ordonnées des tâches à faire sans porteur, chacune dans une seule ; now se
 // fait dans l'ordre, sa première est en cours ; later attend un geste qui la passe en now.
 export type TaskList = { next: number; tasks: Task[]; unseen?: number[]; now: number[]; later: number[] }
-// Réveiller une session fermée : dans un onglet de la fenêtre de son groupe, ou
-// en arrière-plan (claude --bg), sans fenêtre, pour une tâche ponctuelle.
-export type Wake = 'tab' | 'background'
-// Les sortes d'un message (yah, « Messages ») : celles qu'une session envoie à une autre ou à la personne.
+// Les sortes de l'ancien courrier, que le mod d'attente a pu garder (drain.ts les vide sur les fils).
 export const MAIL_KINDS = ['tache', 'bloque', 'fait', 'info', 'question', 'reponse'] as const
 export type MailKind = typeof MAIL_KINDS[number]
-// La remise d'un message relevé, résolue par yah : un tour dès que la session est libre (remis), une
-// ligne du contexte jusqu'à sa lecture ou announceUntil (annonce), ou rien tant que dure la pause.
-export type Delivery = 'remis' | 'annonce' | 'pause'
-// Un message relevé dans la boîte de la machine, tel que le mod le garde pour la session.
-// id : son numéro dans yah, fixe ; from : le rôle de l'expéditrice, son identifiant, ou « personne » ;
-// channel : par où il a été écrit (session, page, bandeau, connecteur) ; replyTo : le message auquel il répond.
-export type Letter = {
-  id: number; kind: MailKind; subject: string; text: string; at: number
-  from: string; fromSid?: string; fromName?: string; fromMachine?: string; channel: string
-  delivery: Delivery; announceUntil?: number; replyTo?: number; options?: string[]; choice?: number
-  // Quand la machine l'a relevé : un message relevé en pause attend un relevé de la remise plus récent.
-  collectedAt: number
-}
 // La ligne sous l'invite (status.tsx).
 export type Status = { role?: string; group?: string; warn?: string; memory?: string; mail?: string; mod?: string }
 

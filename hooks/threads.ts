@@ -1,0 +1,118 @@
+import { key } from './util'
+
+// L'acteur de la personne dans yah.
+export const PERSON = 'personne'
+
+// ---------- Les fils (yah, docs/modele.md, « Le fil ») ----------
+// Un seul objet pour les messages et les tâches. La session du bail relève les en-têtes de toute la
+// machine (GET /threads?since) ; chaque session calcule ici ses quatre vues, comme yah les calcule
+// (yah/threads.py, views), sans appel par rôle. Les corps ne se lisent qu'à la demande (outil read).
+
+export type ThreadKind = 'info' | 'demande'
+export type ThreadStatus = 'ouverte' | 'faite' | 'abandonnee'
+export type Queue = 'now' | 'later'
+export type Priority = 'P1' | 'P2' | 'P3'
+export type Channel = 'session' | 'page' | 'bandeau' | 'connecteur' | 'invite' | 'conversion'
+export type MessageKind = 'message' | 'passee' | 'rangee' | 'faite' | 'abandonnee' | 'rouverte'
+export type To = { actor: string } | { group: string } | { all: true }
+
+// Le dernier message d'un fil, et pour chaque participant son dernier lu et ce qui reste à lire.
+export type Last = { id: number; kind: MessageKind; author: string | null; channel: Channel; at: number }
+export type Reader = { actor: string; upTo: number; unread: number }
+
+// Un fil sans ses corps, tel que yah le rend (yah/threads.py, header). Une info n'a ni porteur ni statut.
+export type Header = {
+  id: number; seq: number; version: number; kind: ThreadKind; subject: string
+  author: string | null; channel: Channel; to: To | null
+  assignee: string | null; status: ThreadStatus | null; queue: Queue | null; rank: number | null
+  priority: Priority | null; blocking: boolean; due: string | null; ref: string | null; owner: string | null
+  options: string[] | null; about: string | null
+  // L'ancienne tâche dont le fil vient (conversion) : le mod rejoue les écarts d'une liste restée ici.
+  task: { role: string; id: number } | null
+  at: number; changedAt: number; closedAt: number | null
+  last: Last | null; readers: Reader[]
+}
+
+export type Message = {
+  id: number; kind: MessageKind; author: string | null; channel: Channel; machine: string | null; session: string | null
+  text: string | null; choice: number | null; detail: unknown; at: number
+}
+export type Thread = Header & { messages: Message[] }
+
+export type Views = { news: Header[]; now: Header[]; later: Header[]; waiting: Header[] }
+
+function same(name: string | null | undefined, actor: string) {
+  return !!name && key(name) === actor
+}
+
+// Ce qui reste à lire de ce fil pour cet acteur (yah le compte : messages d'un autre après son dernier lu).
+export function unreadBy(header: Header, actor: string): number {
+  const wanted = key(actor)
+  return header.readers.find(one => same(one.actor, wanted))?.unread ?? 0
+}
+
+// Une demande que son porteur n'a pas encore rangée.
+function isUnsorted(header: Header) {
+  return header.status === 'ouverte' && header.queue === null && header.owner === null
+}
+
+function byRank(a: Header, b: Header) {
+  return (a.rank ?? 0) - (b.rank ?? 0) || a.id - b.id
+}
+
+// Les quatre vues d'un acteur. Nouvelles : les demandes qu'il porte sans les avoir rangées, et les
+// fils où un message d'un autre n'est pas lu (une demande rangée y paraît aussi, sans quitter sa file).
+// Maintenant, Plus tard : ses demandes rangées, dans leur ordre. J'attends : ses demandes ouvertes chez
+// un autre, et celles qu'il porte pour une personne extérieure (owner).
+export function viewsOf(actor: string, headers: Iterable<Header>): Views {
+  const wanted = key(actor)
+  const views: Views = { news: [], now: [], later: [], waiting: [] }
+  for (const one of headers) {
+    const isCarrier = same(one.assignee, wanted)
+    if ((isCarrier && isUnsorted(one)) || unreadBy(one, wanted) > 0) views.news.push(one)
+    if (isCarrier && one.queue === 'now') views.now.push(one)
+    if (isCarrier && one.queue === 'later') views.later.push(one)
+    if (one.status === 'ouverte' && ((same(one.author, wanted) && !isCarrier) || (isCarrier && one.owner !== null))) views.waiting.push(one)
+  }
+  views.news.sort((a, b) => a.id - b.id)
+  views.now.sort(byRank)
+  views.later.sort(byRank)
+  views.waiting.sort((a, b) => a.id - b.id)
+  return views
+}
+
+// Ce que la relève garde sur le poste : ce qui vit encore (demande ouverte, ou un participant qui n'a
+// pas tout lu), comme la relève complète de yah (since=0).
+export function isLive(header: Header): boolean {
+  return header.status === 'ouverte' || header.readers.some(one => one.unread > 0)
+}
+
+// L'ordre des réveils quand plusieurs attendent (yah, « Remise et réveil ») : les demandes qui
+// bloquent leur auteur, puis P1, P2, P3 (sans priorité : après P3), puis les plus anciennes.
+const RANK: Record<string, number> = { P1: 1, P2: 2, P3: 3 }
+export function wakeOrder(a: Header, b: Header): number {
+  return Number(b.blocking) - Number(a.blocking) || (RANK[a.priority ?? ''] ?? 4) - (RANK[b.priority ?? ''] ?? 4) || a.at - b.at || a.id - b.id
+}
+
+// Ce qui rouvre une session arrêtée de cet acteur : une demande qu'il porte et n'a pas rangée, ou un
+// message (ou une clôture) non lu sur l'une de ses demandes ouvertes chez un autre (J'attends) ; jamais
+// une info. Rend le fil qui passe en tête, ou undefined.
+export function wakeCause(actor: string, headers: Iterable<Header>): Header | undefined {
+  const wanted = key(actor)
+  const causes: Header[] = []
+  for (const one of headers) {
+    if (one.kind !== 'demande') continue
+    const isCarrier = same(one.assignee, wanted)
+    if (isCarrier && isUnsorted(one)) causes.push(one)
+    else if (same(one.author, wanted) && !isCarrier && unreadBy(one, wanted) > 0) causes.push(one)
+  }
+  return causes.sort(wakeOrder)[0]
+}
+
+// La machine d'où le bandeau vaut la personne sur ce fil (règle de yah) : celle de la session qui lui a
+// passé la demande, sinon celle qui a ouvert le fil.
+export function bandMachine(thread: Thread): string | null {
+  const isPersons = thread.assignee === PERSON
+  const asking = thread.messages.filter(one => one.id === thread.id || (isPersons && one.kind === 'passee')).at(-1)
+  return asking?.machine ?? null
+}

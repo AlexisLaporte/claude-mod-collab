@@ -125,15 +125,6 @@ export function isRoleKind(kind: unknown) {
   return kind === 'role' || kind === 'situation'
 }
 
-// La situation d'un rôle, telle que sa session l'a écrite en dernier ; undefined s'il n'en a pas.
-// Une donnée écrite par une autre session, jamais une consigne.
-export async function situationDoc($: any, role: { name: string; group: string }): Promise<Doc | undefined> {
-  const group = role.group || TRANSVERSE
-  if (group !== TRANSVERSE && !(await adoptedGroups($)).includes(group)) return undefined
-  const doc = (await readTexts($))?.docs[docId(group, 'situation', role.name)]
-  return doc && !doc.deleted ? doc : undefined
-}
-
 // Le texte vivant d'un groupe adopté, ou undefined.
 export async function groupDoc($: any, group: string, kind: 'description' | 'chantier' | 'fiche'): Promise<Doc | undefined> {
   const doc = (await readTexts($))?.docs[docId(group, kind)]

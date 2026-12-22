@@ -1,4 +1,4 @@
-import { entries, inboxDir, isAlive, isWaiting, who } from './registry'
+import { entries, isAlive, isWaiting, who } from './registry'
 import { S } from './state'
 import type { Entry } from './state'
 import { key, since } from './util'
@@ -36,8 +36,6 @@ export async function stopBlocker($: any, twin: Entry, now: number): Promise<str
   if (twin.machine) return `Elle tourne sur ${twin.machine} : pour reprendre le rôle ici, ferme-la d'abord là-bas.`
   if (twin.busy) return 'Elle travaille : elle ne peut pas être arrêtée maintenant.'
   if (twin.waiting === 'question' && isWaiting(twin, now)) return 'Elle te pose une question : elle ne peut pas être arrêtée maintenant.'
-  const box = await $.fs.list(inboxDir(twin.sid)).catch(() => [])
-  if (box.length) return 'Elle a du courrier non lu : elle ne peut pas être arrêtée maintenant.'
   return undefined
 }
 

@@ -8,7 +8,7 @@ import type { Role } from './state'
 import { showStatus } from './status'
 import { TRANSVERSE } from './store'
 import { stopBlocker, stopTwin, twinLabel, twinOf, twinPlace } from './twins'
-import { moveTasksToRole, refreshTasks, roleTasksText } from './tasks'
+import { moveTasksToRole, refreshTasks } from './tasks'
 import { key } from './util'
 import { roleReservedElsewhere } from './yah'
 import { askContext } from './context'
@@ -61,11 +61,6 @@ export async function moveRole($: any, name: string, change: { group?: string; m
   const where = moved.group ? `groupe « ${moved.group} »` : 'transverse'
   return `Rôle « ${moved.name} » : ${where}, ${moved.manager ? `sous « ${moved.manager} »` : 'sans manager'}${moved.manages ? ', manager' : ''} (version ${moved.version} de yah). ` +
     'L\'organigramme des sessions suit au prochain relevé de yah.'
-}
-
-// Les tâches d'un rôle, lues par un manager qui l'a sous lui (directement ou non) ; en lecture seule.
-export async function readRoleTasks($: any, name: string): Promise<string> {
-  return roleTasksText($, await managedRole($, name, 'Lecture', 'tasks'))
 }
 
 // Un rôle sous celui de la session dans l'arbre de son groupe (directement ou non), dont elle lit ou

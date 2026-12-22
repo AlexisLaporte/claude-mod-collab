@@ -1,17 +1,17 @@
 import { measureMemory } from './memory'
 import { refreshDirectory } from './directory'
 import { adoptSession, retryForkRole, syncGroup } from './identity'
-import { deliverMail, hasMail, wakeDeferred } from './mail'
-import { adoptOldLinks } from './links'
-import { syncBand } from './person'
-import { followState, writeEntry } from './registry'
+import { drainWaiting } from './drain'
+import { followState, wakeMarkPath, writeEntry } from './registry'
 import { refreshFiche } from './roles'
 import { S } from './state'
 import { showStatus } from './status'
-import { refreshTasks } from './tasks'
+import { refreshTasks, taskOwner, tasksPath } from './tasks'
 import { terminal, where } from './terminal'
 import { CHUNK, lastTitle } from './util'
-import { flushOwn, syncRoleTasks, yahBeat } from './yah'
+import { deliverLine, fetchBandBodies, replayBand } from './vues'
+import { wakeForThreads } from './wake'
+import { roleTasksPath, threadsReady, yahBeat } from './yah'
 
 // ---------- Battement ----------
 
@@ -20,6 +20,7 @@ const TERM_MS = 30000
 const RENAME_MS = 60000
 // Une session rouverte par un réveil se referme après ce délai sans activité ni geste de la personne.
 const WOKEN_IDLE_MS = 30 * 60 * 1000
+const WOKEN_MARK_MS = 10 * 60 * 1000
 
 // La durée de chaque étape du battement ; un battement de plus de SLOW_MS est noté
 // dans le journal des erreurs, étape par étape.
@@ -97,27 +98,48 @@ async function tickSteps($: any) {
   await showStatus($)
   await step($, 'refreshTasks')
   await refreshTasks($)
-  await step($, 'flushOwn')
-  // La file de la session : seule elle renvoie ce qu'elle a écrit ; une erreur ne retient pas le reste.
-  await flushOwn($).catch((err: any) => tellOnce($, `collab, file du courrier : ${err?.message ?? err}`))
-  await step($, 'adoptOldLinks')
-  // Les liens de la 0.65 entrent dans les tâches avant que la liste parte dans yah.
-  await adoptOldLinks($).catch((err: any) => tellOnce($, `collab, liens du bandeau : ${err?.message ?? err}`))
-  await step($, 'syncRoleTasks')
-  // La liste du rôle part dans yah, ou y est reprise : une erreur ne retient pas le reste.
-  await syncRoleTasks($).catch((err: any) => tellOnce($, `collab, tâches du rôle et yah : ${err?.message ?? err}`))
-  await step($, 'syncBand')
-  // Une erreur ici (des liens illisibles) ne doit retenir ni le courrier ni le bail : dite, une fois.
-  await syncBand($).catch((err: any) => tellOnce($, `collab, bandeau et yah : ${err?.message ?? err}`))
-  await step($, 'deliverMail')
-  await deliverMail($)
+  await step($, 'drainWaiting')
+  // Ce que le mod d'attente a gardé part sur les fils, une fois ; une erreur ne retient pas le reste.
+  await drainOnce($).catch((err: any) => tellOnce($, `collab, vidage de ce qui était gardé : ${err?.message ?? err}`))
+  await step($, 'fetchBandBodies')
+  await fetchBandBodies($).catch((err: any) => tellOnce($, `collab, bandeau et yah : ${err?.message ?? err}`))
+  await step($, 'replayBand')
+  replayBand($, now)
+  await step($, 'noteWoken')
+  await noteWoken($, now)
+  await step($, 'deliverLine')
+  await deliverLine($).catch((err: any) => tellOnce($, `collab, ligne des fils : ${err?.message ?? err}`))
   await step($, 'sleepIfWokenIdle')
   await sleepIfWokenIdle($, now)
-  await step($, 'wakeDeferred')
-  await wakeDeferred($, now)
+  await step($, 'wakeForThreads')
+  await wakeForThreads($, now)
   // yah : le travail réseau part à côté, sans retenir le battement.
   await step($, 'yah')
   await yahBeat($, now)
+}
+
+// Le vidage de ce que le mod d'attente a gardé : à chaque battement jusqu'à ce qu'il aboutisse (yah
+// injoignable, il reprend au suivant). La liste du rôle attend que les fils soient relevés sur le poste :
+// sans eux, ses écarts ne retrouveraient pas leur fil.
+let isDrained = false
+async function drainOnce($: any) {
+  if (isDrained || !S.isStarted || S.isOneShot) return
+  const isReady = await threadsReady($)
+  const lists = S.role && isReady ? { list: tasksPath(taskOwner()), base: roleTasksPath(S.role) } : undefined
+  if (!(await drainWaiting($, lists))) return
+  if (!S.role || isReady) isDrained = true
+}
+
+// Rouverte par un réveil (le marqueur posé par wake.ts, avec l'heure du réveil) : elle se refermera seule
+// si personne ne la reprend. Un marqueur plus vieux que WOKEN_MARK_MS ne vient pas de cette ouverture
+// (une réouverture ratée, puis une reprise par la personne) : retiré sans effet.
+async function noteWoken($: any, now: number) {
+  if (!S.sid || !S.base) return
+  const mark = wakeMarkPath(S.sid)
+  if (!(await $.fs.exists(mark))) return
+  const at = Number(await $.fs.read(mark).catch(() => 0))
+  await $.fs.remove(mark)
+  if (now - at <= WOKEN_MARK_MS) S.wokenAt = now
 }
 
 // Une erreur dite une fois par session, jusqu'à ce qu'elle change.
@@ -131,11 +153,9 @@ function tellOnce($: any, text: string) {
 // Une session rouverte par un réveil, que personne n'a reprise, se referme après
 // WOKEN_IDLE_MS sans tour ni question ; sa conversation reste à rouvrir.
 async function sleepIfWokenIdle($: any, now: number) {
-  if (!S.wokenAt || S.busy || S.askingSince || (!S.term && !S.isBackground)) return
+  if (!S.wokenAt || S.busy || S.askingSince || !S.term) return
   if (now - Math.max(S.wokenAt, S.lastTurnAt ?? 0) < WOKEN_IDLE_MS) return
-  if (await hasMail($, S.sid)) return
   S.wokenAt = undefined
   await writeEntry($, now)
-  if (S.isBackground) await $.process.run(['claude', 'stop', S.sid.slice(0, 8)], { timeoutMs: 30000 })
-  else await terminal($, 'close', S.term!.place)
+  await terminal($, 'close', S.term.place)
 }

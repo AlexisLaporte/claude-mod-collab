@@ -7,10 +7,6 @@ import { terminal } from './terminal'
 
 // ---------- Ouvrir, aller, fermer ----------
 
-export function attachCommand(entry: Entry) {
-  return `claude attach ${entry.sid.slice(0, 8)}`
-}
-
 function quoted(text: string) {
   return `'${text.replace(/'/g, `'\\''`)}'`
 }

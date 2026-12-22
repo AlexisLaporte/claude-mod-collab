@@ -1,0 +1,136 @@
+import { archivedOf } from './cards'
+import { reopen } from './open'
+import { entries, isAlive, wakeMarkPath } from './registry'
+import { S } from './state'
+import type { Entry } from './state'
+import { wakeCause, wakeOrder } from './threads'
+import type { Header } from './threads'
+import { key, readJson, writeAtomic } from './util'
+import { logOnce, threadHeaders, yahRemoteEntries } from './yah'
+
+// ---------- Réveil (yah, docs/modele.md, « Remise et réveil ») ----------
+// Une session arrêtée est rouverte par sa machine, jamais par l'expéditeur : pour une demande qu'elle
+// porte sans l'avoir rangée, ou une réponse (message, clôture) à l'une de ses demandes chez un autre ;
+// jamais pour une info. Un seul réveil par rôle, quel que soit le nombre de fils : la ligne qu'il lit en
+// démarrant les compte. Les plafonds du poste diffèrent le réveil sans l'annuler : il est recalculé à
+// chaque passage. Plusieurs en attente : les demandes bloquantes d'abord, puis P1, P2, P3, puis les plus
+// anciennes. Une seule session réveille à la fois sur le poste, au plus une par WAKE_GAP_MS.
+
+// Réglables par le poste : SESSION_WAKE_MAX_OPEN, SESSION_WAKE_MIN_FREE_GB.
+export const WAKE = { maxOpen: 0, minFreeGb: 4 }
+
+// Un seuil du poste : la variable si elle est posée, un nombre positif, sinon une erreur ; la valeur par défaut sinon.
+export function threshold(name: string, raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw === '') return fallback
+  const value = Number(raw)
+  if (!Number.isFinite(value) || value <= 0) throw new Error(`${name}=${raw} : il faut un nombre positif`)
+  return value
+}
+
+const WAKE_SCAN_MS = 30 * 1000
+const WAKE_GAP_MS = 60 * 1000
+const WAKE_LOCK_STALE_MS = 2 * 60 * 1000
+
+// Une valeur de /proc/meminfo, en Go ; undefined si le fichier est illisible.
+async function memoryGb($: any, field: 'MemAvailable' | 'MemTotal'): Promise<number | undefined> {
+  const text: string = await $.fs.read('/proc/meminfo').catch(() => '')
+  const kb = new RegExp(`^${field}:\\s+(\\d+)\\s+kB`, 'm').exec(text)?.[1]
+  return kb ? Number(kb) / 1048576 : undefined
+}
+
+// Le plafond de sessions ouvertes par défaut suit la mémoire de la machine : environ
+// 0,6 Go par session (50 sur 30 Go, 100 sur 62 Go). SESSION_WAKE_MAX_OPEN l'impose.
+export async function defaultMaxOpen($: any): Promise<number> {
+  const total = await memoryGb($, 'MemTotal')
+  if (total === undefined) throw new Error('mémoire de la machine illisible (/proc/meminfo) : donner SESSION_WAKE_MAX_OPEN')
+  return Math.round(total * 5 / 3)
+}
+
+// Pourquoi un réveil est différé maintenant ; undefined s'il est permis.
+async function wakeRefusal($: any): Promise<string | undefined> {
+  const now = await $.clock.now()
+  const open = (await entries($)).filter(one => isAlive(one, now)).length
+  if (open >= WAKE.maxOpen) return `${open} sessions déjà ouvertes (plafond ${WAKE.maxOpen})`
+  const free = await memoryGb($, 'MemAvailable')
+  if (free === undefined) return 'mémoire libre illisible (/proc/meminfo)'
+  if (free < WAKE.minFreeGb) return `${free.toFixed(1)} Go de mémoire libre (minimum ${WAKE.minFreeGb})`
+  return undefined
+}
+
+// Ce pour quoi chaque rôle a déjà été réveillé (rôle → fil:dernier message) : une session rouverte qui
+// se referme sans avoir lu n'est pas rouverte en boucle, seulement pour un fil nouveau ou qui a bougé.
+function wokenPath() {
+  return `${S.base}/yah/reveils-fils.json`
+}
+
+type Candidate = { entry: Entry; cause: Header; mark: string }
+
+// Les rôles à réveiller sur ce poste, le premier à passer en tête : leur dernière session est ici et
+// fermée, aucune n'est ouverte ailleurs, et un fil le demande.
+async function candidates($: any, now: number, woken: Record<string, string>): Promise<{ list: Candidate[]; causes: Record<string, string> }> {
+  const headers = await threadHeaders($)
+  const local = await entries($)
+  const remote = await yahRemoteEntries($)
+  const open = new Set([...local, ...remote].filter(one => one.role && isAlive(one, now)).map(one => key(one.role!)))
+  // La dernière session fermée de chaque rôle, sur les deux machines : seule la sienne la rouvre.
+  const seenAt = (one: Entry) => one.closedAt ?? one.at
+  const last = new Map<string, { entry: Entry; isHere: boolean }>()
+  for (const [list, isHere] of [[local, true], [remote, false]] as const) {
+    for (const one of list) {
+      if (!one.role || isAlive(one, now) || open.has(key(one.role))) continue
+      const known = last.get(key(one.role))
+      if (!known || seenAt(one) > seenAt(known.entry)) last.set(key(one.role), { entry: one, isHere })
+    }
+  }
+  const list: Candidate[] = []
+  const causes: Record<string, string> = {}
+  for (const [role, { entry, isHere }] of last) {
+    if (!isHere) continue
+    if (await archivedOf($, entry)) continue
+    const cause = wakeCause(entry.role!, headers)
+    if (!cause) continue
+    const mark = `${cause.id}:${cause.last?.id ?? 0}`
+    causes[role] = mark
+    if (woken[role] !== mark) list.push({ entry, cause, mark })
+  }
+  return { list: list.sort((a, b) => wakeOrder(a.cause, b.cause)), causes }
+}
+
+// Un passage : le premier rôle à réveiller, si les plafonds et le délai du poste le permettent.
+export async function wakeForThreads($: any, now: number) {
+  if (S.isOneShot || !S.base || now - (S.wakeScanAt ?? 0) < WAKE_SCAN_MS) return
+  S.wakeScanAt = now
+  const lock = `${S.base}/wake.lock`
+  if ((await $.process.run(['mkdir', lock])).exitCode !== 0) {
+    const { mtimeMs } = await $.fs.stat(lock)
+    if (now - mtimeMs > WAKE_LOCK_STALE_MS) await $.process.run(['rmdir', lock])
+    return
+  }
+  try {
+    const woken: Record<string, string> = (await readJson($, wokenPath())) ?? {}
+    const { list, causes } = await candidates($, now, woken)
+    // Ce qui n'est plus une cause sort de la mémoire des réveils.
+    const kept = Object.fromEntries(Object.entries(woken).filter(([role]) => role in causes))
+    const first = list[0]
+    if (!first || (await wakeRefusal($))) {
+      if (Object.keys(kept).length !== Object.keys(woken).length) await writeAtomic($, wokenPath(), JSON.stringify(kept))
+      return
+    }
+    const lastPath = `${S.base}/wake-at`
+    const at = (await $.fs.exists(lastPath)) ? Number(await $.fs.read(lastPath)) : 0
+    if (now - at < WAKE_GAP_MS) return
+    await writeAtomic($, lastPath, String(now))
+    await writeAtomic($, wokenPath(), JSON.stringify({ ...kept, [key(first.entry.role!)]: first.mark }))
+    // Le marqueur dit à la session rouverte qu'elle l'a été par un réveil : elle se refermera seule
+    // après 30 minutes si personne ne la reprend.
+    await writeAtomic($, wakeMarkPath(first.entry.sid), String(now))
+    await reopen($, [first.entry]).catch(async (err: any) => {
+      await $.fs.remove(wakeMarkPath(first.entry.sid))
+      throw err
+    })
+  } catch (err: any) {
+    await logOnce($, `réveil pour les fils : ${err?.message ?? err}`)
+  } finally {
+    await $.process.run(['rmdir', lock])
+  }
+}

@@ -15,8 +15,7 @@ export function isClosed(task: Task) {
   return task.status === 'completed' || task.status === 'dropped'
 }
 
-// Une tâche qui doit être dans une file : à faire, sans porteur.
-export function isQueued(task: Task) {
+function isQueued(task: Task) {
   return task.status === 'pending' && !task.owner
 }
 
@@ -91,43 +90,3 @@ export function tasksOf(list: TaskList, queue: Queue): Task[] {
   return list[queue].map(id => byId.get(id)).filter((task): task is Task => !!task)
 }
 
-// La fusion après un 412 : la liste de yah (remote) a changé depuis la dernière échangée (base), celle
-// d'ici (local) aussi. Part de celle de yah ; y reporte ce qu'ici a changé et pas yah : une tâche
-// changée, une tâche fermée retirée, une tâche nouvelle (renumérotée après celles de yah), l'ordre des
-// files. Une tâche changée des deux côtés garde la version de yah. Rend la liste et les numéros changés.
-export function merge(base: TaskList, local: TaskList, remote: TaskList, now: number): { list: TaskList; renamed: Map<number, number> } {
-  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
-  const baseById = new Map(base.tasks.map(task => [task.id, task]))
-  const localById = new Map(local.tasks.map(task => [task.id, task]))
-  const list: TaskList = structuredClone(remote)
-  const renamed = new Map<number, number>()
-  // Changées ou retirées ici, intactes dans yah.
-  list.tasks = list.tasks.flatMap(task => {
-    const was = baseById.get(task.id)
-    if (!was || !same(task, was)) return [task]
-    const mine = localById.get(task.id)
-    if (!mine) return isClosed(was) ? [] : [task]
-    return [mine]
-  })
-  // Nouvelles ici : un numéro après ceux de yah.
-  for (const task of local.tasks) {
-    if (baseById.has(task.id) || task.id < base.next) continue
-    const id = list.next++
-    renamed.set(task.id, id)
-    list.tasks.push({ ...task, id })
-  }
-  // L'ordre des files : celui d'ici s'il a changé et pas celui de yah ; puis chaque tâche que l'ordre
-  // retenu ne nomme pas, dans sa file de yah ou, nouvelle ici, dans sa file d'ici.
-  const mapped = (ids: number[]) => ids.map(id => renamed.get(id) ?? id)
-  for (const queue of QUEUES) list[queue] = !same(local[queue], base[queue]) && same(remote[queue], base[queue]) ? mapped(local[queue]) : [...remote[queue]]
-  const isPlaced = (id: number) => list.now.includes(id) || list.later.includes(id)
-  for (const queue of QUEUES) {
-    for (const id of [...remote[queue], ...mapped(local[queue])]) if (!isPlaced(id)) list[queue].push(id)
-  }
-  if (!same(local.unseen, base.unseen)) {
-    const unseen = mapped(local.unseen ?? [])
-    if (unseen.length) list.unseen = unseen
-    else delete list.unseen
-  }
-  return { list: settle(list, now), renamed }
-}
