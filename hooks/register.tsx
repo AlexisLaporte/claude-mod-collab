@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 import { focusGroup, isTransverse, roleLabel, roles, rolesOf, titleOf } from './cards'
 import { refreshChantier } from './chantier'
+import { askContext } from './context'
 import { refreshDirectory, searchRoles } from './directory'
 import { findDirGroup } from './groups'
 import { groupOf, loadIdentity } from './identity'
@@ -735,6 +736,16 @@ type Injected = { path: string; kind: string; content: string; parent?: string }
 let injected: Injected[] = []
 const stack = atom({ plugin: 'collab', key: 'stack' } as const, [] as Injected[], { shape: 'stack-1' })
 
+// Une consigne du mod (fiche, annuaire, chantier) : son adresse dans yah, pas un fichier.
+function isOwnInstruction(path: string): boolean {
+  return path.startsWith('yah://')
+}
+
+// La session a un rôle, et les consignes du dernier rendu n'ont pas sa fiche.
+export function lacksFiche(files: readonly { path: string }[]): boolean {
+  return !!S.role && !files.some(one => isOwnInstruction(one.path) && one.path.endsWith(`/roles/${S.role}`))
+}
+
 
 // ---------- Télémétrie du contexte ----------
 // Claude Code ne renvoie à la session un fichier d'instructions que s'il a changé : chaque fichier
@@ -1081,6 +1092,9 @@ export const register: Register = on => {
     WAKE.minFreeGb = threshold('SESSION_WAKE_MIN_FREE_GB', await $.env.get('SESSION_WAKE_MIN_FREE_GB'), 4)
     await loadIdentity($, sid, transcript)
     S.isStarted = true
+    // Un rendu des consignes fait avant ce démarrage (rechargement à chaud) n'avait pas la fiche du rôle :
+    // le contexte est redemandé, pour qu'elle revienne dès la requête suivante.
+    if (!S.isOneShot && lacksFiche(injected)) await askContext($)
     // L'ouverture ou la reprise de la session (pas un rechargement du mod) : le rappel des tâches est dû.
     if (!S.isOneShot) await noteStart($)
     S.group = groupOf()
@@ -1264,6 +1278,13 @@ export const register: Register = on => {
       await showStatus($)
     }
     const out = await next(e)
+    const below: readonly any[] = out.instructionFiles ?? e.instructionFiles ?? []
+    // Rechargé à chaud, le mod n'a pas encore relu l'identité de la session : sans rôle, il retirerait sa
+    // fiche et l'annuaire. Il garde ses consignes du dernier rendu ; le démarrage redemande le contexte.
+    if (!S.isStarted) {
+      const kept = (await read($, stack)).filter(one => isOwnInstruction(one.path) && !below.some((other: any) => other.path === one.path))
+      return kept.length ? { ...out, instructionFiles: [...below, ...kept] } : out
+    }
     await refreshFiche($)
     await refreshDirectory($)
     await refreshChantier($)
@@ -1273,7 +1294,6 @@ export const register: Register = on => {
     if (S.fiche) added.push({ path: S.fiche.path, kind: 'user', content: ficheText() })
     if (G.directory) added.push({ path: G.directory.path, kind: 'user', content: G.directory.text })
     if (G.chantier?.text) added.push({ path: G.chantier.path, kind: 'user', content: G.chantier.text })
-    const below: readonly any[] = out.instructionFiles ?? e.instructionFiles ?? []
     const files = [...below.filter((one: any) => !added.some(mine => mine.path === one.path)), ...added]
     await recordContext($, injected, files).catch(() => undefined)
     injected = files.map((one: any) => ({ path: one.path, kind: one.kind, content: one.content, ...(one.parent ? { parent: one.parent } : {}) }))

@@ -181,6 +181,14 @@ async function drainList($: any, paths: { list: string; base: string }) {
       isKept = true
     }
   }
+  // Ouverte dans la base, absente de la liste : close sur le poste pendant que yah refusait de la retirer,
+  // donc encore ouverte dans yah. Jamais close à l'aveugle (ni comment, ni avec quel résultat) : dite, sa
+  // session la clôt.
+  const left = (base?.tasks ?? []).filter(one => !local.tasks.some(mine => mine.id === one.id) && byTask.get(one.id)?.status === 'ouverte')
+  if (left.length) {
+    const said = left.map(one => `n° ${byTask.get(one.id)!.id} « ${clip(one.subject, 80)} »`).join(', ')
+    await alert($, `« ${role} » : ${left.length > 1 ? 'des tâches closes' : 'une tâche close'} sur le poste pendant la bascule, encore ouverte${left.length > 1 ? 's' : ''} dans yah : ${said}. Sa session les clôt (outil task, action update) si elles sont finies.`)
+  }
   // Une tâche gardée garde la liste et sa base : la reprise rejoue le reste sous les mêmes clés, sans doublon.
   if (isKept) return
   await $.fs.remove(paths.list)
