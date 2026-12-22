@@ -12,7 +12,7 @@ import type { Header, Thread } from './threads'
 import { GESTURE_SAID } from './fils'
 import { historyPage, yahHistory, yahThreads } from './yah'
 import type { Finished, HistoryAsk } from './yah'
-import { clip, key, plainText } from './util'
+import { clip, key, plain, plainText } from './util'
 import { dayOf } from './urgency'
 import { shortNumber } from './vues'
 
@@ -194,14 +194,14 @@ export async function toggleExchange($: any) {
 
 // Un échange, pour la personne : chaque message à son heure (et son jour, s'il n'est pas celui où le fil
 // a fini), son auteur (« toi » pour elle), un geste (faite, abandonnée…) ou le bouton choisi, puis son
-// texte, ligne à ligne.
+// texte, ligne à ligne, sans sa mise en forme markdown.
 function exchangeLines(thread: Thread): string[] {
   const end = dayOf(finishedAt(thread))
   return thread.messages.flatMap(one => {
     const when = dayOf(one.at) === end ? hourOf(one.at) : `${dateOf(one.at, finishedAt(thread))} ${hourOf(one.at)}`
     const gesture = one.kind === 'message' ? '' : ` — ${GESTURE_SAID[one.kind] ?? one.kind}`
     const choice = one.choice !== null && thread.options?.[one.choice] !== undefined ? ` [${thread.options[one.choice]}]` : ''
-    const [first, ...rest] = plainText(one.text ?? '').split('\n').map(line => line.trim()).filter(Boolean)
+    const [first, ...rest] = plain(plainText(one.text ?? '')).split('\n').map(line => line.trim()).filter(Boolean)
     return [`${when} ${nameOf(one.author, 'toi')}${gesture}${choice}${first ? ` : ${first}` : ''}`, ...rest.map(line => `      ${line}`)]
   })
 }
