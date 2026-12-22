@@ -367,7 +367,7 @@ async function paneComment($: any, id: number, text: string) {
   }
   commentRound++
   $.ui.invalidate('ui.render')
-  $.ui.toast(`Commentaire envoyé à la session (#${id}).`)
+  $.ui.toast(`Commentaire envoyé à la session (n° ${id}).`)
   focusPane($, BAND_PANE)
 }
 
@@ -570,6 +570,14 @@ function bandHead() {
 // Une ligne d'un panneau : un clic la choisit. Une réponse à relire tient en une ligne :
 // la demande et la première phrase de la réponse. Une tâche de la session porte, sur une
 // ligne en dessous, sa description ou son résultat.
+// Le numéro d'une demande, devant son sujet : entier et atténué, ses trois derniers chiffres en gras,
+// qui suffisent à la désigner à la session (« termine 718 », outils task, ask et send).
+function numberOf($: any, e: any, id: number) {
+  const { Text } = $.ui.resolve(e)
+  const text = String(id)
+  return <Text><Text dimColor>{text.slice(0, -3)}</Text><Text bold>{text.slice(-3)}</Text></Text>
+}
+
 // La priorité, « bloque » et l'échéance d'une tâche, dans la couleur de son urgence (urgency.ts) ; rien
 // pour une tâche sans marque.
 function taskMarks($: any, e: any, task: Task, today: string) {
@@ -591,7 +599,7 @@ function unfoldedLines($: any, e: any, today: string) {
       <Text key={`unfold:${part.kind}`} bold>{part.title} ({list.length})</Text>,
       ...list.slice(0, UNFOLDED_SHOWN).map((one, at) => (
         <Text key={`unfold:${part.kind}:${one.id}`} wrap="truncate-end">
-          <Text dimColor>{part.kind === 'mine' ? (at ? '○ ' : '◐ ') : '  '}</Text>{taskMarks($, e, one, today)}<Text dimColor>{clip(one.subject, 150)}</Text>
+          <Text dimColor>{part.kind === 'mine' ? (at ? '○ ' : '◐ ') : '  '}</Text>{numberOf($, e, one.id)} {taskMarks($, e, one, today)}<Text dimColor>{clip(one.subject, 150)}</Text>
           {part.kind === 'awaited' && one.carrier ? <Text dimColor> · chez {one.carrier}</Text> : null}
         </Text>
       )),
@@ -618,7 +626,7 @@ function paneRow($: any, e: any, item: PaneItem, isOn: boolean, today: string) {
   return (
     <Box key={`pane:row:${item.key}`} flexDirection="column">
       <Button key={`pane:item:${item.key}`} plain onPress={() => paneSelect($, BAND_PANE, item)}>
-        <Text color={isOn ? 'warning' : undefined} bold={isOn}>{isOn ? '▸' : ' '} {mark} #{task.id} </Text>{isTaskItem(item) && taskMarks($, e, task, today)}<Text bold={isOn}>{clip(plain(subject).replace(/\s*\n+\s*/g, ' '), 160)}</Text>{carrier ? <Text dimColor>{carrier}</Text> : null}
+        <Text color={isOn ? 'warning' : undefined} bold={isOn}>{isOn ? '▸' : ' '} {mark} </Text>{numberOf($, e, task.id)} {isTaskItem(item) && taskMarks($, e, task, today)}<Text bold={isOn}>{clip(plain(subject).replace(/\s*\n+\s*/g, ' '), 160)}</Text>{carrier ? <Text dimColor>{carrier}</Text> : null}
       </Button>
       {more && !isOn ? <Text dimColor wrap="truncate-end">     {more}</Text> : null}
     </Box>
@@ -635,7 +643,7 @@ function paneWhere($: any, e: any, item: PaneItem, items: PaneItem[]) {
   const back = items.indexOf(item) > 0 ? ' · ↑ pour revenir' : ''
   return (
     <Text key={`pane:where:${item.key}`}>
-      <Text bold color="warning">{what} {same.indexOf(item) + 1} sur {same.length}</Text><Text dimColor> · #{item.task.id}{back}</Text>
+      <Text bold color="warning">{what} {same.indexOf(item) + 1} sur {same.length}</Text><Text dimColor> · </Text>{numberOf($, e, item.task.id)}<Text dimColor>{back}</Text>
     </Text>
   )
 }
@@ -1500,7 +1508,7 @@ export const register: Register = (on, options) => {
         {hasTasks() && <Text dimColor>Ce que la session fait · {TASKS_KEY} : {T.isUnfolded ? 'replier' : 'tout voir'} · {OVERVIEW_KEY} : ouvrir</Text>}
         {stalledLine($, e)}
         {T.isUnfolded ? unfoldedLines($, e, today) : T.mine.slice(0, MINE_SHOWN).map((one, at) => (
-          <Text key={`mine:${one.id}`} wrap="truncate-end"><Text dimColor>{at ? '○' : '◐'} </Text>{taskMarks($, e, one, today)}<Text dimColor>{clip(one.subject, 150)}</Text></Text>
+          <Text key={`mine:${one.id}`} wrap="truncate-end"><Text dimColor>{at ? '○' : '◐'} </Text>{numberOf($, e, one.id)} {taskMarks($, e, one, today)}<Text dimColor>{clip(one.subject, 150)}</Text></Text>
         ))}
         {others.length > 0 && (
           <Text>
@@ -1511,7 +1519,7 @@ export const register: Register = (on, options) => {
         {T.reread.length > 0 && <Text dimColor>{T.reread.length} {T.reread.length > 1 ? 'réponses' : 'réponse'} à relire : {OVERVIEW_KEY}</Text>}
         {task && text && !isHidden && (
           <Box flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1}>
-            <Text wrap="truncate-end" maxLines={1}><Text bold color="warning">{bandHead()}</Text> · <Text bold>{clip(task.subject, 300)}</Text></Text>
+            <Text wrap="truncate-end" maxLines={1}><Text bold color="warning">{bandHead()}</Text> · {numberOf($, e, task.id)} <Text bold>{clip(task.subject, 300)}</Text></Text>
             {text.said && <Text maxLines={BAND_LINES}>{bandGist(task, text.said)}</Text>}
             {bandControls($, e, task, false)}
           </Box>

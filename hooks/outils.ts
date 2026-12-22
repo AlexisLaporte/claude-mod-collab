@@ -56,6 +56,32 @@ function idOf(raw: unknown, field = 'id'): number {
   return id
 }
 
+// Les demandes ouvertes de role (portées par lui, ou attendues par lui) dont le numéro finit par ces
+// chiffres, complétés de zéros à gauche : la personne désigne une tâche par les trois derniers chiffres
+// de son numéro (« termine 718 »), que l'écran montre en gras.
+export function suffixMatches(headers: Iterable<Header>, role: string, digits: string): Header[] {
+  const tail = digits.padStart(3, '0')
+  const wanted = key(role)
+  return [...headers].filter(one => one.kind === 'demande' && (one.status === 'ouverte' || one.status === null)
+    && (key(one.assignee ?? '') === wanted || key(one.author ?? '') === wanted) && String(one.id).endsWith(tail))
+}
+
+// Le numéro d'un fil donné à un outil : un à trois chiffres désignent la demande ouverte de role qui
+// finit ainsi (suffixMatches) ; aucune, le numéro tel quel (yah dira qu'il ne le montre pas) ; plusieurs,
+// refusé en les nommant, jamais un choix au hasard. Sans rôle, le numéro tel quel.
+async function idIn($: any, raw: unknown, role: string | undefined, field = 'id'): Promise<number> {
+  const digits = String(raw ?? '').trim()
+  if (!role || !/^\d{1,3}$/.test(digits)) return idOf(raw, field)
+  const found = suffixMatches(await threadHeaders($), role, digits)
+  need(found.length < 2, `${field} ${digits} : ${found.length} demandes ouvertes de « ${role} » finissent ainsi : ${found.map(named).join(', ')} ; donne le numéro entier.`)
+  return found[0]?.id ?? idOf(raw, field)
+}
+
+// Une demande, pour une réponse d'outil : son numéro entier et son sujet, pour qu'une erreur de numéro se voie.
+function named(one: Header) {
+  return `n° ${one.id} « ${clip(plainText(one.subject), 80)} »`
+}
+
 function priorityOf(raw: unknown): Priority | null {
   if (raw === '') return null
   need(PRIORITIES.includes(String(raw)), 'priority : P1, P2, P3, ou vide pour la retirer.')
@@ -112,7 +138,9 @@ export async function sendTool($: any, e: any): Promise<string> {
   const action = String(e.action ?? 'send')
   if (action === 'read') {
     only(e, 'read', ['id', 'ids', 'full'])
-    const ids = e.ids !== undefined ? (Array.isArray(e.ids) ? e.ids : String(e.ids).split(',')).map((one: unknown) => idOf(one, 'ids')) : [idOf(e.id)]
+    const raws: unknown[] = e.ids !== undefined ? (Array.isArray(e.ids) ? e.ids : String(e.ids).split(',')) : [e.id]
+    const ids: number[] = []
+    for (const one of raws) ids.push(await idIn($, one, S.role, e.ids !== undefined ? 'ids' : 'id'))
     need(ids.length >= 1 && ids.length <= 50, 'ids : 1 à 50 numéros.')
     need(e.full === undefined || typeof e.full === 'boolean', 'full : true ou false.')
     return readThreads($, ids, e.full === true)
@@ -124,7 +152,7 @@ export async function sendTool($: any, e: any): Promise<string> {
   if (e.reply_to !== undefined) {
     only(e, 'send avec reply_to', ['reply_to', 'message'])
     need(!!text?.trim(), 'Il faut message : ce que tu écris dans le fil.')
-    const id = idOf(e.reply_to, 'reply_to')
+    const id = await idIn($, e.reply_to, S.role, 'reply_to')
     const header = await writeThread($, id, { text }, { idempotencyKey: crypto.randomUUID() }).catch(err => refusal(err, `fil n° ${id}`))
     return `Écrit dans le fil n° ${header.id} « ${clip(header.subject, 80)} » : ses participants l'ont en Nouvelles.`
   }
@@ -240,7 +268,7 @@ export async function taskTool($: any, e: any): Promise<string> {
   }
   if (action === 'get') {
     only(e, 'get', ['id'])
-    return readThreads($, [idOf(e.id)], true)
+    return readThreads($, [await idIn($, e.id, role)], true)
   }
   if (action === 'archive') {
     only(e, 'archive', ['role', 'since', 'until'])
@@ -275,8 +303,9 @@ export async function taskTool($: any, e: any): Promise<string> {
     const header = await openThread($, opening, { idempotencyKey: crypto.randomUUID() }).catch(err => refusal(err, 'création'))
     return `Tâche n° ${header.id} créée${header.owner ? `, portée pour ${header.owner} (dans J'attends)` : ` en ${queue === 'now' ? 'maintenant' : 'plus tard'}`}.`
   }
-  const id = idOf(e.id)
+  const id = await idIn($, e.id, role)
   const header = await headerOf($, id, action === 'update' && e.status === 'pending')
+  const it = named(header)
   if (action === 'move') {
     only(e, 'move', ['role', 'id', 'queue', 'at'])
     const queue = String(e.queue ?? header.queue ?? '') as Queue
@@ -286,7 +315,7 @@ export async function taskTool($: any, e: any): Promise<string> {
     await changeThread($, id, { queue, ...(after !== undefined ? { after } : {}) }, header.version).catch(err => refusal(err, `n° ${id}`))
     // La place relue dans la vue : les étoilées restent en tête, une autre demande se range après elles.
     const placed = viewsOf(role, await threadHeaders($))[queue].findIndex(one => one.id === id) + 1
-    return `n° ${id} rangée en ${queue === 'now' ? 'maintenant' : 'plus tard'}${placed > 0 ? `, place ${placed}` : ''}.`
+    return `${it} rangée en ${queue === 'now' ? 'maintenant' : 'plus tard'}${placed > 0 ? `, place ${placed}` : ''}.`
   }
   need(action === 'update', `Action inconnue « ${action} » : list, get, create, update, move, archive.`)
   only(e, 'update', ['role', 'id', 'status', 'result', 'priority', 'due', 'ref', 'owner', 'assignee', 'blocking', 'starred'])
@@ -295,7 +324,7 @@ export async function taskTool($: any, e: any): Promise<string> {
     const others = ['status', 'result', 'priority', 'due', 'ref', 'owner', 'assignee', 'blocking'].filter(name => e[name] !== undefined)
     need(!others.length, `starred : seul ; ${others.join(', ')} dans un autre update.`)
     await changeThread($, id, { starred: true }, header.version).catch(err => refusal(err, `n° ${id}`))
-    return `n° ${id} étoilée : une priorité de la personne, en tête de maintenant jusqu'à ce qu'elle soit finie.`
+    return `${it} étoilée : une priorité de la personne, en tête de maintenant jusqu'à ce qu'elle soit finie.`
   }
   if (e.status !== undefined) {
     const others = ['priority', 'due', 'ref', 'owner', 'assignee', 'blocking'].filter(name => e[name] !== undefined)
@@ -303,20 +332,20 @@ export async function taskTool($: any, e: any): Promise<string> {
     const result = e.result === undefined ? '' : String(e.result).trim()
     if (e.status === 'pending') {
       const reopened = await reopenThread($, id, result || 'rouverte', { idempotencyKey: crypto.randomUUID() }).catch(err => refusal(err, `n° ${id}`))
-      return `n° ${id} rouverte : elle repart en Nouvelles chez ${who(reopened.assignee)}.`
+      return `${it} rouverte : elle repart en Nouvelles chez ${who(reopened.assignee)}.`
     }
     need(e.status === 'completed' || e.status === 'dropped', 'status : completed (faite), dropped (abandonnée ; ta demande chez un autre : retirée), pending (rouverte).')
     need(!!result, e.status === 'completed' ? 'result : ce qui est fait, avec le commit ou le lien.' : 'result : pourquoi tu y renonces.')
     const status = e.status === 'completed' ? 'faite' : 'abandonnee'
     await closeThread($, id, status, result, { version: header.version, idempotencyKey: crypto.randomUUID() }).catch(err => refusal(err, `n° ${id}`))
     const isTheirs = header.author && key(header.author) !== key(role) && header.author !== PERSON
-    return `n° ${id} ${status === 'faite' ? 'faite' : 'abandonnée'}${isTheirs ? ` : ${who(header.author)} voit sa clôture en Nouvelles` : ''}.`
+    return `${it} ${status === 'faite' ? 'faite' : 'abandonnée'}${isTheirs ? ` : ${who(header.author)} voit sa clôture en Nouvelles` : ''}.`
   }
   if (e.assignee !== undefined) {
     const others = ['priority', 'due', 'ref', 'owner', 'blocking', 'result'].filter(name => e[name] !== undefined)
     need(!others.length, `assignee : seul ; ${others.join(', ')} dans un autre update.`)
     const passed = await changeThread($, id, { assignee: String(e.assignee).trim() }, header.version).catch(err => refusal(err, `n° ${id}`))
-    return `n° ${id} passée à ${who(passed.assignee)} : elle l'a en Nouvelles.`
+    return `${it} passée à ${who(passed.assignee)} : elle l'a en Nouvelles.`
   }
   need(e.result === undefined, 'result : avec status completed ou dropped.')
   const change: Change = {
@@ -328,7 +357,7 @@ export async function taskTool($: any, e: any): Promise<string> {
   }
   need(Object.keys(change).length > 0, 'update : status, priority, due, ref, owner, blocking, starred ou assignee.')
   await changeThread($, id, change, header.version).catch(err => refusal(err, `n° ${id}`))
-  return `n° ${id} mise à jour.`
+  return `${it} mise à jour.`
 }
 
 // ---------- ask ----------
@@ -346,12 +375,12 @@ export async function askTool($: any, e: any): Promise<string> {
   }
   if (action === 'close') {
     only(e, 'close', ['id', 'text'])
-    const id = idOf(e.id)
+    const id = await idIn($, e.id, S.role)
     const header = await headerOf($, id)
     need(header.kind === 'demande', 'Une info ne se retire pas : elle quitte le bandeau quand la personne la lit.')
     await closeThread($, id, 'abandonnee', String(e.text ?? '').trim() || 'retirée par la session', { version: header.version, idempotencyKey: crypto.randomUUID() })
       .catch(err => refusal(err, `n° ${id}`))
-    return `Question n° ${id} retirée du bandeau et de sa page /boite.`
+    return `Question ${named(header)} retirée du bandeau et de sa page /boite.`
   }
   need(action === 'ask' || action === 'tell', `Action inconnue « ${action} » : ask, tell, close, list.`)
   if (e.kind !== undefined) throw new Error('kind n\'existe plus : tell est une info ; ce que tu attends d\'elle pour avancer, une question (ask) avec blocking: true.')
