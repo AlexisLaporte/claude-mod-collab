@@ -19,6 +19,16 @@ import { PERSON, ThreadRefused, alert, boitePage, closeThread, isUnanswered, ref
 // le fil ne bouge pas.
 const bodies = new Map<number, { last: number; text: string; machine: string | null }>()
 
+// Le numéro d'une demande tel que la personne le voit : « n° » et ses trois derniers chiffres, ceux
+// qu'elle dit à la session (« termine 852 » ; outils task, ask et send). Entier quand une autre demande
+// de l'écran (files, bandeau, réponses à relire) finit par les mêmes trois chiffres. Les sessions et
+// les outils gardent le numéro entier.
+export function shortNumber(id: number): string {
+  const tail = (n: number) => String(n).padStart(3, '0').slice(-3)
+  const isShared = [...T.mine, ...T.news, ...T.later, ...T.awaited, ...T.band, ...T.reread].some(one => one.id !== id && tail(one.id) === tail(id))
+  return `n° ${isShared ? id : tail(id)}`
+}
+
 // Ce que le bandeau montre d'un fil : son premier message, puis chaque message écrit après, avec son auteur.
 function bandText(thread: Thread): string {
   const [first, ...rest] = thread.messages
@@ -167,7 +177,7 @@ async function trySend($: any, one: BandGesture): Promise<boolean> {
     if (err instanceof ThreadRefused && err.code === 'thread_moved') {
       bodies.delete(one.id)
       void fetchBandBodies($).catch((later: any) => logOnce($, `yah : ${later?.message ?? later}`))
-      throw new Error(`Le n° ${one.id} a changé depuis que tu l'as lu : relis-le, puis réponds. Ta réponse « ${one.said} » n'est pas partie.`)
+      throw new Error(`Le ${shortNumber(one.id)} a changé depuis que tu l'as lu : relis-le, puis réponds. Ta réponse « ${one.said} » n'est pas partie.`)
     }
     throw err
   }
@@ -180,14 +190,14 @@ async function trySend($: any, one: BandGesture): Promise<boolean> {
 // bandeau, puis la réponse à la session, comme un tour.
 export async function bandAct($: any, id: number, answer: string | undefined) {
   const header = (await forPerson($)).find(one => one.id === id)
-  if (!header) throw new Error(`n° ${id} n'est plus au bandeau.`)
+  if (!header) throw new Error(`${shortNumber(id)} n'est plus au bandeau.`)
   // Le texte montré, et le dernier message qu'il couvre : la réponse ne couvre que lui.
   const body = bodies.get(id)
-  if (!body) throw new Error(`Le texte du n° ${id} n'est pas encore relevé : réessaie dans un instant.`)
+  if (!body) throw new Error(`Le texte du ${shortNumber(id)} n'est pas encore relevé : réessaie dans un instant.`)
   // yah n'admet le bandeau que sur la machine de la session qui a passé la demande à la personne, sinon
   // celle qui a ouvert le fil.
   if (body.machine !== S.machine) throw new Error(`Posée depuis la machine ${body.machine ?? '?'} : réponds sur ${boitePage()}.`)
-  if ((await read($, pendingBand)).some(one => one.id === id)) throw new Error(`Ta réponse au n° ${id} attend encore yah : elle repart seule.`)
+  if ((await read($, pendingBand)).some(one => one.id === id)) throw new Error(`Ta réponse au ${shortNumber(id)} attend encore yah : elle repart seule.`)
   const base = { id, key: crypto.randomUUID(), at: await $.clock.now(), subject: plainText(header.subject), upTo: body.last }
   const choice = answer === undefined ? -1 : (header.options ?? []).indexOf(answer)
   const one: BandGesture = header.kind === 'info'
@@ -197,7 +207,7 @@ export async function bandAct($: any, id: number, answer: string | undefined) {
       : choice >= 0
         ? { ...base, gesture: 'choice', said: answer, choice }
         : { ...base, gesture: 'close', said: answer, status: 'faite', result: answer, version: header.version }
-  if (!(await trySend($, one))) $.ui.toast(`yah ne répond pas : ta réponse au n° ${id} est gardée ici et repart seule ; le bandeau la montre en attente.`)
+  if (!(await trySend($, one))) $.ui.toast(`yah ne répond pas : ta réponse au ${shortNumber(id)} est gardée ici et repart seule ; le bandeau la montre en attente.`)
 }
 
 // Au battement : les gestes gardés repartent, du plus ancien au plus récent, sous leur clé ; yah encore
@@ -216,7 +226,7 @@ export function replayBand($: any, now: number) {
       try {
         if (!(await trySend($, one))) return
       } catch (err: any) {
-        $.ui.toast(`Ta réponse au n° ${one.id} : ${err?.message ?? err}`)
+        $.ui.toast(`Ta réponse au ${shortNumber(one.id)} : ${err?.message ?? err}`)
       }
     }
   })().catch((err: any) => logOnce($, `bandeau, rejeu : ${err?.message ?? err}`)).finally(() => { replay.isRunning = false })

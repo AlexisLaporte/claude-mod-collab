@@ -10,7 +10,7 @@ import { groupOf, loadIdentity } from './identity'
 import { LINE_HEAD } from './fils'
 import { WAKE, defaultMaxOpen, threshold } from './wake'
 import { askTool, sendTool, taskTool, viewsText } from './outils'
-import { NO_ANSWER, bandAct, commentThread, noteCompacted, noteStart, noteTurnEnd } from './vues'
+import { NO_ANSWER, bandAct, commentThread, noteCompacted, noteStart, noteTurnEnd, shortNumber } from './vues'
 import { etatText } from './etat'
 import { isStopping } from './open'
 import { machineName, writeEntry } from './registry'
@@ -368,7 +368,7 @@ async function paneComment($: any, id: number, text: string) {
   }
   commentRound++
   $.ui.invalidate('ui.render')
-  $.ui.toast(`Commentaire envoyé à la session (n° ${id}).`)
+  $.ui.toast(`Commentaire envoyé à la session (${shortNumber(id)}).`)
   focusPane($, BAND_PANE)
 }
 
@@ -571,12 +571,10 @@ function bandHead() {
 // Une ligne d'un panneau : un clic la choisit. Une réponse à relire tient en une ligne :
 // la demande et la première phrase de la réponse. Une tâche de la session porte, sur une
 // ligne en dessous, sa description ou son résultat.
-// Le numéro d'une demande, devant son sujet : entier et atténué, ses trois derniers chiffres en gras,
-// qui suffisent à la désigner à la session (« termine 718 », outils task, ask et send).
+// Le numéro d'une demande, devant son sujet, atténué : « n° 852 » (shortNumber, vues.ts).
 function numberOf($: any, e: any, id: number) {
   const { Text } = $.ui.resolve(e)
-  const text = String(id)
-  return <Text><Text dimColor>{text.slice(0, -3)}</Text><Text bold>{text.slice(-3)}</Text></Text>
+  return <Text dimColor>{shortNumber(id)}</Text>
 }
 
 // La priorité, « bloque » et l'échéance d'une tâche, dans la couleur de son urgence (urgency.ts) ; rien
