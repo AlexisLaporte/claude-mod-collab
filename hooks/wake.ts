@@ -30,6 +30,9 @@ export function threshold(name: string, raw: string | undefined, fallback: numbe
 const WAKE_SCAN_MS = 30 * 1000
 const WAKE_GAP_MS = 60 * 1000
 const WAKE_LOCK_STALE_MS = 2 * 60 * 1000
+// Une session fermée depuis moins longtemps peut être en train de redémarrer (/redemarrer, claude-helper) :
+// la rouvrir en ferait deux sur la même conversation.
+const WAKE_SETTLE_MS = 2 * 60 * 1000
 
 // Une valeur de /proc/meminfo, en Go ; undefined si le fichier est illisible.
 async function memoryGb($: any, field: 'MemAvailable' | 'MemTotal'): Promise<number | undefined> {
@@ -85,7 +88,7 @@ async function candidates($: any, now: number, woken: Record<string, string>): P
   const list: Candidate[] = []
   const causes: Record<string, string> = {}
   for (const [role, { entry, isHere }] of last) {
-    if (!isHere) continue
+    if (!isHere || now - seenAt(entry) < WAKE_SETTLE_MS) continue
     if (await archivedOf($, entry)) continue
     const cause = wakeCause(entry.role!, headers)
     if (!cause) continue

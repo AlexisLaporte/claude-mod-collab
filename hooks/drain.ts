@@ -171,6 +171,14 @@ async function drainList($: any, paths: { list: string; base: string }) {
   if (!local) return
   const known = await readJson($, paths.base)
   const base: TaskList | undefined = known?.base
+  // Sans base, rien ne dit ce qui a changé : chaque tâche passerait pour neuve et serait recréée. La liste
+  // est mise de côté, et dite.
+  if (!base) {
+    const aside = `${paths.list}.sans-base`
+    await $.process.run(['mv', '-f', paths.list, aside])
+    await alert($, `liste du rôle « ${role} » sans sa base : rien n'est renvoyé à yah ; mise de côté dans ${aside}.`)
+    return
+  }
   const byTask = new Map((await threadHeaders($)).filter(one => one.task && key(one.task.role) === key(role)).map(one => [one.task!.id, one]))
   let isKept = false
   for (const task of local.tasks) {

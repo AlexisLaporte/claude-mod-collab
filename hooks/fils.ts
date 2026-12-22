@@ -49,8 +49,14 @@ export async function newsLine($: any): Promise<{ text: string; marks: Record<st
   const live = new Set(headers.map(one => String(one.id)))
   await update($, announced, (known: Record<string, number>) => Object.fromEntries(Object.entries(known).filter(([id]) => live.has(id))))
   const known = await read($, announced)
-  const fresh = viewsOf(S.role, headers).news
+  const moved = viewsOf(S.role, headers).news
     .filter(one => one.channel !== 'invite' && (known[String(one.id)] ?? -1) < lastId(one))
+  // Un fil dont le dernier mouvement vient du rôle lui-même (sa clôture, son message) : rien à lui
+  // annoncer ; noté, il ne revient que s'il bouge encore.
+  const isOwn = (one: Header) => key(one.last?.author ?? one.author ?? '') === key(S.role!)
+  const own = moved.filter(isOwn)
+  if (own.length) await noteAnnounced($, Object.fromEntries(own.map(one => [String(one.id), lastId(one)])))
+  const fresh = moved.filter(one => !isOwn(one))
   if (!fresh.length) return undefined
   const marks = Object.fromEntries(fresh.map(one => [String(one.id), lastId(one)]))
   const isFromSession = fresh.some(one => (one.last?.author ?? one.author) !== PERSON)
