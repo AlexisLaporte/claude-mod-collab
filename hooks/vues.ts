@@ -52,6 +52,8 @@ function asTask(one: Header, status: TaskStatus): Task {
     ...(one.priority ? { priority: one.priority } : {}), ...(one.due ? { due: one.due } : {}),
     ...(one.ref ? { ref: one.ref } : {}), ...(one.owner ? { owner: one.owner } : {}),
     ...(one.blocking ? { blocking: true } : {}), ...(one.starred ? { starred: true } : {}),
+    ...(one.urgency ? { urgency: one.urgency } : {}), ...(one.returnsOn ? { returnsOn: one.returnsOn } : {}),
+    ...(one.reminders?.length ? { reminders: one.reminders } : {}),
   }
 }
 

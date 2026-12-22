@@ -7,6 +7,7 @@ import { entries } from './registry'
 import { ASK_TOOL, S } from './state'
 import { viewsOf } from './threads'
 import type { Header, Priority, Queue } from './threads'
+import { returnsText } from './urgency'
 import { clip, key, plainText, since } from './util'
 import {
   PERSON, ThreadRefused, changeThread, closeThread, isMaybeDone, isUnreachable, openThread, reopenThread, threadHeaders, writeThread, yahRemoteEntries, yahThreads,
@@ -93,6 +94,13 @@ function dueOf(raw: unknown): string | null {
   if (raw === '') return null
   need(DAY.test(String(raw)), 'due : une date AAAA-MM-JJ, ou vide pour la retirer.')
   return String(raw)
+}
+
+// Les jours où la demande revient en tête de « maintenant » ; [] les retire. yah contrôle les dates et dit
+// lui-même ce qu'il refuse (422) : le refus revient tel quel.
+function remindersOf(raw: unknown): string[] {
+  need(Array.isArray(raw) && raw.every(one => typeof one === 'string'), 'reminders : une liste de jours AAAA-MM-JJ ([] les retire).')
+  return raw as string[]
 }
 
 function refOf(raw: unknown): string | null {
@@ -197,7 +205,7 @@ function ageOf(one: Header, now: number) {
 }
 
 function marksOf(one: Header) {
-  return [one.starred ? '★ priorité de la personne' : '', one.priority, one.blocking ? 'bloquante' : '', one.due ? `échéance ${one.due}` : ''].filter(Boolean).join(', ')
+  return [one.starred ? '★ priorité de la personne' : '', one.priority, one.blocking ? 'bloquante' : '', one.due ? `échéance ${one.due}` : '', returnsText(one)].filter(Boolean).join(', ')
 }
 
 function taskLine(one: Header, role: string, now: number, position?: number) {
@@ -289,7 +297,7 @@ export async function taskTool($: any, e: any): Promise<string> {
   }
   const views = viewsOf(role, await threadHeaders($))
   if (action === 'create') {
-    only(e, 'create', ['role', 'subject', 'description', 'queue', 'at', 'priority', 'due', 'ref', 'owner'])
+    only(e, 'create', ['role', 'subject', 'description', 'queue', 'at', 'priority', 'due', 'reminders', 'ref', 'owner'])
     need(e.role === undefined || key(String(e.role)) === key(S.role!), 'create : une demande à un autre rôle part par l\'outil send, kind « demande ».')
     const queue: Queue = e.queue === undefined ? 'now' : String(e.queue) as Queue
     need(queue === 'now' || queue === 'later', 'queue : now ou later.')
@@ -300,11 +308,13 @@ export async function taskTool($: any, e: any): Promise<string> {
       ...(after !== undefined ? { after } : {}),
       ...(e.priority !== undefined && e.priority !== '' ? { priority: priorityOf(e.priority)! } : {}),
       ...(e.due !== undefined && e.due !== '' ? { due: dueOf(e.due)! } : {}),
+      ...(e.reminders !== undefined ? { reminders: remindersOf(e.reminders) } : {}),
       ...(e.ref !== undefined && e.ref !== '' ? { ref: refOf(e.ref)! } : {}),
       ...(e.owner ? { owner: String(e.owner).trim() } : {}),
     }
     const header = await openThread($, opening, { idempotencyKey: crypto.randomUUID() }).catch(err => refusal(err, 'création'))
-    return `Tâche n° ${header.id} créée${header.owner ? `, portée pour ${header.owner} (dans J'attends)` : ` en ${queue === 'now' ? 'maintenant' : 'plus tard'}`}.`
+    const back = returnsText(header)
+    return `Tâche n° ${header.id} créée${header.owner ? `, portée pour ${header.owner} (dans J'attends)` : ` en ${queue === 'now' ? 'maintenant' : 'plus tard'}`}${back ? ` (${back})` : ''}.`
   }
   const id = await idIn($, e.id, role)
   const header = await headerOf($, id, action === 'update' && e.status === 'pending')
@@ -321,16 +331,16 @@ export async function taskTool($: any, e: any): Promise<string> {
     return `${it} rangée en ${queue === 'now' ? 'maintenant' : 'plus tard'}${placed > 0 ? `, place ${placed}` : ''}.`
   }
   need(action === 'update', `Action inconnue « ${action} » : list, get, create, update, move, archive.`)
-  only(e, 'update', ['role', 'id', 'status', 'result', 'priority', 'due', 'ref', 'owner', 'assignee', 'blocking', 'starred'])
+  only(e, 'update', ['role', 'id', 'status', 'result', 'priority', 'due', 'reminders', 'ref', 'owner', 'assignee', 'blocking', 'starred'])
   if (e.starred !== undefined) {
     need(e.starred === true, 'starred : seulement true ; la personne seule retire l\'étoile, sur le site.')
-    const others = ['status', 'result', 'priority', 'due', 'ref', 'owner', 'assignee', 'blocking'].filter(name => e[name] !== undefined)
+    const others = ['status', 'result', 'priority', 'due', 'reminders', 'ref', 'owner', 'assignee', 'blocking'].filter(name => e[name] !== undefined)
     need(!others.length, `starred : seul ; ${others.join(', ')} dans un autre update.`)
     await changeThread($, id, { starred: true }, header.version).catch(err => refusal(err, `n° ${id}`))
     return `${it} étoilée : une priorité de la personne, en tête de maintenant jusqu'à ce qu'elle soit finie.`
   }
   if (e.status !== undefined) {
-    const others = ['priority', 'due', 'ref', 'owner', 'assignee', 'blocking'].filter(name => e[name] !== undefined)
+    const others = ['priority', 'due', 'reminders', 'ref', 'owner', 'assignee', 'blocking'].filter(name => e[name] !== undefined)
     need(!others.length, `status : seul (avec result) ; ${others.join(', ')} dans un autre update.`)
     const result = e.result === undefined ? '' : String(e.result).trim()
     if (e.status === 'pending') {
@@ -345,7 +355,7 @@ export async function taskTool($: any, e: any): Promise<string> {
     return `${it} ${status === 'faite' ? 'faite' : 'abandonnée'}${isTheirs ? ` : ${who(header.author)} voit sa clôture en Nouvelles` : ''}.`
   }
   if (e.assignee !== undefined) {
-    const others = ['priority', 'due', 'ref', 'owner', 'blocking', 'result'].filter(name => e[name] !== undefined)
+    const others = ['priority', 'due', 'reminders', 'ref', 'owner', 'blocking', 'result'].filter(name => e[name] !== undefined)
     need(!others.length, `assignee : seul ; ${others.join(', ')} dans un autre update.`)
     const passed = await changeThread($, id, { assignee: String(e.assignee).trim() }, header.version).catch(err => refusal(err, `n° ${id}`))
     return `${it} passée à ${who(passed.assignee)} : elle l'a en Nouvelles.`
@@ -354,13 +364,15 @@ export async function taskTool($: any, e: any): Promise<string> {
   const change: Change = {
     ...(e.priority !== undefined ? { priority: priorityOf(e.priority) } : {}),
     ...(e.due !== undefined ? { due: dueOf(e.due) } : {}),
+    ...(e.reminders !== undefined ? { reminders: remindersOf(e.reminders) } : {}),
     ...(e.ref !== undefined ? { ref: refOf(e.ref) } : {}),
     ...(e.owner !== undefined ? { owner: String(e.owner).trim() || null } : {}),
     ...(e.blocking !== undefined ? { blocking: e.blocking === true } : {}),
   }
-  need(Object.keys(change).length > 0, 'update : status, priority, due, ref, owner, blocking, starred ou assignee.')
-  await changeThread($, id, change, header.version).catch(err => refusal(err, `n° ${id}`))
-  return `${it} mise à jour.`
+  need(Object.keys(change).length > 0, 'update : status, priority, due, reminders, ref, owner, blocking, starred ou assignee.')
+  const changed = await changeThread($, id, change, header.version).catch(err => refusal(err, `n° ${id}`))
+  const back = returnsText(changed)
+  return `${it} mise à jour${back ? ` (${back})` : ''}.`
 }
 
 // ---------- ask ----------

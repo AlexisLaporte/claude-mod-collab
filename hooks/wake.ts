@@ -10,7 +10,7 @@ import { logOnce, threadHeaders, yahRemoteEntries } from './yah'
 
 // ---------- Réveil (yah, docs/modele.md, « Remise et réveil ») ----------
 // Une session arrêtée est rouverte par sa machine, jamais par l'expéditeur : pour une demande qu'elle
-// porte sans l'avoir rangée, ou une réponse (message, clôture) à l'une de ses demandes chez un autre ;
+// porte sans l'avoir rangée, ou dont le rappel vient d'arriver (accord d'Alexis, n° 125122), ou une réponse (message, clôture) à l'une de ses demandes chez un autre ;
 // jamais pour une info. Un seul réveil par rôle, quel que soit le nombre de fils : la ligne qu'il lit en
 // démarrant les compte. Les plafonds du poste diffèrent le réveil sans l'annuler : il est recalculé à
 // chaque passage. Plusieurs en attente : les demandes bloquantes d'abord, puis P1, P2, P3, puis les plus

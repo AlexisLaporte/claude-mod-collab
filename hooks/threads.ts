@@ -1,3 +1,4 @@
+import type { Urgency } from './urgency'
 import { key } from './util'
 
 // L'acteur de la personne dans yah.
@@ -12,7 +13,7 @@ export type ThreadKind = 'info' | 'demande'
 export type ThreadStatus = 'ouverte' | 'faite' | 'abandonnee'
 export type Queue = 'now' | 'later'
 export type Priority = 'P1' | 'P2' | 'P3'
-export type Channel = 'session' | 'page' | 'bandeau' | 'connecteur' | 'invite' | 'conversion'
+export type Channel = 'session' | 'page' | 'bandeau' | 'connecteur' | 'invite' | 'conversion' | 'rappel'
 export type MessageKind = 'message' | 'passee' | 'rangee' | 'faite' | 'abandonnee' | 'rouverte'
 export type To = { actor: string } | { group: string } | { all: true }
 
@@ -30,6 +31,11 @@ export type Header = {
   // Une priorité d'Alexis (l'étoile ★), qu'elle seule retire, sur le site ; un yah plus ancien ne la
   // rend pas : absente vaut faux.
   starred?: boolean
+  // Ses rappels (des jours, triés), le jour où elle revient seule en tête de « maintenant », et ce qui
+  // presse : yah les calcule (yah/agenda.py), le mod les montre sans les recalculer. Absents d'un en-tête
+  // gardé d'un yah plus ancien : la relève complète qui suit la mise à jour du mod les apporte (yah.ts,
+  // THREADS_SHAPE).
+  reminders?: string[]; returnsOn?: string | null; urgency?: Urgency
   // L'ancienne tâche dont le fil vient (conversion) : le mod rejoue les écarts d'une liste restée ici.
   task: { role: string; id: number } | null
   at: number; changedAt: number; closedAt: number | null
@@ -68,6 +74,24 @@ function nowOrder(a: Header, b: Header) {
   return Number(!!b.starred) - Number(!!a.starred) || byRank(a, b)
 }
 
+// « Plus tard » : les datées d'abord (returnsOn), du jour le plus proche au plus loin, puis les autres par rang.
+function laterOrder(a: Header, b: Header) {
+  if (!!a.returnsOn !== !!b.returnsOn) return a.returnsOn ? -1 : 1
+  if (a.returnsOn && b.returnsOn && a.returnsOn !== b.returnsOn) return a.returnsOn < b.returnsOn ? -1 : 1
+  return byRank(a, b)
+}
+
+// Le dernier mouvement d'un fil est un rappel venu à son jour : un « rangée » de yah lui-même (sans
+// auteur), canal rappel (yah/recall.py).
+export function isRecall(one: Header): boolean {
+  return one.last?.kind === 'rangee' && one.last.author === null && one.last.channel === 'rappel'
+}
+
+// L'auteur du dernier mouvement d'un fil : null pour yah lui-même (un rappel, une conversion).
+export function lastAuthor(one: Header): string | null {
+  return one.last ? one.last.author : one.author
+}
+
 // Les quatre vues d'un acteur. Nouvelles : les demandes qu'il porte sans les avoir rangées, et les
 // fils où un message d'un autre n'est pas lu (une demande rangée y paraît aussi, sans quitter sa file).
 // Maintenant, Plus tard : ses demandes rangées, dans leur ordre. J'attends : ses demandes ouvertes chez
@@ -84,7 +108,7 @@ export function viewsOf(actor: string, headers: Iterable<Header>): Views {
   }
   views.news.sort((a, b) => a.id - b.id)
   views.now.sort(nowOrder)
-  views.later.sort(byRank)
+  views.later.sort(laterOrder)
   views.waiting.sort((a, b) => a.id - b.id)
   return views
 }
@@ -102,16 +126,17 @@ export function wakeOrder(a: Header, b: Header): number {
   return Number(b.blocking) - Number(a.blocking) || (RANK[a.priority ?? ''] ?? 4) - (RANK[b.priority ?? ''] ?? 4) || a.at - b.at || a.id - b.id
 }
 
-// Ce qui rouvre une session arrêtée de cet acteur : une demande qu'il porte et n'a pas rangée, ou un
-// message (ou une clôture) non lu sur l'une de ses demandes ouvertes chez un autre (J'attends) ; jamais
-// une info. Rend le fil qui passe en tête, ou undefined.
+// Ce qui rouvre une session arrêtée de cet acteur : une demande qu'il porte et n'a pas rangée, ou dont le
+// rappel vient d'arriver, ou un message (ou une clôture) non lu sur l'une de ses demandes ouvertes chez un
+// autre (J'attends) ; jamais une info. Rend le fil qui passe en tête, ou undefined.
 export function wakeCause(actor: string, headers: Iterable<Header>): Header | undefined {
   const wanted = key(actor)
   const causes: Header[] = []
   for (const one of headers) {
     if (one.kind !== 'demande') continue
     const isCarrier = same(one.assignee, wanted)
-    if (isCarrier && isUnsorted(one)) causes.push(one)
+    // Un rappel venu à son jour, pas encore lu, réveille son porteur comme une demande nouvelle.
+    if (isCarrier && (isUnsorted(one) || (isRecall(one) && unreadBy(one, wanted) > 0))) causes.push(one)
     else if (same(one.author, wanted) && !isCarrier && unreadBy(one, wanted) > 0) causes.push(one)
   }
   return causes.sort(wakeOrder)[0]

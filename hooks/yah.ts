@@ -939,11 +939,14 @@ function threadsPath() {
   return `${dir()}/fils.json`
 }
 
-type ThreadsCache = { source: string; seq: number; fullAt: number; threads: Header[] }
+// La forme des en-têtes gardés : 2 depuis que yah rend reminders, returnsOn et urgency. Un cache d'une autre
+// forme est relevé en entier, une fois : aucun en-tête d'avant ne reste sans eux.
+const THREADS_SHAPE = 2
+type ThreadsCache = { source: string; shape: number; seq: number; fullAt: number; threads: Header[] }
 
 export async function pullThreads($: any, held: Held, now: number) {
   const saved: ThreadsCache | undefined = await readJson($, threadsPath())
-  const isKnown = saved?.source === source() && Number.isSafeInteger(saved?.seq)
+  const isKnown = saved?.source === source() && saved?.shape === THREADS_SHAPE && Number.isSafeInteger(saved?.seq)
   const isFull = !isKnown || now - (saved.fullAt ?? 0) >= FULL_MS
   const kept = new Map<number, Header>(isFull ? [] : saved!.threads.map(one => [one.id, one]))
   const since = isFull ? 0 : saved!.seq
@@ -952,7 +955,7 @@ export async function pullThreads($: any, held: Held, now: number) {
     const reply = await call($, 'GET', `/threads?since=${since}&limit=${PAGE}${after ? `&after=${after}` : ''}`, { held })
     if (reply.status === 304) {
       // Rien depuis le repère. Sur une relève complète (since=0), rien ne vit : le cache est vide, mais relevé.
-      if (isFull) await writeAtomic($, threadsPath(), JSON.stringify({ source: source(), seq: since, fullAt: now, threads: [] }))
+      if (isFull) await writeAtomic($, threadsPath(), JSON.stringify({ source: source(), shape: THREADS_SHAPE, seq: since, fullAt: now, threads: [] }))
       return
     }
     const { seq, more, threads } = reply.body ?? {}
@@ -969,7 +972,7 @@ export async function pullThreads($: any, held: Held, now: number) {
       after = Math.max(after, one.seq)
     }
     if (more === true && threads.length) continue
-    await writeAtomic($, threadsPath(), JSON.stringify({ source: source(), seq, fullAt: isFull ? now : saved!.fullAt, threads: [...kept.values()] }))
+    await writeAtomic($, threadsPath(), JSON.stringify({ source: source(), shape: THREADS_SHAPE, seq, fullAt: isFull ? now : saved!.fullAt, threads: [...kept.values()] }))
     return
   }
 }
@@ -1045,12 +1048,12 @@ export async function yahThreadRead($: any, id: number, upTo: number, channel?: 
 // qui le dit (Unreachable si yah ne répond pas : l'appelant décide de garder ou non).
 export type Opening = {
   kind: 'info' | 'demande'; to: { actor: string } | { group: string } | { all: true }; subject: string; text?: string
-  priority?: 'P1' | 'P2' | 'P3'; blocking?: boolean; due?: string; ref?: string; owner?: string; options?: string[]; about?: string
+  priority?: 'P1' | 'P2' | 'P3'; blocking?: boolean; due?: string; reminders?: string[]; ref?: string; owner?: string; options?: string[]; about?: string
   queue?: 'now' | 'later'; after?: number | null
 }
 export type Change = {
   queue?: 'now' | 'later'; after?: number | null; priority?: 'P1' | 'P2' | 'P3' | null; blocking?: boolean; due?: string | null
-  ref?: string | null; owner?: string | null; assignee?: string
+  reminders?: string[]; ref?: string | null; owner?: string | null; assignee?: string
   // Seulement true : la personne seule retire l'étoile, sur le site (yah refuse false, 403).
   starred?: true
 }

@@ -26,7 +26,7 @@ import { restart } from './restart'
 import { setChime } from './chime'
 import { clip, hhmm, key, launchArgs, plain } from './util'
 import { modelText } from './models'
-import { URGENCY_COLOR, dayOf, marksText, stalledText, urgencyOf } from './urgency'
+import { URGENCY_COLOR, dayOf, marksText, stalledText } from './urgency'
 
 // Le bandeau est compact : la phrase qui compte, sur deux lignes au plus ;
 // Maj+A (A. Agrandir), ctrl+x g, /attend ou /taches ouvre le panneau BAND_PANE, la vue d'ensemble :
@@ -608,13 +608,13 @@ function numberOf($: any, e: any, id: number) {
   return <Text dimColor>{shortNumber(id)}</Text>
 }
 
-// La priorité, « bloque » et l'échéance d'une tâche, dans la couleur de son urgence (urgency.ts) ; rien
-// pour une tâche sans marque.
+// La priorité, « bloque », l'échéance et le jour où elle revient, dans la couleur de son urgence, telle que
+// yah la dit (urgency.ts) ; rien pour une tâche sans marque.
 function taskMarks($: any, e: any, task: Task, today: string) {
   const { Text } = $.ui.resolve(e)
   const marks = marksText(task, today)
   if (!marks) return null
-  const color = URGENCY_COLOR[urgencyOf(task, today)]
+  const color = task.urgency ? URGENCY_COLOR[task.urgency] : undefined
   return <Text color={color} dimColor={!color}>{marks} · </Text>
 }
 
@@ -1109,10 +1109,10 @@ export async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'r
       return { result: await sendTool($, params) }
     }
     if (tool === 'task') {
-      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result', 'priority', 'due', 'ref', 'queue', 'at', 'owner', 'assignee', 'blocking', 'starred', 'role', 'since', 'until', 'q', 'before'])
+      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result', 'priority', 'due', 'reminders', 'ref', 'queue', 'at', 'owner', 'assignee', 'blocking', 'starred', 'role', 'since', 'until', 'q', 'before'])
       // Une session sans rôle n'a pas de fils : sa liste reste sur le poste.
       if (!S.role) {
-        for (const field of ['assignee', 'blocking', 'role', 'since', 'until', 'q', 'before']) if (e[field] !== undefined) throw new Error(`${field} : pour une session qui tient un rôle (/role <nom>).`)
+        for (const field of ['assignee', 'blocking', 'reminders', 'role', 'since', 'until', 'q', 'before']) if (e[field] !== undefined) throw new Error(`${field} : pour une session qui tient un rôle (/role <nom>).`)
         return { result: await todoTool($, params) }
       }
       return { result: await taskTool($, params) }
@@ -1313,7 +1313,7 @@ export const register: Register = (on, options) => {
       name: 'task',
       isDeferred: false,
       description: 'Les demandes que ton rôle porte, et celles qu\'il attend, en quatre vues (list) : Nouvelles (arrivées et pas encore rangées, ou un message non lu), '
-        + 'Maintenant (dans l\'ordre, la première en cours ; les priorités de la personne, ★, en tête : elles te sont rappelées jusqu\'à ce qu\'elles soient finies), Plus tard (attend qu\'on la passe en maintenant : toi, ton manager ou la personne, jamais d\'elle-même), J\'attends (tes demandes chez un autre). '
+        + 'Maintenant (dans l\'ordre, la première en cours ; les priorités de la personne, ★, en tête : elles te sont rappelées jusqu\'à ce qu\'elles soient finies), Plus tard (datée, elle revient seule en maintenant le jour dit ; sinon, quand on l\'y passe), J\'attends (tes demandes chez un autre). '
         + 'Ranger une Nouvelle, ou changer une place : move (queue, at). Un travail qui dure : découpe-le en tâches à toi (create), à l\'impératif et dans tes mots. '
         + 'Clore : update, status completed avec result (ce qui est fait, avec le commit ou le lien), ou dropped avec la raison ; une demande reçue, sa clôture arrive à son auteur ; la tienne chez un autre, dropped la retire. '
         + 'Passer à un autre rôle : update, assignee. Chaque message que la personne tape devient une demande en maintenant, close seule à la fin du tour qui y répond. '
@@ -1333,6 +1333,7 @@ export const register: Register = (on, options) => {
           at: { type: 'number', description: 'create, move : la place dans la file, 1 pour la tête (now : la demande en cours) ; absente, au bout' },
           priority: { type: 'string', enum: ['P1', 'P2', 'P3', ''], description: 'create, update : la priorité (vide la retire)' },
           due: { type: 'string', description: 'create, update : l\'échéance, AAAA-MM-JJ (vide la retire)' },
+          reminders: { type: 'array', items: { type: 'string' }, description: 'create, update : les jours où elle revient en maintenant, AAAA-MM-JJ ([] les retire)' },
           ref: { type: 'string', description: 'create, update : le renvoi vers la source (URL https d\'une issue GitHub, d\'une page de documentation), au lieu d\'en recopier le contenu (vide le retire)' },
           owner: { type: 'string', description: 'create, update : la personne extérieure pour qui tu la suis (vide le retire)' },
           assignee: { type: 'string', description: 'update : passe la demande à ce rôle (elle y arrive en Nouvelles)' },
@@ -1543,7 +1544,7 @@ export const register: Register = (on, options) => {
     const isLaterShown = !T.isUnfolded && !T.mine.length && T.later.length > 0
     const shown = isLaterShown ? T.later : T.mine
     const hidden = T.isUnfolded ? [] : shown.slice(MINE_SHOWN)
-    const hiddenUrgent = hidden.filter(one => urgencyOf(one, today) === 'high').length
+    const hiddenUrgent = hidden.filter(one => one.urgency === 'high').length
     const others = T.isUnfolded ? [] : [
       hidden.length ? `+${hidden.length} ${isLaterShown ? 'plus tard' : 'maintenant'}` : '',
       T.news.length ? `${T.news.length} ${T.news.length > 1 ? 'nouvelles' : 'nouvelle'}` : '',

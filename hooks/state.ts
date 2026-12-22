@@ -1,3 +1,5 @@
+import type { Urgency } from './urgency'
+
 // ---------- État partagé ----------
 // Les types du mod, les noms de ses outils et tout ce que ses modules lisent
 // ou changent en commun. Une variable qu'un module réaffecte vit dans un objet
@@ -80,6 +82,8 @@ export type Task = {
   priority?: TaskPriority; due?: string; ref?: string; owner?: string; closedAt?: number
   // Une demande qui bloque son auteur (blocking) ; une priorité d'Alexis (starred, l'étoile ★).
   blocking?: boolean; starred?: boolean
+  // Ce que yah en dit (threads.ts, Header) : ce qui presse, le jour où elle revient seule, ses rappels.
+  urgency?: Urgency; returnsOn?: string; reminders?: string[]
   // Une question ou une information du bandeau à laquelle la personne ne peut pas répondre d'ici (sa
   // réponse attend yah, le texte n'est pas relevé, ou le fil vaut sur une autre machine) : la raison,
   // dite à la place des boutons de réponse.

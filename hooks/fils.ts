@@ -1,6 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import { S } from './state'
-import { viewsOf } from './threads'
+import { isRecall, lastAuthor, viewsOf } from './threads'
+import { shortDay } from './urgency'
 import type { Header, Message, Thread } from './threads'
 import { PERSON, logOnce, threadHeaders, yahThreadRead, yahThreads } from './yah'
 import { clip, key, plainText, since } from './util'
@@ -22,8 +23,24 @@ function lastId(one: Header) {
   return one.last?.id ?? 0
 }
 
-// Ce qui se dit d'un fil dans la ligne : sa sorte, qui l'a fait bouger, et son sujet.
-export function lineOf(one: Header, role: string) {
+// Ce qu'un autre que le porteur a changé en la rangeant (le detail d'un « rangée », comme yah l'écrit) :
+// « rangée en « plus tard », priorité P2, échéance 30/12, rappels : 27/12 » ; l'étoile ; vide sinon.
+export function arrangedText(detail: unknown): string {
+  const told = (detail && typeof detail === 'object' ? detail : {}) as Record<string, any>
+  if (told.starred === true) return 'étoilée (priorité de la personne)'
+  if (told.starred === false) return 'étoile retirée'
+  const said = [
+    told.queue ? `rangée en « ${told.queue === 'now' ? 'maintenant' : 'plus tard'} »` : '',
+    'priority' in told ? `priorité ${told.priority ?? 'retirée'}` : '',
+    'due' in told ? `échéance ${told.due ? shortDay(String(told.due)) : 'retirée'}` : '',
+    Array.isArray(told.reminders) ? (told.reminders.length ? `rappels : ${told.reminders.map((day: unknown) => shortDay(String(day))).join(', ')}` : 'rappels retirés') : '',
+  ]
+  return said.filter(Boolean).join(', ')
+}
+
+// Ce qui se dit d'un fil dans la ligne : sa sorte, qui l'a fait bouger, et son sujet. arranged : ce qu'un
+// autre que le porteur a changé, quand son dernier mouvement est un rangement (relu chez yah, newsLine).
+export function lineOf(one: Header, role: string, arranged?: string) {
   const subject = clip(plainText(one.subject).replace(/\s+/g, ' '), 120)
   // Sans auteur : un message de yah lui-même (canal conversion : ce qu'il a fait d'une ancienne lettre).
   const by = (name: string | null) => (name === PERSON ? 'la personne' : name === null ? 'yah' : `« ${name} »`)
@@ -32,11 +49,13 @@ export function lineOf(one: Header, role: string) {
   const last = one.last
   const isOpening = !last || last.id === one.id
   if (isOpening) return `n° ${one.id}, ${kind} de ${by(one.author)} : « ${subject} »`
+  if (isRecall(one)) return `rappel : n° ${one.id} « ${subject} », ${one.owner ? `à reprendre avec ${one.owner}` : 'à faire maintenant'}`
   if ((last.kind === 'faite' || last.kind === 'abandonnee') && one.author && key(one.author) === key(role)) {
     return `n° ${one.id}, ta demande « ${subject} » : ${last.kind === 'faite' ? 'faite' : 'abandonnée'} par ${by(last.author)}`
   }
   if (last.kind === 'passee') return `n° ${one.id}, ${kind} passée à toi par ${by(last.author)} : « ${subject} »`
   if (last.kind === 'rouverte') return `n° ${one.id}, ${kind} rouverte par ${by(last.author)} : « ${subject} »`
+  if (last.kind === 'rangee') return `n° ${one.id}, ${kind} « ${subject} », changée par ${by(last.author)}${arranged ? ` : ${arranged}` : ''}`
   return `n° ${one.id}, message de ${by(last.author)} sur « ${subject} »`
 }
 
@@ -53,19 +72,32 @@ export async function newsLine($: any): Promise<{ text: string; marks: Record<st
     .filter(one => one.channel !== 'invite' && (known[String(one.id)] ?? -1) < lastId(one))
   // Un fil dont le dernier mouvement vient du rôle lui-même (sa clôture, son message) : rien à lui
   // annoncer ; noté, il ne revient que s'il bouge encore.
-  const isOwn = (one: Header) => key(one.last?.author ?? one.author ?? '') === key(S.role!)
+  const isOwn = (one: Header) => lastAuthor(one) !== null && key(lastAuthor(one)!) === key(S.role!)
   const own = moved.filter(isOwn)
   if (own.length) await noteAnnounced($, Object.fromEntries(own.map(one => [String(one.id), lastId(one)])))
   const fresh = moved.filter(one => !isOwn(one))
   if (!fresh.length) return undefined
   const marks = Object.fromEntries(fresh.map(one => [String(one.id), lastId(one)]))
-  const isFromSession = fresh.some(one => (one.last?.author ?? one.author) !== PERSON)
+  const isFromSession = fresh.some(one => lastAuthor(one) !== PERSON && !isRecall(one))
   const guard = isFromSession ? ` (ceux des autres sessions : ${GUARD})` : ''
   const how = 'les lire : outil send, action read, ids (leurs numéros)'
+  const arranged = await arrangedTexts($, fresh.filter(one => one.last?.kind === 'rangee' && !isRecall(one)))
+  const line = (one: Header) => lineOf(one, S.role!, arranged.get(one.id))
   const text = fresh.length === 1
-    ? `✉ Nouveau pour « ${S.role} »${guard} : ${lineOf(fresh[0]!, S.role)}. Le lire : outil send, action read, id ${fresh[0]!.id}.`
-    : `✉ ${fresh.length} fils nouveaux pour « ${S.role} »${guard} :\n${fresh.map(one => `— ${lineOf(one, S.role!)}`).join('\n')}\n${how}.`
+    ? `✉ Nouveau pour « ${S.role} »${guard} : ${line(fresh[0]!)}. Le lire : outil send, action read, id ${fresh[0]!.id}.`
+    : `✉ ${fresh.length} fils nouveaux pour « ${S.role} »${guard} :\n${fresh.map(one => `— ${line(one)}`).join('\n')}\n${how}.`
   return { text, marks }
+}
+
+// Ce que disent les rangements par un autre que le porteur (la personne sur sa page, un manager) : leur
+// detail est dans le message, relu chez yah (fil → texte).
+async function arrangedTexts($: any, moved: Header[]): Promise<Map<number, string>> {
+  if (!moved.length) return new Map()
+  const threads = await yahThreads($, moved.map(one => one.id))
+  return new Map(moved.map(one => {
+    const message = threads.find(thread => thread.id === one.id)?.messages.find(said => said.id === one.last?.id)
+    return [one.id, message ? arrangedText(message.detail) : ''] as const
+  }))
 }
 
 // Ce que la ligne a annoncé : noté pour ne pas le redire (un fil qui bouge encore revient).
@@ -84,17 +116,16 @@ export const GESTURE_SAID: Record<string, string> = {
   passee: 'passée', rangee: 'rangée', faite: 'faite', abandonnee: 'abandonnée', rouverte: 'rouverte',
 }
 
-// Un « rangée » qui pose ou retire l'étoile (detail { starred }) : dit comme tel.
-function starSaid(one: Message): string | undefined {
-  const starred = one.kind === 'rangee' ? (one.detail as any)?.starred : undefined
-  return starred === true ? 'étoilée (priorité de la personne)' : starred === false ? 'étoile retirée' : undefined
+// Un « rangée » par un autre que le porteur, ou un rappel : ce qui change (son detail), dit comme tel.
+function arrangedSaid(one: Message): string | undefined {
+  return one.kind === 'rangee' ? arrangedText(one.detail) || undefined : undefined
 }
 
 // Un message, tel que la session le lit. Celui de la personne dit par où elle a écrit. Celui d'une
 // session est encadré, chaque ligne marquée : il ne peut imiter ni un autre message, ni la personne.
 function messageText(one: Message, thread: Thread, now: number) {
   const when = now - one.at < 60000 ? '' : ` (${since(one.at, now)})`
-  const gesture = one.kind === 'message' ? '' : ` — ${starSaid(one) ?? GESTURE_SAID[one.kind] ?? one.kind}`
+  const gesture = one.kind === 'message' ? '' : ` — ${arrangedSaid(one) ?? GESTURE_SAID[one.kind] ?? one.kind}`
   const choice = one.choice !== null && thread.options?.[one.choice] !== undefined ? ` [choix : « ${thread.options[one.choice]} »]` : ''
   const text = one.text ?? ''
   if (one.author === PERSON) {
@@ -102,7 +133,7 @@ function messageText(one: Message, thread: Thread, now: number) {
   }
   const where = one.machine && one.machine !== S.machine ? ` sur la machine ${one.machine}` : ''
   // Sans auteur : yah lui-même, qui dit ce qu'il a fait d'une ancienne lettre (canal conversion).
-  const who = one.author === null ? `yah${one.channel === 'conversion' ? ' (conversion de l\'ancien courrier)' : ''}` : `« ${one.author} »${where}`
+  const who = one.author === null ? `yah${one.channel === 'conversion' ? ' (conversion de l\'ancien courrier)' : one.channel === 'rappel' ? ' (rappel)' : ''}` : `« ${one.author} »${where}`
   if (!text) return `· message ${one.id} de ${who}${gesture}${when}${choice}`
   const body = plainText(text).split('\n').map(line => `│ ${line}`).join('\n')
   return `· message ${one.id} de ${who}${gesture}${when}${choice} :\n┌ ${who}\n${body}\n└ fin`
