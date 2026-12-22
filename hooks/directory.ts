@@ -1,4 +1,4 @@
-import { archivedRoles, focusGroup, roleDoc, roles } from './cards'
+import { focusGroup, roleDoc, roles } from './cards'
 import { loadGroups, supervisorOf } from './groups'
 import { entries, isAlive } from './registry'
 import { G, ROLE_TOOL, S, ASK_TOOL, WRITE_TOOL } from './state'
@@ -105,21 +105,4 @@ export async function refreshDirectory($: any) {
   G.directory = next
   G.team = rules
   await askContext($)
-}
-
-// Les rôles qui contiennent ce texte (nom, groupe ou phrase), avec leur état ; « * » : tous.
-export async function searchRoles($: any, wanted: string): Promise<string> {
-  const all = await roles($)
-  const lines = await directoryLines($, all, true)
-  const term = key(wanted.trim())
-  // Chaque mot cherché doit commencer un mot de la ligne : « ci » trouve « CI/CD », pas « financière ».
-  const words = term.split(/[^\p{L}\p{N}]+/u).filter(Boolean)
-  const matches = (line: string) => {
-    const own = key(line).split(/[^\p{L}\p{N}]+/u)
-    return words.every(word => own.some(one => one.startsWith(word)))
-  }
-  const found = term === '*' || !words.length ? lines : lines.filter(matches)
-  const archived = (await archivedRoles($)).filter(one => term === '*' || !words.length || matches(`${one.name} ${one.group}`))
-  const tail = archived.length ? `\n\nArchivés (ne s'ouvrent plus, ne reçoivent rien) : ${archived.map(one => one.name).join(', ')}.` : ''
-  return (found.length ? `${found.length} rôle(s) :\n${found.join('\n')}` : `Aucun rôle actif ne contient « ${wanted} ». « * » pour tous.`) + tail
 }

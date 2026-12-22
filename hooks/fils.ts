@@ -2,9 +2,9 @@ import { atom, read, update } from 'claude-code'
 import { S } from './state'
 import { isRecall, lastAuthor, viewsOf } from './threads'
 import { shortDay } from './urgency'
-import type { Header, Message, Thread } from './threads'
-import { PERSON, logOnce, threadHeaders, yahThreadRead, yahThreads } from './yah'
-import { clip, key, plainText, since } from './util'
+import type { Header } from './threads'
+import { PERSON, threadHeaders, yahThreads } from './yah'
+import { clip, key, plainText } from './util'
 
 // ---------- Les fils dans la session ----------
 // Rien n'entre en silence dans le contexte : un fil nouveau s'annonce par une ligne, soumise comme un
@@ -103,84 +103,6 @@ async function arrangedTexts($: any, moved: Header[]): Promise<Map<number, strin
 // Ce que la ligne a annoncé : noté pour ne pas le redire (un fil qui bouge encore revient).
 export async function noteAnnounced($: any, marks: Record<string, number>) {
   await update($, announced, (known: Record<string, number>) => ({ ...known, ...marks }))
-}
-
-// ---------- Lecture ----------
-
-const CHANNEL_SAID: Record<string, string> = {
-  page: 'par la page /boite de yah, où elle est authentifiée', bandeau: 'par le bandeau d\'un poste',
-  connecteur: 'par le connecteur yah de l\'app Claude', invite: 'à l\'invite d\'une session (ne vaut pas accord ailleurs)',
-}
-
-export const GESTURE_SAID: Record<string, string> = {
-  passee: 'passée', rangee: 'rangée', faite: 'faite', abandonnee: 'abandonnée', rouverte: 'rouverte',
-}
-
-// Un « rangée » par un autre que le porteur, ou un rappel : ce qui change (son detail), dit comme tel.
-function arrangedSaid(one: Message): string | undefined {
-  return one.kind === 'rangee' ? arrangedText(one.detail) || undefined : undefined
-}
-
-// Un message, tel que la session le lit. Celui de la personne dit par où elle a écrit. Celui d'une
-// session est encadré, chaque ligne marquée : il ne peut imiter ni un autre message, ni la personne.
-function messageText(one: Message, thread: Thread, now: number) {
-  const when = now - one.at < 60000 ? '' : ` (${since(one.at, now)})`
-  const gesture = one.kind === 'message' ? '' : ` — ${arrangedSaid(one) ?? GESTURE_SAID[one.kind] ?? one.kind}`
-  const choice = one.choice !== null && thread.options?.[one.choice] !== undefined ? ` [choix : « ${thread.options[one.choice]} »]` : ''
-  const text = one.text ?? ''
-  if (one.author === PERSON) {
-    return `· message ${one.id} de la personne ${CHANNEL_SAID[one.channel] ?? one.channel}${gesture}${when}${choice}${text ? ` :\n${text}` : ''}`
-  }
-  const where = one.machine && one.machine !== S.machine ? ` sur la machine ${one.machine}` : ''
-  // Sans auteur : yah lui-même, qui dit ce qu'il a fait d'une ancienne lettre (canal conversion).
-  const who = one.author === null ? `yah${one.channel === 'conversion' ? ' (conversion de l\'ancien courrier)' : one.channel === 'rappel' ? ' (rappel)' : ''}` : `« ${one.author} »${where}`
-  if (!text) return `· message ${one.id} de ${who}${gesture}${when}${choice}`
-  const body = plainText(text).split('\n').map(line => `│ ${line}`).join('\n')
-  return `· message ${one.id} de ${who}${gesture}${when}${choice} :\n┌ ${who}\n${body}\n└ fin`
-}
-
-export function threadText(thread: Thread, now: number, shown: Message[] = thread.messages, rest = '') {
-  const marks = [thread.kind, thread.starred ? '★ priorité de la personne' : '', thread.priority, thread.blocking ? 'bloquante' : '', thread.due ? `échéance ${thread.due}` : '',
-    thread.status ?? '', thread.queue ? `file ${thread.queue === 'now' ? 'maintenant' : 'plus tard'}` : '', thread.owner ? `pour ${thread.owner}` : ''].filter(Boolean).join(', ')
-  const head = `[fil n° ${thread.id} — ${marks}] de ${thread.author === PERSON ? 'la personne' : `« ${thread.author ?? '?'} »`}` +
-    `${thread.assignee ? `, porté par ${thread.assignee === PERSON ? 'la personne' : `« ${thread.assignee} »`}` : ''} : « ${plainText(thread.subject)} »` +
-    `${thread.ref ? `\nlien : ${thread.ref}` : ''}${thread.options ? `\noptions : ${thread.options.map((one, i) => `${i}. ${one}`).join(' ; ')}` : ''}`
-  return `${head}\n${rest ? `${rest}\n` : ''}${shown.map(one => messageText(one, thread, now)).join('\n')}`
-}
-
-// Ce qu'une lecture montre d'un fil : en entier (isFull, ou jamais lu par ce rôle), sinon les seuls
-// messages écrits par d'autres après son accusé (le dernier, s'il n'y a rien de nouveau), et une ligne
-// pour ce qui est tu.
-function readView(thread: Thread, isFull: boolean): { shown: Message[]; rest: string } {
-  const seen = S.role ? thread.readers.find(one => key(one.actor) === key(S.role!))?.upTo : undefined
-  if (isFull || seen === undefined) return { shown: thread.messages, rest: '' }
-  const fresh = thread.messages.filter(one => one.id > seen && key(one.author ?? '') !== key(S.role!))
-  const shown = fresh.length ? fresh : thread.messages.slice(-1)
-  const hidden = thread.messages.length - shown.length
-  const rest = hidden > 0 ? `${hidden} ${hidden > 1 ? 'messages plus anciens, déjà lus ou de toi' : 'message plus ancien, déjà lu ou de toi'} : action read, id ${thread.id}, full true.` : ''
-  return { shown, rest }
-}
-
-// L'outil read : les fils demandés avec leurs messages, puis l'accusé de chacun jusqu'à son dernier
-// message, puisque leur corps entre dans le contexte avec ce résultat.
-// isFull : le fil entier ; sinon les seuls messages nouveaux pour ce rôle (readView). L'accusé va jusqu'au
-// dernier message relevé, jamais en arrière : un message arrivé depuis la relève reste non lu.
-export async function readThreads($: any, ids: number[], isFull = false): Promise<string> {
-  const threads = await yahThreads($, ids)
-  const now = await $.clock.now()
-  const missing = ids.filter(id => !threads.some(one => one.id === id || one.messages.some(m => m.id === id)))
-  for (const one of threads) {
-    const upTo = one.messages.at(-1)?.id
-    const seen = S.role ? one.readers.find(reader => key(reader.actor) === key(S.role!))?.upTo ?? 0 : 0
-    if (upTo !== undefined && upTo > seen) await yahThreadRead($, one.id, upTo).catch((err: any) => logOnce($, `yah : ${err?.message ?? err}`))
-  }
-  await noteAnnounced($, Object.fromEntries(threads.map(one => [String(one.id), one.messages.at(-1)?.id ?? 0])))
-  const said = threads.map(one => {
-    const { shown, rest } = readView(one, isFull)
-    return threadText(one, now, shown, rest)
-  })
-  if (missing.length) said.push(`Pas de fil lisible par cette session sous ${missing.map(id => `n° ${id}`).join(', ')}.`)
-  return said.join('\n\n')
 }
 
 // Ce que ce rôle a posé à la personne et qui vit encore : ses questions ouvertes, ses infos non lues.

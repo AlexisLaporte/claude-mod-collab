@@ -118,19 +118,6 @@ export function isManagerOf(group: Group | undefined, role: string | undefined):
   return !!group && !!role && group.managers.has(key(role))
 }
 
-// Les rôles sous celui-ci dans l'arbre du groupe, directs ou non, dans l'ordre de l'arbre.
-export function descendantsOf(group: Group, role: string): string[] {
-  const isUnder = (one: string) => {
-    // seen : un arbre fautif (« - a (groupe X) » puis « - a » dessous) ne fait pas tourner en rond.
-    const seen = new Set<string>([key(one)])
-    for (let boss = group.parent.get(key(one)); boss && !seen.has(key(boss)); boss = group.parent.get(key(boss))) {
-      if (key(boss) === key(role)) return true
-      seen.add(key(boss))
-    }
-    return false
-  }
-  return group.members.filter(isUnder)
-}
 
 // Le groupe fixé par le dossier : « groupe » du premier .claude/session.json en remontant.
 export async function findDirGroup($: any, from: string = S.cwd): Promise<string | undefined> {

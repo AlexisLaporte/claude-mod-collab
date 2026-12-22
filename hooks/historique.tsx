@@ -5,13 +5,11 @@
 //   (← → passe de l'une à l'autre, depuis l'invite vide) : par jour, l'heure, le sujet, l'autre partie et
 //   le numéro. ↑ ↓ choisit une ligne, Entrée montre l'échange sous elle ou le replie, « / » écrit
 //   « /historique » dans l'invite : les mots tapés derrière cherchent (searchHistory).
-// - L'outil task, action archive : la même recherche, dite en peu de lignes (historyText).
 import { S } from './state'
 import { PERSON } from './threads'
 import type { Header, Thread } from './threads'
-import { GESTURE_SAID } from './fils'
 import { historyPage, yahHistory, yahThreads } from './yah'
-import type { Finished, HistoryAsk } from './yah'
+import type { Finished } from './yah'
 import { clip, key, plain, plainText } from './util'
 import { dayOf } from './urgency'
 import { shortNumber } from './vues'
@@ -23,9 +21,11 @@ const PAGE = 20
 // la page /historique de yah.
 const EXCHANGE_LINES = 12
 const EXCHANGE_WRAP = 3
-const RESULT_MAX = 200
-const SUBJECT_MAX = 120
 const DAY_MS = 86400000
+// Un geste sur un fil, tel que l'échange ouvert le dit.
+const GESTURE_SAID: Record<string, string> = {
+  passee: 'passée', rangee: 'rangée', faite: 'faite', abandonnee: 'abandonnée', rouverte: 'rouverte',
+}
 
 // La vue : choisie dans la liste dépliée (isShown), la recherche (query), le rôle des lignes lues (role),
 // ces lignes (rows) et le repère de la suite (next), la ligne choisie (at), l'échange ouvert (opened, avec
@@ -88,31 +88,6 @@ function dateOf(ms: number, now: number): string {
 }
 
 // ---------- L'outil task, action archive ----------
-
-// L'état d'un fil de l'historique et son jour : « faite le 22/12 », « répondue le 22/12 » (une question
-// à la personne), « abandonnée le 22/12 », « info du 22/12 ».
-function stateOf(thread: Finished, now: number): string {
-  const day = dateOf(finishedAt(thread), now)
-  if (thread.kind === 'info') return `info du ${day}`
-  const done = thread.status === 'abandonnee' ? 'abandonnée' : targetOf(thread) === PERSON ? 'répondue' : 'faite'
-  return `${done} le ${day}`
-}
-
-// Ce que yah trouve où role a pris part : par fil, le numéro, l'état et le jour, qui → qui, puis le
-// résultat sur une ligne (le sujet s'il n'y en a pas) ; comment lire l'échange entier, et la suite s'il
-// y en a une.
-export async function historyText($: any, role: string, ask: HistoryAsk): Promise<string> {
-  const { threads, next } = await yahHistory($, { ...ask, actor: role })
-  const now = await $.clock.now()
-  const under = S.role && key(role) !== key(S.role) ? `, où « ${role} » a pris part` : ''
-  const where = `${ask.q ? ` pour « ${ask.q} »` : ''}, parmi ce que « ${S.role ?? role} » peut lire${under}`
-  if (!threads.length) return `Rien trouvé${where}.`
-  const count = next ? `Les ${threads.length} plus récentes` : `${threads.length} ${threads.length > 1 ? 'trouvées' : 'trouvée'}`
-  const lines = threads.map(one => `n° ${one.id} · ${stateOf(one, now)} · ${nameOf(one.author, 'la personne')} → ${addresseeOf(one, 'la personne')}\n  `
-    + (one.result ? clip(plainText(one.result), RESULT_MAX) : `« ${clip(plainText(one.subject), SUBJECT_MAX)} »`))
-  const more = next ? `\nLa suite : la même action archive, avec before « ${next} ».` : ''
-  return `${count}${where} :\n${lines.join('\n')}\nLire l'échange entier : action get, id ${threads[0]!.id}.${more}`
-}
 
 // ---------- La vue de la liste dépliée ----------
 

@@ -3,30 +3,28 @@ import type { Register } from 'claude-code'
 import { focusGroup, isTransverse, roleLabel, roles, rolesOf, titleOf } from './cards'
 import { refreshChantier } from './chantier'
 import { askContext } from './context'
-import { refreshDirectory, searchRoles } from './directory'
+import { refreshDirectory } from './directory'
 import { findDirGroup } from './groups'
 import { readReleve } from './store'
 import { groupOf, loadIdentity } from './identity'
 import { LINE_HEAD } from './fils'
 import { WAKE, defaultMaxOpen, threshold } from './wake'
-import { askTool, sendTool, taskTool, viewsText } from './outils'
+import { hasTools, refreshTools, startTools, toolCall } from './outils'
 import { NO_ANSWER, bandAct, commentThread, noteCompacted, noteStart, noteTurnEnd, shortNumber } from './vues'
-import { etatText } from './etat'
 import { H, HISTORY_COMMAND, closeHistory, historyLines, moveHistory, openHistory, searchHistory, toggleExchange } from './historique'
 import { isStopping } from './open'
 import { machineName, writeEntry } from './registry'
-import { archiveRole, chooseRole, currentRoleText, ficheText, managedRole, moveRole, refreshFiche, rolesText, takeRole } from './roles'
-import { G, ROLE_TOOL, S, T, ASK_TOOL, TASK_TOOL, WRITE_TOOL, type Task } from './state'
+import { chooseRole, currentRoleText, ficheText, refreshFiche, rolesText } from './roles'
+import { G, S, T, type Task } from './state'
 import { statusRow, showStatus } from './status'
-import { MINE_SHOWN, commentTask, personSays, rereadDone, signalWaiting, todoTool, turnEnds, turnTakes } from './tasks'
-import { adoptGroup, editText, readText, setFolder, writeText } from './texts'
+import { MINE_SHOWN, commentTask, personSays, rereadDone, signalWaiting, turnEnds, turnTakes } from './tasks'
 import { tick } from './tick'
 import { checkMemory, memoryDir, memoryReport, type MemoryReport } from './memory'
 import { restart } from './restart'
 import { setChime } from './chime'
 import { clip, hhmm, key, launchArgs, plain } from './util'
-import { modelText } from './models'
 import { URGENCY_COLOR, dayOf, marksText, shortDay, stalledText } from './urgency'
+import type { ToolName, Tools } from './yah'
 
 // Le bandeau est compact : la phrase qui compte, sur deux lignes au plus ;
 // Maj+A (A. Agrandir), ctrl+x g, /attend ou /taches ouvre le panneau BAND_PANE, la vue d'ensemble :
@@ -1097,56 +1095,12 @@ async function memoryView($: any, e: any) {
   )
 }
 
-// Un appel d'un outil du mod : son résultat, ou son refus avec la raison.
-export async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'role') {
+// Un appel d'un des quatre outils du mod : sa réponse, ou son refus avec la raison (outils.ts).
+export async function runTool($: any, e: any, tool: ToolName) {
   // Rechargé à chaud, le mod relit d'abord l'identité de la session : avant, elle n'a ni identifiant ni rôle.
   if (!S.isStarted) return { deny: 'Le mod yah redémarre : réessaie dans quelques secondes.' }
   // Les paramètres de l'outil seuls, sans les clés que l'appel porte à côté (CALL_KEYS).
-  const params = Object.fromEntries(Object.entries(e).filter(([name]) => !CALL_KEYS.includes(name)))
-  try {
-    if (tool === 'send') {
-      checkParams(e, WRITE_TOOL, ['action', 'to', 'to_group', 'to_all', 'kind', 'subject', 'message', 'reply_to', 'blocking', 'priority', 'about', 'due', 'ref', 'id', 'ids', 'full'])
-      return { result: await sendTool($, params) }
-    }
-    if (tool === 'task') {
-      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result', 'priority', 'due', 'reminders', 'ref', 'queue', 'at', 'owner', 'assignee', 'blocking', 'starred', 'role', 'since', 'until', 'q', 'before'])
-      // Une session sans rôle n'a pas de fils : sa liste reste sur le poste.
-      if (!S.role) {
-        for (const field of ['assignee', 'blocking', 'reminders', 'role', 'since', 'until', 'q', 'before']) if (e[field] !== undefined) throw new Error(`${field} : pour une session qui tient un rôle (/role <nom>).`)
-        return { result: await todoTool($, params) }
-      }
-      return { result: await taskTool($, params) }
-    }
-    if (tool === 'ask') {
-      checkParams(e, ASK_TOOL, ['action', 'id', 'subject', 'text', 'options', 'about', 'blocking', 'priority', 'kind'])
-      return { result: await askTool($, params) }
-    }
-    checkParams(e, ROLE_TOOL, ['name', 'search', 'read', 'write', 'edit', 'text', 'version', 'group', 'manager', 'after', 'old_text', 'new_text', 'move', 'folder', 'tasks', 'etat', 'archive', 'unarchive', 'adopt', 'unadopt', 'model'])
-    const place = { group: e.group === undefined ? undefined : String(e.group), manager: e.manager === undefined ? undefined : String(e.manager), after: e.after === undefined ? undefined : String(e.after) }
-    if (e.search !== undefined) return { result: await searchRoles($, String(e.search)) }
-    if (e.read !== undefined) return { result: await readText($, String(e.read)) }
-    if (e.write !== undefined) {
-      if (typeof e.text !== 'string') throw new Error('write : il faut text, le texte entier.')
-      if (e.version !== undefined && !Number.isSafeInteger(e.version)) throw new Error('version : un nombre, celui que read donne.')
-      return { result: await writeText($, String(e.write), e.text, e.version, place) }
-    }
-    if (e.edit !== undefined) {
-      if (typeof e.old_text !== 'string' || typeof e.new_text !== 'string') throw new Error('edit : il faut old_text et new_text.')
-      return { result: await editText($, String(e.edit), e.old_text, e.new_text) }
-    }
-    if (e.move !== undefined) return { result: await moveRole($, String(e.move), place) }
-    if (e.folder !== undefined) return { result: await setFolder($, place.group, String(e.folder)) }
-    if (e.adopt !== undefined) return { result: await adoptGroup($, String(e.adopt), true) }
-    if (e.unadopt !== undefined) return { result: await adoptGroup($, String(e.unadopt), false) }
-    if (e.tasks !== undefined) return { result: await viewsText($, await managedRole($, String(e.tasks), 'Lecture', 'tasks')) }
-    if (e.etat !== undefined) return { result: await etatText($, String(e.etat)) }
-    if (e.model !== undefined) return { result: await modelText($, String(e.model)) }
-    if (e.archive !== undefined) return { result: await archiveRole($, String(e.archive), true) }
-    if (e.unarchive !== undefined) return { result: await archiveRole($, String(e.unarchive), false) }
-    return { result: await takeRole($, String(e.name ?? '')) }
-  } catch (err: any) {
-    return { deny: err?.message ?? String(err) }
-  }
+  return toolCall($, tool, Object.fromEntries(Object.entries(e).filter(([name]) => !CALL_KEYS.includes(name))))
 }
 
 // ---------- Hooks ----------
@@ -1154,11 +1108,15 @@ export async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'r
 // Les clés que l'appel d'un outil porte à côté de ses paramètres (ToolCallInput).
 const CALL_KEYS = ['tool', 'tool_use_id', 'agentId', 'requestMeta']
 
-// Un paramètre que l'outil ne connaît pas (une session qui garde une ancienne
-// liste d'outils, par exemple) est refusé en le disant, jamais ignoré.
-function checkParams(e: any, tool: string, own: string[]) {
-  const unknown = Object.keys(e).filter(one => !CALL_KEYS.includes(one) && !own.includes(one))
-  if (unknown.length) throw new Error(`Paramètre inconnu pour l'outil ${tool} : ${unknown.join(', ')}. Ses paramètres : ${own.join(', ')}.`)
+// Les quatre outils, tels que yah les donne (GET /tools) : déclarés au démarrage, puis de nouveau quand
+// yah change leurs consignes. Leurs noms et isDeferred sont écrits ici en toutes lettres : le contrôle du
+// mod veut lire dans ce fichier ce que $.tool.register déclare.
+async function declareTools($: any, tools: Tools) {
+  const spec = (name: ToolName) => tools.tools.find(one => one.name === name)!
+  await $.tool.register({ name: 'send', isDeferred: false, description: spec('send').description, inputSchema: spec('send').inputSchema })
+  await $.tool.register({ name: 'role', isDeferred: false, description: spec('role').description, inputSchema: spec('role').inputSchema })
+  await $.tool.register({ name: 'task', isDeferred: false, description: spec('task').description, inputSchema: spec('task').inputSchema })
+  await $.tool.register({ name: 'ask', isDeferred: false, description: spec('ask').description, inputSchema: spec('ask').inputSchema })
 }
 
 // Un battement à la fois. Suspendu plus de BEAT_STUCK_MS (un appel qui attendrait
@@ -1187,6 +1145,8 @@ async function beat($: any) {
   isBeating = true
   isStuckTold = false
   beatSince = now
+  // Aucun outil déclaré (rien de gardé sur le poste, yah muet au démarrage) : relus à chaque battement.
+  if (!hasTools()) await refreshTools($)
   await tick($).catch((err: any) => tickFailed($, err)).finally(() => { isBeating = false })
 }
 let lastTickError = ''
@@ -1239,135 +1199,8 @@ export const register: Register = (on, options) => {
     await $.command.register({ name: 'taches', description: `Vue d'ensemble, sur les tâches de la session : chacune avec un champ pour la commenter (${TASKS_KEYS} : les déplier sous la conversation)` })
     await $.command.register({ name: HISTORY_COMMAND, description: `Historique du rôle, dans la liste dépliée au-dessus de l'invite (${TASKS_KEYS}, puis →) : /${HISTORY_COMMAND} <mots> pour chercher`, argumentHint: '<mots>' })
     await $.command.register({ name: 'redemarrer', description: 'Redémarrer cette session avec sa conversation (un connecteur ou un réglage changé ne se voit qu\'après) : elle repart dans son onglet dès qu\'elle est au repos ; /redemarrer <profil> la relance sur ce profil, par claude-helper', argumentHint: '[profil]' })
-    // Les noms des outils (WRITE_TOOL, ROLE_TOOL, TASK_TOOL, ASK_TOOL de state.ts) sont écrits ici en
-    // toutes lettres : le contrôle du mod veut lire dans ce fichier ce que $.tool.register déclare.
-    await $.tool.register({
-      name: 'send',
-      isDeferred: false,
-      description: 'Écrit à une autre session Claude Code, désignée par son rôle (l\'identifiant de sa fiche, celui de l\'annuaire), sur n\'importe quelle machine, même fermée : '
-        + 'yah le garde, et sa machine la rouvre pour une demande. kind dit ce que c\'est : demande (un travail ; son porteur la range, puis la clôt avec un résultat que tu reçois ; '
-        + 'blocking si tu ne peux plus avancer sans elle) ou info (à lire). reply_to écrit dans un fil existant (une réponse, une précision), sans kind ni to. subject : la ligne que l\'annonce montre. '
-        + 'Écris le message nu, sans en-tête « X → Y » ni signature : le mod dit qui l\'envoie. '
-        + 'Ce qui t\'arrive s\'annonce par une ligne, comme un tour ; action read (id, ou ids pour plusieurs) le lit et pose l\'accusé. Tes demandes et leurs suites : l\'outil ' + TASK_TOOL + '. Pour la personne : l\'outil ' + ASK_TOOL + '. '
-        + 'À préférer à SendMessage dès que la destinataire peut être fermée.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          action: { type: 'string', enum: ['send', 'read'], description: 'Défaut : send' },
-          to: { type: 'string', description: 'send : le rôle destinataire (ex. « ol cto »), sans machine ; absent pour reply_to' },
-          to_group: { type: 'string', description: 'send, au lieu de to : un groupe ; une demande va alors à son manager' },
-          to_all: { type: 'boolean', description: 'send, au lieu de to : une info pour tous les rôles' },
-          kind: { type: 'string', enum: ['demande', 'info'], description: 'send : demande (un travail, que son porteur clôt) ou info (à lire)' },
-          subject: { type: 'string', description: 'send : le sujet, en une ligne (120 caractères au plus), lisible sans le message' },
-          message: { type: 'string', description: 'send : le message, lisible sans le contexte de cette session' },
-          reply_to: { type: 'number', description: 'send : écrit dans ce fil (son numéro, ou celui d\'un de ses messages), sans kind ni to' },
-          blocking: { type: 'boolean', description: 'send, demande : tu ne peux plus avancer sans elle' },
-          priority: { type: 'string', enum: ['P1', 'P2', 'P3'], description: 'send, demande : la priorité' },
-          about: { type: 'string', description: 'send, demande : une clé courte et stable du sujet (minuscules, chiffres, « . » et « - », 40 au plus) ; yah refuse une seconde demande ouverte de toi sur le même' },
-          due: { type: 'string', description: 'send, demande : l\'échéance, AAAA-MM-JJ' },
-          ref: { type: 'string', description: 'send, demande : le renvoi vers la source (URL https d\'une issue, d\'une page de documentation)' },
-          id: { type: 'number', description: 'read : le numéro du fil, ou d\'un de ses messages' },
-          ids: { type: 'array', items: { type: 'number' }, description: 'read : plusieurs numéros (50 au plus)' },
-          full: { type: 'boolean', description: 'read : true pour le fil entier ; sinon, les seuls messages nouveaux pour ton rôle' },
-        },
-      },
-    })
-    await $.tool.register({
-      name: 'role',
-      isDeferred: false,
-      description: 'Les rôles des sessions du poste : prendre le sien (name), chercher qui tient quoi (search), lire les tâches d\'un exécutant (tasks, pour un manager), l\'état de tout son arbre sans interrompre personne (etat, pour un manager). '
-        + 'Les fiches de rôle et les textes des groupes vivent dans yah, pas dans des fichiers : les lire (read), les changer (edit : un passage ; write : tout le texte, ou un texte neuf). '
-        + 'Un texte se désigne par « <rôle> » (sa fiche) ou « <groupe>/<texte> » : brief (ce qui est donné à tout le groupe), en cours (cap et priorités, managers seuls). '
-        + 'L\'organigramme se déduit du manager de chaque rôle : un rôle se déplace ou se range par move ; est manager un rôle qui a des rôles actifs sous lui, ou qui n\'en a aucun au-dessus. '
-        + 'Sans nom : le rôle en place et les fiches disponibles. Avec un nom : prend ce rôle ; changer de rôle demande l\'accord de la personne. '
-        + 'Fiche absente : l\'outil dit comment la créer, à rédiger avec la personne avant de l\'écrire. '
-        + 'yah propose des modèles de rôle (model) : lis celui du poste avant d\'écrire une fiche ou d\'y ajouter un travail, puis adapte-le au projet.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          name: { type: 'string', description: 'Nom du rôle à prendre (ex. « ol cto ») ; vide pour voir le rôle en place et les fiches' },
-          search: { type: 'string', description: 'Au lieu de prendre un rôle : les rôles de tous les groupes dont le nom, le groupe ou la phrase contient ce texte (« * » : tous), avec leur état (ouverte, fermée, personne)' },
-          read: { type: 'string', description: 'Au lieu de prendre un rôle : le texte entier et sa version, « <rôle> » ou « <groupe>/<texte> »' },
-          edit: { type: 'string', description: 'Au lieu de prendre un rôle : remplace dans ce texte old_text (présent une seule fois) par new_text' },
-          old_text: { type: 'string', description: 'edit : le passage à remplacer, exactement tel qu\'il est' },
-          new_text: { type: 'string', description: 'edit : ce qui le remplace' },
-          write: { type: 'string', description: 'Au lieu de prendre un rôle : écrit tout ce texte (text), sur la version lue (version) ; sans version, crée un texte neuf' },
-          text: { type: 'string', description: 'write : le texte entier' },
-          version: { type: 'number', description: 'write : la version lue par read, que ton texte remplace ; absente pour un texte neuf' },
-          group: { type: 'string', description: 'write d\'une fiche neuve, move : le groupe du rôle (« _ » : transverse ; défaut, celui de la session) ; folder : le groupe' },
-          manager: { type: 'string', description: 'write d\'une fiche neuve, move : le rôle au-dessus de lui (« » : aucun)' },
-          after: { type: 'string', description: 'write d\'une fiche neuve, move : le rôle du même groupe qui le précède dans l\'ordre d\'affichage (« » : le premier)' },
-          move: { type: 'string', description: 'Au lieu de prendre un rôle : déplace ou range ce rôle (group, manager, after : ce qui change)' },
-          folder: { type: 'string', description: 'Au lieu de prendre un rôle : le dossier de travail du groupe (group), un chemin sous le dossier des projets (workspaceRoot de client.json) ; « » le retire' },
-          tasks: { type: 'string', description: 'Au lieu de prendre un rôle : les quatre vues de ce rôle (outil task, list), en lecture seule. Réservé à un manager, pour un rôle sous lui, directement ou non' },
-          etat: { type: 'string', description: 'Au lieu de prendre un rôle : l\'état des rôles sous toi dans l\'arbre, toutes machines, en un appel (vide : tous ; un nom : ce rôle, ou le tien), tiré des fils : session ouverte ou fermée, machine, demande en cours, files, J\'attends avec leur ancienneté, dernières clôtures avec leur résultat. Réservé au manager pour les autres rôles' },
-          archive: { type: 'string', description: 'Au lieu de prendre un rôle : archive ce rôle sur toutes les machines (la personne confirme) ; sa session ne s\'ouvre plus, ne se réveille plus, ne reçoit plus de messages ; yah garde sa fiche' },
-          unarchive: { type: 'string', description: 'Au lieu de prendre un rôle : remet ce rôle archivé en service (la personne confirme)' },
-          adopt: { type: 'string', description: 'Au lieu de prendre un rôle : adopte ce groupe de yah sur cette machine (la personne confirme) : ses rôles y deviennent disponibles, ses textes des consignes' },
-          unadopt: { type: 'string', description: 'Au lieu de prendre un rôle : quitte ce groupe sur cette machine (la personne confirme) ; rien n\'est supprimé dans yah' },
-          model: { type: 'string', description: 'Au lieu de prendre un rôle : un modèle de rôle de yah (« * » : la liste ; un nom : son texte entier)' },
-        },
-      },
-    })
-    await $.tool.register({
-      name: 'task',
-      isDeferred: false,
-      description: 'Les demandes que ton rôle porte, et celles qu\'il attend, en quatre vues (list) : Nouvelles (arrivées et pas encore rangées, ou un message non lu), '
-        + 'Maintenant (dans l\'ordre, la première en cours ; les priorités de la personne, ★, en tête : elles te sont rappelées jusqu\'à ce qu\'elles soient finies), Plus tard (datée, elle revient seule en maintenant le jour dit ; sinon, quand on l\'y passe), J\'attends (tes demandes chez un autre). '
-        + 'Ranger une Nouvelle, ou changer une place : move (queue, at). Un travail qui dure : découpe-le en tâches à toi (create), à l\'impératif et dans tes mots. '
-        + 'Clore : update, status completed avec result (ce qui est fait, avec le commit ou le lien), ou dropped avec la raison ; une demande reçue, sa clôture arrive à son auteur ; la tienne chez un autre, dropped la retire. '
-        + 'Passer à un autre rôle : update, assignee. Chaque message que la personne tape devient une demande en maintenant, close seule à la fin du tour qui y répond. '
-        + 'Un engagement suivi ailleurs (une issue) : ref. Une demande que tu suis pour une personne extérieure : owner (dans J\'attends). get lit un fil. '
-        + 'archive cherche dans ce qui est fini, demandes closes et infos, où ton rôle a pris part (q, since, until) ; sa réponse dit comment lire un échange entier et avoir la suite. '
-        + 'Manager : role, pour un rôle sous toi. Ce que tu attends de la personne : l\'outil ' + ASK_TOOL + '. Une session sans rôle garde une liste sur son poste.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          action: { type: 'string', enum: ['list', 'get', 'create', 'update', 'move', 'archive'], description: 'Défaut : list' },
-          id: { type: 'number', description: 'get, update, move : le numéro' },
-          subject: { type: 'string', description: 'create : la tâche en une ligne, à l\'impératif, lisible par la personne sans le fil' },
-          description: { type: 'string', description: 'create : le détail, si besoin' },
-          status: { type: 'string', enum: ['completed', 'dropped', 'pending'], description: 'update : completed (faite), dropped (abandonnée, ou ta demande retirée), pending (rouverte)' },
-          result: { type: 'string', description: 'update, avec status : ce qui est fait (avec le commit ou le lien), ou pourquoi tu y renonces' },
-          queue: { type: 'string', enum: ['now', 'later'], description: 'create (défaut now), move : la file' },
-          at: { type: 'number', description: 'create, move : la place dans la file, 1 pour la tête (now : la demande en cours) ; absente, au bout' },
-          priority: { type: 'string', enum: ['P1', 'P2', 'P3', ''], description: 'create, update : la priorité (vide la retire)' },
-          due: { type: 'string', description: 'create, update : l\'échéance, AAAA-MM-JJ (vide la retire)' },
-          reminders: { type: 'array', items: { type: 'string' }, description: 'create, update : les jours où elle revient en maintenant, AAAA-MM-JJ ([] les retire)' },
-          ref: { type: 'string', description: 'create, update : le renvoi vers la source (URL https d\'une issue GitHub, d\'une page de documentation), au lieu d\'en recopier le contenu (vide le retire)' },
-          owner: { type: 'string', description: 'create, update : la personne extérieure pour qui tu la suis (vide le retire)' },
-          assignee: { type: 'string', description: 'update : passe la demande à ce rôle (elle y arrive en Nouvelles)' },
-          blocking: { type: 'boolean', description: 'update, ta demande chez un autre : tu ne peux plus avancer sans elle' },
-          starred: { type: 'boolean', description: 'update : true en fait une priorité de la personne (★), seulement si elle vient de te le demander ; elle seule retire l\'étoile, sur le site' },
-          role: { type: 'string', description: 'Manager : le rôle sous toi dont tu lis ou ranges les demandes ; absent, le tien' },
-          q: { type: 'string', description: 'archive : des mots, cherchés dans le sujet, les messages et les noms des rôles ; un nombre : la fin d\'un numéro' },
-          since: { type: 'string', description: 'archive : depuis ce jour, AAAA-MM-JJ' },
-          until: { type: 'string', description: 'archive : jusqu\'à ce jour compris, AAAA-MM-JJ' },
-          before: { type: 'string', description: 'archive : la suite, le repère que donne la page d\'avant' },
-        },
-      },
-    })
-    await $.tool.register({
-      name: 'ask',
-      isDeferred: false,
-      description: 'Ce que tu veux de la personne sans t\'arrêter : une question qui peut attendre (ask, avec les 2 ou 3 réponses que tu proposes, la recommandée d\'abord ; blocking si tu ne peux plus avancer sans elle), '
-        + 'ou ce qu\'elle doit lire et n\'a sans doute pas vu (tell). Affiché dans un bandeau au-dessus de son invite et sur sa page /boite (téléphone compris) jusqu\'à ce qu\'elle y réponde, d\'un côté ou de l\'autre ; sa réponse t\'arrive comme un tour. '
-        + 'Une question ne se pose qu\'une fois : about, une clé stable de son sujet, fait refuser par yah une seconde question ouverte sur le même sujet. '
-        + 'Urgent, ou tu ne peux plus avancer sans elle : AskUserQuestion. Tes tâches : l\'outil ' + TASK_TOOL + '. Pour une autre session : l\'outil ' + WRITE_TOOL + '. close : retirer une question qui n\'a plus lieu d\'être ; list : ce qui l\'attend de toi.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          action: { type: 'string', enum: ['ask', 'tell', 'close', 'list'], description: 'Défaut : list' },
-          subject: { type: 'string', description: 'ask, tell : le sujet, en une ligne' },
-          text: { type: 'string', description: 'Lu par la personne hors contexte, au-dessus de son invite : des mots qu\'elle comprend sans le fil, sans jargon. ask : ta question ; tell : ce qu\'elle doit lire ; close : pourquoi, si utile' },
-          options: { type: 'array', items: { type: 'string' }, description: 'ask : 2 ou 3 réponses courtes (80 caractères au plus), la recommandée d\'abord' },
-          about: { type: 'string', description: 'ask : une clé courte et stable du sujet (ex. « mise-en-ligne-0.63 » ; minuscules, chiffres, « . » et « - », 40 au plus)' },
-          blocking: { type: 'boolean', description: 'ask : tu ne peux plus avancer sans sa réponse' },
-          priority: { type: 'string', enum: ['P1', 'P2', 'P3'], description: 'ask : la priorité' },
-          id: { type: 'number', description: 'close : le numéro' },
-        },
-      },
-    })
+    // Les outils gardés sur le poste, déclarés tout de suite ; ceux de yah, relus à côté.
+    await startTools($, tools => declareTools($, tools))
     // Le battement ne tient pas dans le budget de 10 s du démarrage : un premier battement
     // lent (grosses conversations, beaucoup de sessions) le faisait couper, et la session
     // restait sans battement jusqu'à sa relance. Il part à côté, un seul à la fois.

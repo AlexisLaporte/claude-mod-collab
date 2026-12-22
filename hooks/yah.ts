@@ -15,8 +15,11 @@ import { LINK } from './link'
 // sessions et avec la personne), les rôles et les groupes, leurs fiches, briefs et en cours.
 //
 // yah tient les rôles, les groupes et leurs textes : aucun fichier n'en est la source. Le mod les lit
-// dans un cache privé (store.ts), relevé par GET /texts, /actors et /projects, et les écrit par l'outil
-// role aux routes des acteurs et des projets (actors.ts).
+// dans un cache privé (store.ts), relevé par GET /texts, /actors et /projects.
+//
+// Les quatre outils des sessions (send, role, task, ask) vivent dans yah : leurs consignes (GET /tools,
+// gardées sur le poste dans yah/outils.json), leurs contrôles et leurs réponses (POST /tools/{nom}).
+// Le mod les déclare tels quels et transmet chaque appel (outils.ts).
 //
 // Le client ne tourne que si ~/.config/yah/client.json existe (url, machine, token, workspaceRoot,
 // et accessId avec accessSecret derrière Cloudflare Access ; mode 600, sans ACL) : sans lui, la
@@ -904,7 +907,7 @@ function soonPath() {
   return `${dir()}/tot`
 }
 
-async function yahSoon($: any) {
+export async function yahSoon($: any) {
   await writeAtomic($, soonPath(), '')
 }
 
@@ -984,7 +987,7 @@ function isHeader(one: any): one is Header {
 
 // Un en-tête rendu par un geste de cette session, porté aussitôt dans le cache, sans toucher à son repère :
 // la relève suivante le redonne de toute façon. Un en-tête plus ancien que celui du cache ne le remplace pas.
-async function noteHeader($: any, header: Header) {
+export async function noteHeader($: any, header: Header) {
   const saved: ThreadsCache | undefined = await readJson($, threadsPath())
   if (saved?.source !== source()) return
   const known = saved.threads.find(one => one.id === header.id)
@@ -1009,16 +1012,6 @@ export async function yahThreads($: any, ids: number[]): Promise<Thread[]> {
   const reply = await call($, 'GET', `/threads?ids=${wanted.join(',')}`, { isSession: true, isForbiddenAnswer: true })
   if (reply.status !== 200 || !Array.isArray(reply.body?.threads)) throw new Error(`yah ne rend pas les fils ${wanted.join(', ')} (${reply.status}) : ${detailOf(reply)}`)
   return reply.body.threads.filter((one: any): one is Thread => isHeader(one) && Array.isArray((one as any).messages))
-}
-
-// Les demandes closes d'un porteur entre deux dates (ms), les plus récentes d'abord, avec leur résultat
-// pour qui peut les lire (null sinon).
-export async function yahClosed($: any, assignee: string, since: number, until?: number): Promise<(Header & { result: string | null })[]> {
-  if ((await yahState($)) !== 'ready') throw new Error(`pas de client yah : ${Y.told || 'coupé'}`)
-  const query = `assignee=${encodeURIComponent(assignee)}&closedSince=${since}${until === undefined ? '' : `&closedUntil=${until}`}`
-  const reply = await call($, 'GET', `/threads?${query}`, { isSession: true, isForbiddenAnswer: true })
-  if (reply.status !== 200 || !Array.isArray(reply.body?.threads)) throw new Error(`yah ne rend pas les demandes closes de « ${assignee} » (${reply.status}) : ${detailOf(reply)}`)
-  return reply.body.threads.filter(isHeader)
 }
 
 // L'historique (GET /history) : les demandes closes et les infos, du plus récent au plus ancien, chacune
@@ -1047,15 +1040,8 @@ export async function yahThreadRead($: any, id: number, upTo: number, channel?: 
 // Les gestes sur les fils. Chacun rend l'en-tête du fil après le geste ; un refus de yah lève une erreur
 // qui le dit (Unreachable si yah ne répond pas : l'appelant décide de garder ou non).
 export type Opening = {
-  kind: 'info' | 'demande'; to: { actor: string } | { group: string } | { all: true }; subject: string; text?: string
-  priority?: 'P1' | 'P2' | 'P3'; blocking?: boolean; due?: string; reminders?: string[]; ref?: string; owner?: string; options?: string[]; about?: string
-  queue?: 'now' | 'later'; after?: number | null
-}
-export type Change = {
-  queue?: 'now' | 'later'; after?: number | null; priority?: 'P1' | 'P2' | 'P3' | null; blocking?: boolean; due?: string | null
-  reminders?: string[]; ref?: string | null; owner?: string | null; assignee?: string
-  // Seulement true : la personne seule retire l'étoile, sur le site (yah refuse false, 403).
-  starred?: true
+  kind: 'demande'; to: { actor: string }; subject: string; text?: string
+  priority?: 'P1' | 'P2' | 'P3'; due?: string; ref?: string; owner?: string; queue?: 'now' | 'later'
 }
 
 // Un POST part toujours sous une Idempotency-Key. Sans réponse sûre (délai, coupure, 5xx), il est rejoué
@@ -1101,10 +1087,7 @@ export function openThread($: any, opening: Opening, options: { channel?: 'invit
 export function writeThread($: any, id: number, message: { text?: string; choice?: number; upTo?: number }, options: { channel?: 'bandeau'; idempotencyKey?: string } = {}) {
   return threadGesture($, 'POST', `/threads/${id}/messages`, message, options)
 }
-// yah exige la version lue (If-Match) pour changer ou clore un fil : 428 sans elle.
-export function changeThread($: any, id: number, change: Change, version: number) {
-  return threadGesture($, 'PATCH', `/threads/${id}`, change, { version })
-}
+// yah exige la version lue (If-Match) pour clore un fil : 428 sans elle.
 // upTo : pour la personne (canal bandeau), le dernier message qu'elle avait sous les yeux.
 export function closeThread($: any, id: number, status: 'faite' | 'abandonnee', result: string, options: { channel?: 'bandeau'; version: number; idempotencyKey?: string; upTo?: number }) {
   const { upTo, ...rest } = options
@@ -1112,6 +1095,87 @@ export function closeThread($: any, id: number, status: 'faite' | 'abandonnee', 
 }
 export function reopenThread($: any, id: number, text: string, options: { idempotencyKey?: string } = {}) {
   return threadGesture($, 'POST', `/threads/${id}/reopen`, { text }, options)
+}
+
+// ---------- Les outils des sessions ----------
+// send, role, task et ask vivent dans yah. GET /tools rend leurs consignes (description, inputSchema) et here,
+// les paramètres auxquels le mod répond lui-même sur sa machine ; la dernière réponse est gardée sur le poste,
+// pour déclarer les outils quand yah ne répond pas au démarrage. POST /tools/{nom} exécute un appel.
+
+export const TOOL_NAMES = ['send', 'role', 'task', 'ask'] as const
+export type ToolName = typeof TOOL_NAMES[number]
+export type ToolDef = { name: ToolName; description: string; inputSchema: Record<string, unknown>; here: string[] }
+export type Tools = { version: string; tools: ToolDef[] }
+// then : ce que le mod fait ensuite sur sa machine (prendre un rôle, adopter un groupe).
+export type ToolReply = { text: string; threads: Header[]; then: { take?: string; adopt?: string }; version: string }
+// L'issue d'un appel : la réponse ; un refus, la phrase de yah pour la session ; une question à poser à la personne.
+export type ToolAnswer = { kind: 'done'; reply: ToolReply } | { kind: 'refused'; text: string } | { kind: 'confirm'; title: string; message: string; options: string[] }
+
+function toolsPath() {
+  return `${dir()}/outils.json`
+}
+
+// Les quatre outils, chacun une fois ; sinon une erreur qui dit ce qui manque.
+function toolsOf(raw: any): Tools {
+  const list: any[] = Array.isArray(raw?.tools) ? raw.tools : []
+  const isDef = (one: any) => TOOL_NAMES.includes(one?.name) && typeof one.description === 'string' && one.description.trim() !== ''
+    && !!one.inputSchema && typeof one.inputSchema === 'object' && Array.isArray(one.here) && one.here.every((name: unknown) => typeof name === 'string')
+  const names = list.map(one => one?.name)
+  if (typeof raw?.version !== 'string' || !raw.version || !list.every(isDef) || names.length !== TOOL_NAMES.length || !TOOL_NAMES.every(name => names.includes(name))) {
+    throw new Error(`outils de yah hors forme (il faut version, et ${TOOL_NAMES.join(', ')} une fois chacun) : ${clip(JSON.stringify(raw), 200)}`)
+  }
+  return { version: raw.version, tools: list.map(one => ({ name: one.name, description: one.description, inputSchema: one.inputSchema, here: one.here })) }
+}
+
+// Les outils gardés sur le poste pour ce serveur ; undefined s'il n'y en a pas, ou sans client yah. Au
+// démarrage, le client n'est pas encore lu : il l'est ici (un fichier local, sans réseau).
+export async function savedTools($: any): Promise<Tools | undefined> {
+  if ((await yahState($)) !== 'ready') return undefined
+  const saved = await readJson($, toolsPath())
+  return saved?.source === source() ? toolsOf(saved) : undefined
+}
+
+// Les outils tels que yah les donne à l'instant, gardés sur le poste.
+export async function yahTools($: any): Promise<Tools> {
+  if ((await yahState($)) !== 'ready') throw new Unreachable(`pas de client yah : ${Y.told || 'coupé'}`, false)
+  const reply = await call($, 'GET', '/tools')
+  if (reply.status !== 200) throw new Error(`GET /tools refusé par yah (${reply.status}) : ${detailOf(reply)}`)
+  const tools = toolsOf(reply.body)
+  await writeAtomic($, toolsPath(), JSON.stringify({ source: source(), ...tools }))
+  return tools
+}
+
+// Un appel d'outil, au nom de la session (Yah-Role, Yah-Session), sous sa clé : sans réponse sûre, il est
+// rejoué sous la même clé, MAYBE_TRIES envois en tout, et le doute qui reste lève l'erreur d'origine
+// (isMaybeDone). Les en-têtes rendus vont aussitôt au cache, et la relève est avancée : un fil, un texte ou
+// un rôle a pu changer.
+export async function callTool($: any, name: ToolName, args: Record<string, unknown>, isConfirmed: boolean, idempotencyKey: string): Promise<ToolAnswer> {
+  if ((await yahState($)) !== 'ready') throw new Unreachable(`pas de client yah : ${Y.told || 'coupé'}`, false)
+  const body = { arguments: args, ...(isConfirmed ? { confirmed: true } : {}) }
+  let reply: Reply
+  for (let attempt = 1; ; attempt++) {
+    try {
+      reply = await call($, 'POST', `/tools/${name}`, { body, headers: { 'Idempotency-Key': idempotencyKey }, isWrite: true, isForbiddenAnswer: true })
+      break
+    } catch (err: any) {
+      if (!isMaybeDone(err) || attempt >= MAYBE_TRIES) throw err
+      await $.clock.sleep(MAYBE_GAP_MS)
+    }
+  }
+  const detail = reply.body?.detail
+  if (reply.status === 422 && typeof detail === 'string') return { kind: 'refused', text: detail }
+  if (reply.status === 409 && detail?.code === 'confirm' && typeof detail.message === 'string' && Array.isArray(detail.options) && detail.options.length) {
+    return { kind: 'confirm', title: String(detail.title ?? ''), message: detail.message, options: detail.options.map(String) }
+  }
+  const said = reply.body
+  if (reply.status !== 200 || typeof said?.text !== 'string' || !Array.isArray(said.threads) || typeof said.version !== 'string' || !said.then || typeof said.then !== 'object') {
+    throw new Error(`POST /tools/${name} refusé par yah (${reply.status}) : ${detailOf(reply)}`)
+  }
+  const threads: Header[] = said.threads.filter(isHeader)
+  for (const one of threads) await noteHeader($, one).catch((err: any) => logOnce($, `yah : cache des fils non mis à jour (${err?.message ?? err})`))
+  await yahSoon($).catch((err: any) => logOnce($, `yah : relève avancée non demandée (${err?.message ?? err})`))
+  const then = { ...(typeof said.then.take === 'string' ? { take: said.then.take } : {}), ...(typeof said.then.adopt === 'string' ? { adopt: said.then.adopt } : {}) }
+  return { kind: 'done', reply: { text: said.text, threads, then, version: said.version } }
 }
 
 // ---------- Remise et pause ----------
@@ -1279,14 +1343,6 @@ async function pullReleve($: any, held: Held, now: number) {
 // ---------- Le client ----------
 
 // Le client yah prêt, sinon une erreur qui dit pourquoi rien n'est écrit.
-export async function needClient($: any) {
-  if (!(await readyClient($))) throw new Error(`client yah absent ou refusé sur cette machine${Y.told ? ` (${Y.told})` : ''} : rien n'est écrit.`)
-}
-
-async function readyClient($: any) {
-  return (await yahState($)) === 'ready'
-}
-
 // ---------- Dossier de travail ----------
 // Un groupe adopté peut avoir un dossier de travail (folder dans yah) : le mod y écrit seulement
 // .claude/session.json, qui dit à une session de quel groupe elle est. Les fichiers de Claude Code
