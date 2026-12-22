@@ -136,9 +136,10 @@ export async function refreshTasks($: any) {
   // Affichées : les tâches que la session s'est données, dans ses mots ; les messages
   // de la personne restent notés pour la session, sans s'afficher comme tâches.
   const nextMine = screen ? screen.mine : tasksOf(list, 'now').filter(one => !one.isRequest)
-  const later = screen ? screen.later : list.later.length
-  const isLaterChanged = later !== T.later
-  T.later = later
+  // Pour la liste dépliée : les trois autres files ; une session sans rôle n'a que son « plus tard ».
+  const lists = screen ? { news: screen.news, later: screen.later, awaited: screen.awaited } : { news: [], later: tasksOf(list, 'later'), awaited: [] }
+  const isListsChanged = JSON.stringify(lists) !== JSON.stringify({ news: T.news, later: T.later, awaited: T.awaited })
+  Object.assign(T, lists)
   const isMineChanged = JSON.stringify(nextMine) !== JSON.stringify(T.mine)
   // Pour le rappel de la situation : ce qui change ses tâches à elle (ouvertes, fermées, renommées) ;
   // la première lecture après un chargement du mod n'est pas un changement.
@@ -161,7 +162,7 @@ export async function refreshTasks($: any) {
     T.band = nextBand
     T.bandAt = Math.max(0, T.band.findIndex(one => one.id === shown))
   }
-  if (isBandChanged || isRereadChanged || isMineChanged || isLaterChanged || count.toRead !== T.waiting.toRead || count.toYou !== T.waiting.toYou) {
+  if (isBandChanged || isRereadChanged || isMineChanged || isListsChanged || count.toRead !== T.waiting.toRead || count.toYou !== T.waiting.toYou) {
     T.waiting = count
     $.ui.invalidate('ui.render')
   }

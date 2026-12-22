@@ -27,33 +27,32 @@ import { modelText } from './models'
 import { URGENCY_COLOR, dayOf, marksText, stalledText, urgencyOf } from './urgency'
 
 // Le bandeau est compact : la phrase qui compte, sur deux lignes au plus ;
-// Maj+A (A. Agrandir), ctrl+x g ou /attend ouvre le panneau BAND_PANE, la vue d'ensemble :
-// ce qui attend la personne et les réponses à relire.
+// Maj+A (A. Agrandir), ctrl+x g, /attend ou /taches ouvre le panneau BAND_PANE, la vue d'ensemble :
+// ce qui attend la personne, les réponses à relire et les tâches de la session, chacune avec son champ.
 // Maj+E (E. Répondre) met le curseur dans le champ de réponse, dans la vue ; Maj+C (C. Annuler)
 // ferme ce qui est ouvert sans rien envoyer à la session (bandCancel).
-// Les tâches de la session ont leur panneau, TASKS_PANE, ouvert par Maj+T, ctrl+x t ou /taches :
-// chacune avec son champ de commentaire. Un seul des deux panneaux est ouvert à la fois.
+// Maj+T ou ctrl+x t déplie la liste des tâches au-dessus de l'invite (T.isUnfolded) : les quatre
+// files, titres seuls ; encore une fois, elle se replie.
 // Le bandeau ne montre en cadre que les questions et les informations (T.band) ; les demandes de la
 // personne dont la réponse a été recouverte (T.reread) y tiennent en une ligne grisée.
 const BAND_LINES = 2
 const BAND_PANE = 'band'
-const TASKS_PANE = 'tasks'
-type PaneId = typeof BAND_PANE | typeof TASKS_PANE
+type PaneId = typeof BAND_PANE
 const PANE_OPEN = {
   band: { id: BAND_PANE, title: 'Vue d\'ensemble', focus: true, closeOnEscape: true, rows: 60, columns: 120 },
-  tasks: { id: TASKS_PANE, title: 'Tâches de la session', focus: true, closeOnEscape: true, rows: 60, columns: 120 },
 } as const
 // Le panneau ouvert sans le clavier : du texte dans l'invite, ou le bandeau qui le tient.
 const UNFOCUSED: Record<PaneId, string> = {
   band: 'Vue d\'ensemble ouverte sans le clavier : ctrl+x tab pour y aller.',
-  tasks: 'Tâches de la session ouvertes sans le clavier : ctrl+x tab pour y aller.',
 }
+// La liste dépliée : au plus UNFOLDED_SHOWN titres par file, puis leur nombre.
+const UNFOLDED_SHOWN = 20
 
-// Les touches du bandeau et des panneaux sont quatre majuscules : Maj+A agrandit (ouvre ou ferme la
-// vue d'ensemble), Maj+E répond, Maj+C annule, Maj+T ouvre ou ferme les tâches. Elles tapent aussi
-// A, E, C et T : elles n'agissent que là où la lettre ne s'écrirait pas (letterAction). ctrl+x g
-// ouvre ou ferme aussi la vue, ctrl+x t les tâches, partout : des enchaînements que Claude Code ne
-// lie pas, livrés entiers au hook ui.key.
+// Les touches du bandeau et de la vue sont quatre majuscules : Maj+A agrandit (ouvre ou ferme la
+// vue d'ensemble), Maj+E répond, Maj+C annule, Maj+T déplie ou replie la liste des tâches. Elles
+// tapent aussi A, E, C et T : elles n'agissent que là où la lettre ne s'écrirait pas (letterAction),
+// jamais dans un champ de la vue. ctrl+x g ouvre ou ferme aussi la vue, ctrl+x t déplie ou replie la
+// liste, partout : des enchaînements que Claude Code ne lie pas, livrés entiers au hook ui.key.
 const OVERVIEW_KEY = 'Maj+A'
 const OVERVIEW_KEYS = `${OVERVIEW_KEY} ou ctrl+x g`
 const OVERVIEW_CHORD = 'ctrl+x g'
@@ -135,47 +134,66 @@ async function isPaneOpen($: any, id: PaneId) {
   return !!(await findPane($, id))
 }
 
-// ---------- Vue d'ensemble et tâches de la session ----------
-// Les éléments de la vue d'ensemble, dans l'ordre : ce qui attend la personne (T.band), puis les
-// réponses à relire (T.reread) ; ceux du panneau des tâches : les tâches de la session (T.mine).
+// ---------- La vue d'ensemble ----------
+// Les éléments de la vue d'ensemble, dans l'ordre : ce qui attend la personne (T.band), les réponses
+// à relire (T.reread), puis les tâches de la session dans ses quatre files (TASK_PARTS).
 // L'élément choisi s'ouvre en place, sous une ligne de repère (quoi, sa place, son numéro) : avec son
 // champ pour une question (la réponse) ou une tâche (le commentaire), avec « 1. Lu » pour une réponse
 // à relire, coupée à REREAD_LINES lignes. Sous une question, ce que la session a écrit avant
 // (Task.context), coupé à CONTEXT_LINES lignes.
-type PaneItem = { key: string; task: Task; kind: 'band' | 'reread' | 'mine' }
+// Un élément de la vue : une question ou une information (band), une réponse à relire (reread), ou une
+// tâche de l'une des quatre files (TaskKind).
+type TaskKind = 'mine' | 'news' | 'later' | 'awaited'
+type PaneItem = { key: string; task: Task; kind: 'band' | 'reread' | TaskKind }
+// Les quatre files, dans l'ordre de la vue et de la liste dépliée : leur titre, leur liste.
+const TASK_PARTS: { kind: TaskKind; title: string; list: () => Task[] }[] = [
+  { kind: 'mine', title: 'Maintenant', list: () => T.mine },
+  { kind: 'news', title: 'Nouvelles', list: () => T.news },
+  { kind: 'later', title: 'Plus tard', list: () => T.later },
+  { kind: 'awaited', title: 'J\'attends', list: () => T.awaited },
+]
+
+function isTaskItem(item: PaneItem | undefined): item is PaneItem & { kind: TaskKind } {
+  return !!item && item.kind !== 'band' && item.kind !== 'reread'
+}
 
 const REREAD_LINES = 15
 const CONTEXT_LINES = 12
 
-// L'élément choisi de chaque panneau (« band:<id> », « reread:<id> », « mine:<id> ») ; absent ou
-// disparu : dans la vue d'ensemble, la tâche du bandeau, sinon le premier ; dans les tâches, la première.
-const paneAt: Record<PaneId, string | undefined> = { band: undefined, tasks: undefined }
-// Change à chaque commentaire envoyé, et à chaque ouverture du panneau des tâches : le champ revient vide.
+// L'élément choisi de la vue (« band:<id> », « reread:<id> », « mine:<id> ») ; absent ou disparu : la
+// tâche du bandeau, sinon le premier.
+const paneAt: Record<PaneId, string | undefined> = { band: undefined }
+// Change à chaque commentaire envoyé, et à chaque ouverture de la vue : le champ revient vide.
 let commentRound = 0
 // Change à chaque numéro de bouton tapé dans un champ de réponse, et à chaque ouverture de la vue :
 // le champ revient vide, sans son chiffre.
 let answerRound = 0
-// Ce que tient chaque champ des panneaux, par sa clé, suivi à chaque frappe (onInput) : les lettres
-// (Maj+A, Maj+E, Maj+C, Maj+T) et, dans la vue, un chiffre seul n'agissent que si le champ de
-// l'élément choisi est vide (isDraftEmpty). Les champs reviennent vides, sous de nouvelles clés, à
-// chaque ouverture d'un panneau (openPane).
+// Ce que tient chaque champ de la vue, par sa clé, suivi à chaque frappe (onInput) : un chiffre seul
+// n'y presse un bouton que si le champ de la question choisie est vide (isDraftEmpty). Les champs
+// reviennent vides, sous de nouvelles clés, à chaque ouverture de la vue (openPane).
 const drafts = new Map<string, string>()
 
 function answerKey(id: number) {
   return `band:answer:${id}:${answerRound}`
 }
 
-function paneItems(pane: PaneId): PaneItem[] {
-  if (pane === TASKS_PANE) return T.mine.map(task => ({ key: `mine:${task.id}`, task, kind: 'mine' as const }))
+// Les éléments de la vue : ce qui attend la personne, les réponses à relire, puis les quatre files.
+// Une demande vue dans deux files (une Nouvelle déjà rangée) n'y est qu'une fois, à la première.
+function paneItems(_pane: PaneId): PaneItem[] {
+  const seen = new Set<number>()
+  const tasks = TASK_PARTS.flatMap(part => part.list()
+    .filter(task => !seen.has(task.id) && !!seen.add(task.id))
+    .map(task => ({ key: `${part.kind}:${task.id}`, task, kind: part.kind })))
   return [
     ...T.band.map(task => ({ key: `band:${task.id}`, task, kind: 'band' as const })),
     ...T.reread.map(task => ({ key: `reread:${task.id}`, task, kind: 'reread' as const })),
+    ...tasks,
   ]
 }
 
 function paneCurrent(pane: PaneId, items: PaneItem[] = paneItems(pane)): PaneItem | undefined {
   const chosen = items.find(one => one.key === paneAt[pane])
-  if (chosen || pane === TASKS_PANE) return chosen ?? items[0]
+  if (chosen) return chosen
   const shown = T.band[T.bandAt]
   return items.find(one => !!shown && one.key === `band:${shown.id}`) ?? items[0]
 }
@@ -247,15 +265,12 @@ async function bandRespond($: any, id: number | undefined) {
   focusPane($, BAND_PANE, true)
 }
 
-// La vue d'ensemble ou les tâches, dans un panneau ordinaire (à côté de la conversation en plein
-// écran, sinon au-dessus de l'invite), et non posé sur toute la fenêtre (placement "full") : là,
-// Claude Code ne lève plus ui.key, et ni les flèches, ni les chiffres, ni les lettres n'y marcheraient.
-// L'autre panneau se ferme : un seul à la fois. Les champs reviennent vides, sous de nouvelles clés :
-// drafts repart de rien.
-async function openPane($: any, id: PaneId) {
-  const other: PaneId = id === BAND_PANE ? TASKS_PANE : BAND_PANE
-  if (await isPaneOpen($, other)) await $.ui.close({ id: other })
-  paneAt[id] = undefined
+// La vue d'ensemble, dans un panneau ordinaire (à côté de la conversation en plein écran, sinon
+// au-dessus de l'invite), et non posé sur toute la fenêtre (placement "full") : là, Claude Code ne
+// lève plus ui.key, et ni les flèches, ni les chiffres, ni les lettres n'y marcheraient. Les champs
+// reviennent vides, sous de nouvelles clés : drafts repart de rien. at : l'élément à choisir.
+async function openPane($: any, id: PaneId, at?: string) {
+  paneAt[id] = at
   answerRound++
   commentRound++
   drafts.clear()
@@ -281,6 +296,17 @@ async function togglePane($: any, id: PaneId) {
 
 async function toggleOverview($: any) {
   await togglePane($, BAND_PANE)
+}
+
+// Maj+T, ctrl+x t : la liste au-dessus de l'invite se déplie (les quatre files, titres seuls) ou se replie.
+function toggleUnfolded($: any) {
+  T.isUnfolded = !T.isUnfolded
+  $.ui.invalidate('ui.render')
+}
+
+// Une tâche dans l'une des quatre files : de quoi déplier la liste.
+function hasTasks() {
+  return T.mine.length + T.news.length + T.later.length + T.awaited.length > 0
 }
 
 // « C. Annuler » (sa touche, Maj+C) : ferme ce qui est ouvert, sans rien envoyer à la session. La vue
@@ -330,7 +356,7 @@ async function rereadAnswer($: any, id: number) {
   if (!T.band.length && !T.reread.length) await $.ui.close({ id: BAND_PANE })
 }
 
-// Le commentaire sur une tâche de la session, depuis son panneau : il part à la session, la tâche reste ouverte.
+// Le commentaire sur une tâche de la session, depuis la vue : il part à la session, la tâche reste ouverte.
 async function paneComment($: any, id: number, text: string) {
   try {
     if (S.role) await commentThread($, id, text)
@@ -342,7 +368,7 @@ async function paneComment($: any, id: number, text: string) {
   commentRound++
   $.ui.invalidate('ui.render')
   $.ui.toast(`Commentaire envoyé à la session (#${id}).`)
-  focusPane($, TASKS_PANE)
+  focusPane($, BAND_PANE)
 }
 
 function bandNext($: any) {
@@ -455,26 +481,20 @@ function rereadControls($: any, e: any, task: Task) {
   )
 }
 
-// Où arrive une touche : l'invite, le bandeau qui a le clavier (ctrl+x tab), la vue d'ensemble ou le
-// panneau des tâches.
-type KeySite = 'prompt' | 'band' | 'pane' | 'tasks'
+// Où arrive une touche : l'invite, le bandeau qui a le clavier (ctrl+x tab) ou la vue d'ensemble.
+type KeySite = 'prompt' | 'band' | 'pane'
 
 // Ce que fait Maj+A, Maj+E, Maj+C ou Maj+T là où elle arrive ; undefined : la touche suit son cours, et
-// la majuscule s'écrit. Depuis l'invite, elles n'agissent que si l'invite est vide ; dans un panneau,
-// que si le champ de l'élément choisi est vide ; le bandeau n'a pas de champ. Maj+E et Maj+C veulent
-// en plus un cadre de question ou d'information montré, ou la vue ouverte ; Maj+T, depuis l'invite ou
-// le bandeau, des tâches à montrer ou leur panneau ouvert (depuis la vue, il passe aux tâches). Dans le
-// panneau des tâches, Maj+C le ferme, Maj+A passe à la vue et Maj+E s'écrit.
+// la majuscule s'écrit. Depuis l'invite, elles n'agissent que si l'invite est vide ; dans la vue,
+// jamais quand l'élément choisi a un champ, même vide (une réponse ou un commentaire commence souvent
+// par une de ces majuscules), seulement sur une réponse à relire ; le bandeau n'a pas de champ. Maj+E
+// et Maj+C veulent en plus un cadre de question ou d'information montré, ou la vue ouverte ; Maj+T,
+// une tâche dans l'une des quatre files, ou la liste dépliée.
 async function letterAction($: any, letter: BandLetter, site: KeySite): Promise<(() => Promise<unknown>) | undefined> {
   if (site === 'prompt' && (await $.prompt.read()).text.trim()) return undefined
-  if (site === 'pane' && !isDraftEmpty(BAND_PANE)) return undefined
-  if (site === 'tasks' && !isDraftEmpty(TASKS_PANE)) return undefined
+  if (site === 'pane' && paneCurrent(BAND_PANE)?.kind !== 'reread' && paneItems(BAND_PANE).length) return undefined
   if (letter === 'a') return () => toggleOverview($)
-  if (letter === 't') {
-    if (site !== 'pane' && site !== 'tasks' && !T.mine.length && !(await isPaneOpen($, TASKS_PANE))) return undefined
-    return () => togglePane($, TASKS_PANE)
-  }
-  if (site === 'tasks') return letter === 'c' ? () => $.ui.close({ id: TASKS_PANE }) : undefined
+  if (letter === 't') return hasTasks() || T.isUnfolded ? async () => toggleUnfolded($) : undefined
   const shown = T.isBandHidden ? undefined : T.band[T.bandAt]
   if (!shown && site !== 'pane' && !(await isPaneOpen($, BAND_PANE))) return undefined
   if (letter === 'c') return () => bandCancel($)
@@ -485,25 +505,30 @@ async function letterAction($: any, letter: BandLetter, site: KeySite): Promise<
 // Maj+chiffre presse partout, même champ rempli (Maj+9 écarte : Maj est voulu, pas une faute de
 // frappe). Un chiffre seul, ou Maj+& qu'un clavier AZERTY livre en « 1 » sans Maj : dans le bandeau
 // qui a le clavier, et dans la vue tant que le champ de l'élément choisi est vide ; le champ rempli,
-// il s'écrit ; depuis l'invite, Claude Code le donne lui-même au bandeau quand elle est vide.
+// il s'écrit ; depuis l'invite, Claude Code le donne lui-même au bandeau quand elle est vide. Sur une
+// tâche de la session choisie dans la vue, les chiffres s'écrivent dans son commentaire.
 function pressedDigit(e: any, site: KeySite): number | undefined {
-  if (e.ctrl || e.meta || site === 'tasks') return undefined
+  if (e.ctrl || e.meta) return undefined
+  if (site === 'pane' && isTaskItem(paneCurrent(BAND_PANE))) return undefined
   const digit = shiftedDigit(e)
   if (digit === undefined || e.shift) return digit
   if (site === 'band') return digit
   return site === 'pane' && isDraftEmpty(BAND_PANE) ? digit : undefined
 }
 
-// Les touches de l'invite, du bandeau et des panneaux, avant tout le reste :
-// - ctrl+x g ouvre ou ferme la vue, ctrl+x t les tâches ; Maj+A, Maj+E, Maj+C et Maj+T font ce que
-//   font leurs boutons, là où la majuscule ne s'écrirait pas (letterAction) ;
-// - dans un panneau, haut et bas changent d'élément ;
+// Les touches de l'invite, du bandeau et de la vue, avant tout le reste :
+// - ctrl+x g ouvre ou ferme la vue, ctrl+x t déplie ou replie la liste ; Maj+A, Maj+E, Maj+C et Maj+T
+//   font ce que font leurs boutons, là où la majuscule ne s'écrirait pas (letterAction) ;
+// - dans la vue, haut et bas changent d'élément ;
 // - un chiffre (pressedDigit) presse le bouton de ce chiffre de la question choisie (digitAction).
 //   Aucun bouton de ce chiffre, ou le cadre du bandeau masqué : la touche suit son cours, et s'écrit.
-//   Dans le panneau des tâches, les chiffres s'écrivent dans le commentaire.
 async function bandKey($: any, e: any, next: any, site: KeySite) {
-  if (e.key === OVERVIEW_CHORD || e.key === TASKS_CHORD) {
-    await togglePane($, e.key === OVERVIEW_CHORD ? BAND_PANE : TASKS_PANE)
+  if (e.key === OVERVIEW_CHORD) {
+    await togglePane($, BAND_PANE)
+    return {}
+  }
+  if (e.key === TASKS_CHORD) {
+    toggleUnfolded($)
     return {}
   }
   const letter = bandLetter(e)
@@ -514,8 +539,8 @@ async function bandKey($: any, e: any, next: any, site: KeySite) {
     return {}
   }
   const isArrow = !e.shift && !e.ctrl && !e.meta && (e.key === 'up' || e.key === 'down')
-  if (isArrow && (site === 'pane' || site === 'tasks')) {
-    paneMove($, site === 'pane' ? BAND_PANE : TASKS_PANE, e.key === 'up' ? -1 : 1)
+  if (isArrow && site === 'pane') {
+    paneMove($, BAND_PANE, e.key === 'up' ? -1 : 1)
     return {}
   }
   const digit = pressedDigit(e, site)
@@ -542,11 +567,6 @@ function bandHead() {
   return T.band.length > 1 ? `T'attend · ${T.bandAt + 1}/${T.band.length}` : 'T\'attend'
 }
 
-// Le panneau d'un élément : les tâches de la session ont le leur.
-function paneOf(item: PaneItem): PaneId {
-  return item.kind === 'mine' ? TASKS_PANE : BAND_PANE
-}
-
 // Une ligne d'un panneau : un clic la choisit. Une réponse à relire tient en une ligne :
 // la demande et la première phrase de la réponse. Une tâche de la session porte, sur une
 // ligne en dessous, sa description ou son résultat.
@@ -560,6 +580,26 @@ function taskMarks($: any, e: any, task: Task, today: string) {
   return <Text color={color} dimColor={!color}>{marks} · </Text>
 }
 
+// La liste dépliée (Maj+T) : les quatre files, chacune sous son titre, une ligne par tâche (marques et
+// titre), UNFOLDED_SHOWN au plus par file ; une file vide n'est pas montrée.
+function unfoldedLines($: any, e: any, today: string) {
+  const { Text } = $.ui.resolve(e)
+  return TASK_PARTS.flatMap(part => {
+    const list = part.list()
+    if (!list.length) return []
+    return [
+      <Text key={`unfold:${part.kind}`} bold>{part.title} ({list.length})</Text>,
+      ...list.slice(0, UNFOLDED_SHOWN).map((one, at) => (
+        <Text key={`unfold:${part.kind}:${one.id}`} wrap="truncate-end">
+          <Text dimColor>{part.kind === 'mine' ? (at ? '○ ' : '◐ ') : '  '}</Text>{taskMarks($, e, one, today)}<Text dimColor>{clip(one.subject, 150)}</Text>
+          {part.kind === 'awaited' && one.carrier ? <Text dimColor> · chez {one.carrier}</Text> : null}
+        </Text>
+      )),
+      list.length > UNFOLDED_SHOWN && <Text key={`unfold:${part.kind}:more`} dimColor>  +{list.length - UNFOLDED_SHOWN}</Text>,
+    ]
+  })
+}
+
 // La ligne « à l'arrêt » : la session au repos, sa tâche en cours ouverte, sans rien attendre.
 function stalledLine($: any, e: any) {
   const { Text } = $.ui.resolve(e)
@@ -571,13 +611,14 @@ function paneRow($: any, e: any, item: PaneItem, isOn: boolean, today: string) {
   const { Box, Text, Button } = $.ui.resolve(e)
   const { task } = item
   const mark = item.kind === 'band' ? (task.status === 'to_you' ? '?' : '✎') : item.kind === 'reread' ? '↩' : T.mine[0]?.id === task.id ? '◐' : '○'
+  const carrier = item.kind === 'awaited' && task.carrier ? ` · chez ${task.carrier}` : ''
   const said = item.kind === 'reread' ? bandText(task).said : ''
   const subject = item.kind === 'reread' ? `(${hhmm(task.createdAt)}) ${task.subject}${said ? ` → ${bandGist(task, said)}` : ''}` : task.subject
-  const more = item.kind !== 'mine' ? '' : [task.description, task.result].filter(Boolean).map(one => plain(one!).replace(/\s*\n+\s*/g, ' ')).join(' · ')
+  const more = !isTaskItem(item) ? '' : [task.description, task.result].filter(Boolean).map(one => plain(one!).replace(/\s*\n+\s*/g, ' ')).join(' · ')
   return (
     <Box key={`pane:row:${item.key}`} flexDirection="column">
-      <Button key={`pane:item:${item.key}`} plain onPress={() => paneSelect($, paneOf(item), item)}>
-        <Text color={isOn ? 'warning' : undefined} bold={isOn}>{isOn ? '▸' : ' '} {mark} #{task.id} </Text>{item.kind === 'mine' && taskMarks($, e, task, today)}<Text bold={isOn}>{clip(plain(subject).replace(/\s*\n+\s*/g, ' '), 160)}</Text>
+      <Button key={`pane:item:${item.key}`} plain onPress={() => paneSelect($, BAND_PANE, item)}>
+        <Text color={isOn ? 'warning' : undefined} bold={isOn}>{isOn ? '▸' : ' '} {mark} #{task.id} </Text>{isTaskItem(item) && taskMarks($, e, task, today)}<Text bold={isOn}>{clip(plain(subject).replace(/\s*\n+\s*/g, ' '), 160)}</Text>{carrier ? <Text dimColor>{carrier}</Text> : null}
       </Button>
       {more && !isOn ? <Text dimColor wrap="truncate-end">     {more}</Text> : null}
     </Box>
@@ -589,7 +630,7 @@ function paneRow($: any, e: any, item: PaneItem, isOn: boolean, today: string) {
 function paneWhere($: any, e: any, item: PaneItem, items: PaneItem[]) {
   const { Text } = $.ui.resolve(e)
   const same = items.filter(one => one.kind === item.kind)
-  const what = item.kind === 'reread' ? 'Réponse à relire' : item.kind === 'mine' ? 'Tâche de la session'
+  const what = item.kind === 'reread' ? 'Réponse à relire' : isTaskItem(item) ? TASK_PARTS.find(part => part.kind === item.kind)!.title
     : item.task.status === 'to_you' ? 'Question' : 'Information'
   const back = items.indexOf(item) > 0 ? ' · ↑ pour revenir' : ''
   return (
@@ -649,24 +690,30 @@ function paneDetail($: any, e: any, item: PaneItem, items: PaneItem[]) {
   return (
     <Box key={`pane:detail:${item.key}`} flexDirection="column" borderStyle="round" paddingX={1}>
       {where}
-      <Text dimColor>{T.mine[0]?.id === task.id ? 'En cours' : `Maintenant, ${T.mine.findIndex(one => one.id === task.id) + 1}`}</Text>
+      <Text dimColor>{taskState(item.kind as TaskKind, task)}</Text>
       {task.description ? <Text>{plain(task.description)}</Text> : null}
       {task.result ? <Text><Text bold>Où elle en est</Text> : {plain(task.result)}</Text> : null}
-      <Input key={field} autoFocus label="Commentaire" rows={ANSWER_ROWS} placeholder="envoyé à la session (Entrée) ; la tâche reste ouverte"
+      <Input key={field} autoFocus label="Commentaire" rows={ANSWER_ROWS} placeholder="envoyé à la session (Entrée)"
         onInput={(value: string) => void drafts.set(field, value)}
         onSubmit={(value: string) => { if (value.trim()) void paneComment($, task.id, value.trim()) }} />
     </Box>
   )
 }
 
-// La ligne d'aide du bas, selon l'élément choisi.
-// Maj+A et Maj+C ferment aussi la vue, Maj+T et Maj+C les tâches, depuis un champ vide (letterAction).
-function paneHelp(pane: PaneId, item: PaneItem | undefined) {
-  if (!item) return pane === BAND_PANE ? `Échap ou Maj+C : fermer · ${TASKS_KEY} : tâches de la session` : 'Échap ou Maj+C : fermer'
+// Où en est une tâche de la vue, sous sa ligne de repère.
+function taskState(kind: TaskKind, task: Task) {
+  if (kind === 'mine') return T.mine[0]?.id === task.id ? 'En cours' : 'À faire'
+  if (kind === 'news') return `Nouvelle, de « ${task.by} »`
+  if (kind === 'later') return 'Plus tard : attend qu\'on la passe en maintenant'
+  return `Portée par « ${task.carrier ?? '?'} »${task.owner ? `, pour ${task.owner}` : ''}`
+}
+
+// La ligne d'aide du bas, selon l'élément choisi. Dans un champ, les majuscules s'écrivent : Échap ferme.
+function paneHelp(_pane: PaneId, item: PaneItem | undefined) {
+  if (!item) return 'Échap ou Maj+C : fermer'
   if (item.kind === 'reread') return '1 ou Entrée : lu · ↑↓ : changer · Échap ou Maj+C : fermer'
-  const close = 'Échap (ou Maj+C, champ vide) : fermer'
-  if (item.kind === 'mine') return `Entrée envoie le commentaire · ↑↓ : changer · ${close}`
-  return `${answerHelp(item.task)} · ↑↓ : changer · ${close}`
+  if (isTaskItem(item)) return 'Entrée envoie le commentaire · ↑↓ : changer · Échap : fermer'
+  return `${answerHelp(item.task)} · ↑↓ : changer · Échap : fermer`
 }
 
 // Une partie d'un panneau : ses éléments, l'élément choisi ouvert en place.
@@ -677,8 +724,8 @@ function paneRows($: any, e: any, part: PaneItem[], items: PaneItem[], current: 
   ])
 }
 
-// La vue d'ensemble : ce qui attend la personne, puis les réponses à relire ; l'élément choisi
-// s'ouvre en place. Les tâches de la session ont leur panneau (tasksPane).
+// La vue d'ensemble : ce qui attend la personne, les réponses à relire, puis les tâches de la session
+// dans ses quatre files (TASK_PARTS) ; ↑↓ choisit un élément, qui s'ouvre en place avec son champ.
 async function bandPane($: any, e: any) {
   const { Box, Text } = $.ui.resolve(e)
   const items = paneItems(BAND_PANE)
@@ -694,29 +741,17 @@ async function bandPane($: any, e: any) {
       {paneRows($, e, band, items, current, today)}
       {reread.length > 0 && <Box marginTop={1}><Text bold>Réponses à relire ({reread.length})</Text></Box>}
       {paneRows($, e, reread, items, current, today)}
+      {TASK_PARTS.flatMap(part => {
+        const rows = items.filter(one => one.kind === part.kind)
+        if (!rows.length) return []
+        return [
+          <Box key={`pane:part:${part.kind}`} marginTop={1}><Text bold>{part.title} ({rows.length})</Text></Box>,
+          part.kind === 'mine' && stalledLine($, e),
+          ...paneRows($, e, rows, items, current, today),
+        ]
+      })}
       <Box marginTop={1}>
         <Text dimColor>{paneHelp(BAND_PANE, current)}</Text>
-      </Box>
-    </Box>
-  )
-}
-
-// Le panneau des tâches de la session (en cours, puis à faire) : ↑↓ en choisit une, qui s'ouvre en
-// place avec son champ de commentaire.
-async function tasksPane($: any, e: any) {
-  const { Box, Text } = $.ui.resolve(e)
-  const items = paneItems(TASKS_PANE)
-  const current = paneCurrent(TASKS_PANE, items)
-  const today = dayOf(await $.clock.now())
-  return (
-    <Box flexDirection="column">
-      {items.length
-        ? <Text bold>Ce que la session fait ({items.length})</Text>
-        : <Text dimColor>Aucune tâche ouverte.</Text>}
-      {stalledLine($, e)}
-      {paneRows($, e, items, items, current, today)}
-      <Box marginTop={1}>
-        <Text dimColor>{paneHelp(TASKS_PANE, current)}</Text>
       </Box>
     </Box>
   )
@@ -1141,7 +1176,7 @@ export const register: Register = (on, options) => {
     S.group = groupOf()
     await $.command.register({ name: 'role', description: 'Cette session et son rôle : la fiche, le groupe, les consignes reçues, la mémoire ; /role <nom> pour prendre un rôle', argumentHint: '<nom>' })
     await $.command.register({ name: 'attend', description: `Vue d'ensemble : ce qui t'attend, avec un champ pour répondre, et les réponses à relire (aussi ${OVERVIEW_KEYS})` })
-    await $.command.register({ name: 'taches', description: `Tâches de la session : chacune avec un champ pour la commenter (aussi ${TASKS_KEYS})` })
+    await $.command.register({ name: 'taches', description: `Vue d'ensemble, sur les tâches de la session : chacune avec un champ pour la commenter (${TASKS_KEYS} : les déplier sous la conversation)` })
     await $.command.register({ name: 'redemarrer', description: 'Redémarrer cette session avec sa conversation (un connecteur ou un réglage changé ne se voit qu\'après) : elle repart dans son onglet dès qu\'elle est au repos ; /redemarrer <profil> la relance sur ce profil, par claude-helper', argumentHint: '[profil]' })
     // Les noms des outils (WRITE_TOOL, ROLE_TOOL, TASK_TOOL, ASK_TOOL de state.ts) sont écrits ici en
     // toutes lettres : le contrôle du mod veut lire dans ce fichier ce que $.tool.register déclare.
@@ -1445,25 +1480,31 @@ export const register: Register = (on, options) => {
     const isRoleless = !S.fiche && (await roles($)).length > 0
     const task = T.band[T.bandAt]
     const isHidden = !!task && T.isBandHidden
-    if (!isRoleless && !task && !T.mine.length && !T.reread.length) return next(e)
+    if (!isRoleless && !task && !hasTasks() && !T.reread.length) return next(e)
     const { Box, Text } = $.ui.resolve(e)
     T.bandRequest = (e as any).requestId
     const text = task ? bandText(task) : undefined
     const today = dayOf(await $.clock.now())
-    // Les tâches au-delà des MINE_SHOWN premières : leur nombre, et celles en rouge, pour qu'une urgente
-    // ne disparaisse pas sous « +N ».
-    const hidden = T.mine.slice(MINE_SHOWN)
+    // Repliée : les tâches au-delà des MINE_SHOWN premières, leur nombre, et celles en rouge, pour qu'une
+    // urgente ne disparaisse pas sous « +N » ; puis le nombre des autres files.
+    const hidden = T.isUnfolded ? [] : T.mine.slice(MINE_SHOWN)
     const hiddenUrgent = hidden.filter(one => urgencyOf(one, today) === 'high').length
+    const others = T.isUnfolded ? [] : [
+      hidden.length ? `+${hidden.length} maintenant` : '',
+      T.news.length ? `${T.news.length} ${T.news.length > 1 ? 'nouvelles' : 'nouvelle'}` : '',
+      T.later.length ? `${T.later.length} plus tard` : '',
+      T.awaited.length ? `${T.awaited.length} j'attends` : '',
+    ].filter(Boolean)
     return (
       <Box flexDirection="column">
-        {T.mine.length > 0 && <Text dimColor>Ce que la session fait · {TASKS_KEY} : tâches</Text>}
+        {hasTasks() && <Text dimColor>Ce que la session fait · {TASKS_KEY} : {T.isUnfolded ? 'replier' : 'tout voir'} · {OVERVIEW_KEY} : ouvrir</Text>}
         {stalledLine($, e)}
-        {T.mine.slice(0, MINE_SHOWN).map((one, at) => (
+        {T.isUnfolded ? unfoldedLines($, e, today) : T.mine.slice(0, MINE_SHOWN).map((one, at) => (
           <Text key={`mine:${one.id}`} wrap="truncate-end"><Text dimColor>{at ? '○' : '◐'} </Text>{taskMarks($, e, one, today)}<Text dimColor>{clip(one.subject, 150)}</Text></Text>
         ))}
-        {(hidden.length > 0 || T.later > 0) && (
+        {others.length > 0 && (
           <Text>
-            <Text dimColor>  {[hidden.length ? `+${hidden.length} maintenant` : '', T.later ? `${T.later} plus tard` : ''].filter(Boolean).join(' · ')}</Text>
+            <Text dimColor>  {others.join(' · ')}</Text>
             {hiddenUrgent > 0 && <Text color={URGENCY_COLOR.high}> · dont {hiddenUrgent} {hiddenUrgent > 1 ? 'urgentes' : 'urgente'}</Text>}
           </Text>
         )}
@@ -1520,31 +1561,29 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'Pane', requestId: BAND_PANE }, async ($, e) => bandPane($, e))
-  on('ui.render', { component: 'Pane', requestId: TASKS_PANE }, async ($, e) => tasksPane($, e))
 
   // /attend : la vue d'ensemble, en secours de Maj+A et de ctrl+x g.
   on('command.run', { command: 'attend' }, async ($) => {
     await openPane($, BAND_PANE)
-    return { text: 'Vue d\'ensemble ouverte (Échap ou Maj+C pour fermer).', isTextDisplayOnly: true }
+    return { text: 'Vue d\'ensemble ouverte (Échap pour fermer).', isTextDisplayOnly: true }
   })
 
   // /redemarrer : la session repart dans son onglet, avec sa conversation (restart.ts).
   on('command.run', { command: 'redemarrer' }, async ($, e) => ({ text: await restart($, e.args.trim()), isTextDisplayOnly: true }))
 
-  // /taches : les tâches de la session, en secours de Maj+T et de ctrl+x t.
+  // /taches : la vue d'ensemble, sur la première tâche de la session.
   on('command.run', { command: 'taches' }, async ($) => {
-    await openPane($, TASKS_PANE)
-    return { text: 'Tâches de la session ouvertes (Échap ou Maj+C pour fermer).', isTextDisplayOnly: true }
+    const first = paneItems(BAND_PANE).find(isTaskItem)
+    await openPane($, BAND_PANE, first?.key)
+    return { text: first ? 'Vue d\'ensemble ouverte sur les tâches (Échap pour fermer).' : 'Vue d\'ensemble ouverte : la session n\'a pas de tâche (Échap pour fermer).', isTextDisplayOnly: true }
   })
 
   // ctrl+x g, ctrl+x t, Maj+A, Maj+E, Maj+C, Maj+T et les chiffres (bandKey) : depuis l'invite (Maj +
   // chiffre même quand elle n'est pas vide, les lettres seulement sur une invite vide) ; depuis la vue
-  // d'ensemble (Maj + chiffre même quand le curseur est dans un champ, un chiffre seul et les lettres
-  // seulement dans un champ vide), où haut et bas changent d'élément ; depuis le panneau des tâches
-  // (les lettres dans un champ vide ; haut et bas) ; ou depuis le bandeau qui a le clavier (ctrl+x
-  // tab), où un chiffre, avec ou sans Maj, presse son bouton.
+  // d'ensemble (Maj + chiffre même quand le curseur est dans un champ, un chiffre seul dans un champ
+  // de réponse vide, les lettres seulement hors d'un champ), où haut et bas changent d'élément ; ou
+  // depuis le bandeau qui a le clavier (ctrl+x tab), où un chiffre, avec ou sans Maj, presse son bouton.
   on('ui.key', { component: 'Prompt' } as any, async ($, e: any, next) => bandKey($, e, next, 'prompt'))
   on('ui.key', { component: 'Pane', requestId: BAND_PANE } as any, async ($, e: any, next) => bandKey($, e, next, 'pane'))
-  on('ui.key', { component: 'Pane', requestId: TASKS_PANE } as any, async ($, e: any, next) => bandKey($, e, next, 'tasks'))
   on('ui.key', { component: 'AbovePrompt' } as any, async ($, e: any, next: any) => bandKey($, e, next, 'band'))
 }

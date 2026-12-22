@@ -56,8 +56,9 @@ function heldOf(one: Header, body: { machine: string | null } | undefined, waiti
 }
 
 // Ce que l'affichage montre d'un rôle : ses tâches en « maintenant » (hors demandes tapées, qui sont le
-// tour lui-même), le compte de « plus tard », et le bandeau (questions d'abord, puis infos).
-export async function screenOf($: any): Promise<{ mine: Task[]; later: number; band: Task[] } | undefined> {
+// tour lui-même), ses Nouvelles, son « plus tard », son « J'attends » (avec le rôle qui porte chacune),
+// et le bandeau (questions d'abord, puis infos).
+export async function screenOf($: any): Promise<{ mine: Task[]; news: Task[]; later: Task[]; awaited: Task[]; band: Task[] } | undefined> {
   if (!S.role) return undefined
   const views = viewsOf(S.role, await threadHeaders($))
   const contexts = await read($, askedContexts)
@@ -80,7 +81,13 @@ export async function screenOf($: any): Promise<{ mine: Task[]; later: number; b
   if (Object.keys(contexts).some(id => !live.has(id))) {
     await update($, askedContexts, (known: Record<string, string>) => Object.fromEntries(Object.entries(known).filter(([id]) => live.has(id))))
   }
-  return { mine: views.now.filter(one => one.channel !== 'invite').map(one => asTask(one, 'pending')), later: views.later.length, band }
+  return {
+    mine: views.now.filter(one => one.channel !== 'invite').map(one => asTask(one, 'pending')),
+    news: views.news.map(one => asTask(one, 'pending')),
+    later: views.later.map(one => asTask(one, 'pending')),
+    awaited: views.waiting.map(one => ({ ...asTask(one, 'pending'), ...(one.assignee ? { carrier: one.assignee } : {}) })),
+    band,
+  }
 }
 
 // Relève les corps manquants du bandeau (au battement, hors du dessin).
@@ -215,12 +222,16 @@ export function replayBand($: any, now: number) {
   })().catch((err: any) => logOnce($, `bandeau, rejeu : ${err?.message ?? err}`)).finally(() => { replay.isRunning = false })
 }
 
-// Depuis le panneau des tâches : le commentaire de la personne sur une tâche, envoyé à la session comme
-// un tour ; la tâche reste ouverte.
+// Depuis la vue d'ensemble : le commentaire de la personne sur une tâche de l'une des quatre files,
+// envoyé à la session comme un tour ; la tâche reste ouverte.
 export async function commentThread($: any, id: number, text: string) {
-  const task = T.mine.find(one => one.id === id)
-  if (!task) throw new Error(`La tâche n° ${id} n'est plus en « maintenant ».`)
-  $.clock.after(100, () => void $.prompt.submit({ text: `La personne commente ta tâche n° ${id} « ${task.subject} » : ${text}` })
+  const task = [...T.mine, ...T.news, ...T.later].find(one => one.id === id)
+  const awaited = task ? undefined : T.awaited.find(one => one.id === id)
+  if (!task && !awaited) throw new Error(`La demande n° ${id} n'est plus dans tes files.`)
+  const said = task
+    ? `La personne commente ta tâche n° ${id} « ${task.subject} » : ${text}`
+    : `La personne commente ta demande n° ${id} « ${awaited!.subject} », portée par « ${awaited!.carrier ?? '?'} » : ${text}`
+  $.clock.after(100, () => void $.prompt.submit({ text: said })
     .catch((err: any) => $.ui.toast(`Commentaire non transmis : ${err?.message ?? err}`)))
 }
 
