@@ -102,27 +102,46 @@ function messageText(one: Message, thread: Thread, now: number) {
   return `· message ${one.id} de ${who}${gesture}${when}${choice} :\n┌ ${who}\n${body}\n└ fin`
 }
 
-export function threadText(thread: Thread, now: number) {
+export function threadText(thread: Thread, now: number, shown: Message[] = thread.messages, rest = '') {
   const marks = [thread.kind, thread.priority, thread.blocking ? 'bloquante' : '', thread.due ? `échéance ${thread.due}` : '',
     thread.status ?? '', thread.queue ? `file ${thread.queue === 'now' ? 'maintenant' : 'plus tard'}` : '', thread.owner ? `pour ${thread.owner}` : ''].filter(Boolean).join(', ')
   const head = `[fil n° ${thread.id} — ${marks}] de ${thread.author === PERSON ? 'la personne' : `« ${thread.author ?? '?'} »`}` +
     `${thread.assignee ? `, porté par ${thread.assignee === PERSON ? 'la personne' : `« ${thread.assignee} »`}` : ''} : « ${plainText(thread.subject)} »` +
     `${thread.ref ? `\nlien : ${thread.ref}` : ''}${thread.options ? `\noptions : ${thread.options.map((one, i) => `${i}. ${one}`).join(' ; ')}` : ''}`
-  return `${head}\n${thread.messages.map(one => messageText(one, thread, now)).join('\n')}`
+  return `${head}\n${rest ? `${rest}\n` : ''}${shown.map(one => messageText(one, thread, now)).join('\n')}`
+}
+
+// Ce qu'une lecture montre d'un fil : en entier (isFull, ou jamais lu par ce rôle), sinon les seuls
+// messages écrits par d'autres après son accusé (le dernier, s'il n'y a rien de nouveau), et une ligne
+// pour ce qui est tu.
+function readView(thread: Thread, isFull: boolean): { shown: Message[]; rest: string } {
+  const seen = S.role ? thread.readers.find(one => key(one.actor) === key(S.role!))?.upTo : undefined
+  if (isFull || seen === undefined) return { shown: thread.messages, rest: '' }
+  const fresh = thread.messages.filter(one => one.id > seen && key(one.author ?? '') !== key(S.role!))
+  const shown = fresh.length ? fresh : thread.messages.slice(-1)
+  const hidden = thread.messages.length - shown.length
+  const rest = hidden > 0 ? `${hidden} ${hidden > 1 ? 'messages plus anciens, déjà lus ou de toi' : 'message plus ancien, déjà lu ou de toi'} : action read, id ${thread.id}, full true.` : ''
+  return { shown, rest }
 }
 
 // L'outil read : les fils demandés avec leurs messages, puis l'accusé de chacun jusqu'à son dernier
 // message, puisque leur corps entre dans le contexte avec ce résultat.
-export async function readThreads($: any, ids: number[]): Promise<string> {
+// isFull : le fil entier ; sinon les seuls messages nouveaux pour ce rôle (readView). L'accusé va jusqu'au
+// dernier message relevé, jamais en arrière : un message arrivé depuis la relève reste non lu.
+export async function readThreads($: any, ids: number[], isFull = false): Promise<string> {
   const threads = await yahThreads($, ids)
   const now = await $.clock.now()
   const missing = ids.filter(id => !threads.some(one => one.id === id || one.messages.some(m => m.id === id)))
   for (const one of threads) {
     const upTo = one.messages.at(-1)?.id
-    if (upTo !== undefined) await yahThreadRead($, one.id, upTo).catch((err: any) => logOnce($, `yah : ${err?.message ?? err}`))
+    const seen = S.role ? one.readers.find(reader => key(reader.actor) === key(S.role!))?.upTo ?? 0 : 0
+    if (upTo !== undefined && upTo > seen) await yahThreadRead($, one.id, upTo).catch((err: any) => logOnce($, `yah : ${err?.message ?? err}`))
   }
   await noteAnnounced($, Object.fromEntries(threads.map(one => [String(one.id), one.messages.at(-1)?.id ?? 0])))
-  const said = threads.map(one => threadText(one, now))
+  const said = threads.map(one => {
+    const { shown, rest } = readView(one, isFull)
+    return threadText(one, now, shown, rest)
+  })
   if (missing.length) said.push(`Pas de fil lisible par cette session sous ${missing.map(id => `n° ${id}`).join(', ')}.`)
   return said.join('\n\n')
 }

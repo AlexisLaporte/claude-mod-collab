@@ -735,6 +735,18 @@ const everyRole = atom({ plugin: 'collab', key: 'everyRole' } as const, false, {
 type Injected = { path: string; kind: string; content: string; parent?: string }
 let injected: Injected[] = []
 const stack = atom({ plugin: 'collab', key: 'stack' } as const, [] as Injected[], { shape: 'stack-1' })
+// Le début du tour en cours de la session (0 : aucun) : dans l'état de la session, il passe un
+// rechargement du mod en plein tour, qui sinon la croirait libre (la ligne partirait pendant le tour,
+// /team la dirait libre). Une reprise de la session repart d'un état vide.
+const turnOn = atom({ plugin: 'collab', key: 'turnOn' } as const, 0, { shape: 'turn-on-1' })
+
+// Rechargé en plein tour : la session reste au travail jusqu'à la fin de ce tour.
+export async function resumeTurn($: any) {
+  const turnAt = await read($, turnOn)
+  if (!turnAt) return
+  S.busy = true
+  T.turnStartAt = turnAt
+}
 
 // Une consigne du mod (fiche, annuaire, chantier) : son adresse dans yah, pas un fichier.
 function isOwnInstruction(path: string): boolean {
@@ -973,7 +985,7 @@ export async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'r
   const params = Object.fromEntries(Object.entries(e).filter(([name]) => !CALL_KEYS.includes(name)))
   try {
     if (tool === 'send') {
-      checkParams(e, WRITE_TOOL, ['action', 'to', 'to_group', 'to_all', 'kind', 'subject', 'message', 'reply_to', 'blocking', 'priority', 'about', 'due', 'ref', 'id', 'ids'])
+      checkParams(e, WRITE_TOOL, ['action', 'to', 'to_group', 'to_all', 'kind', 'subject', 'message', 'reply_to', 'blocking', 'priority', 'about', 'due', 'ref', 'id', 'ids', 'full'])
       return { result: await sendTool($, params) }
     }
     if (tool === 'task') {
@@ -1091,6 +1103,7 @@ export const register: Register = on => {
     WAKE.maxOpen = threshold('SESSION_WAKE_MAX_OPEN', await $.env.get('SESSION_WAKE_MAX_OPEN'), await defaultMaxOpen($))
     WAKE.minFreeGb = threshold('SESSION_WAKE_MIN_FREE_GB', await $.env.get('SESSION_WAKE_MIN_FREE_GB'), 4)
     await loadIdentity($, sid, transcript)
+    await resumeTurn($)
     S.isStarted = true
     // Un rendu des consignes fait avant ce démarrage (rechargement à chaud) n'avait pas la fiche du rôle :
     // le contexte est redemandé, pour qu'elle revienne dès la requête suivante.
@@ -1131,6 +1144,7 @@ export const register: Register = on => {
           ref: { type: 'string', description: 'send, demande : le renvoi vers la source (URL https d\'une issue, d\'une page oto.now)' },
           id: { type: 'number', description: 'read : le numéro du fil, ou d\'un de ses messages' },
           ids: { type: 'array', items: { type: 'number' }, description: 'read : plusieurs numéros (50 au plus)' },
+          full: { type: 'boolean', description: 'read : true pour le fil entier ; sinon, les seuls messages nouveaux pour ton rôle' },
         },
       },
     })
@@ -1309,6 +1323,7 @@ export const register: Register = on => {
       S.busy = true
       T.turnWorkAt = 0
       T.turnStartAt = await $.clock.now()
+      await update($, turnOn, () => T.turnStartAt)
       await writeEntry($).catch(() => undefined)
       // Un tour qui part d'une demande mise en file pendant le précédent est un tour de la personne,
       // et la demande lui est rattachée.
@@ -1326,6 +1341,7 @@ export const register: Register = on => {
     const out = await next(e)
     if (e.agentId === undefined) {
       S.busy = false
+      await update($, turnOn, () => 0)
       S.askingSince = undefined
       // Un tour ouvert par le courrier d'une autre session a répondu à elle, pas à la personne.
       S.doneAt = e.reason === 'aborted' || S.isMailTurn ? undefined : await $.clock.now()

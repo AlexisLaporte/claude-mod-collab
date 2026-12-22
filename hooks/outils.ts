@@ -111,10 +111,11 @@ function who(name: string | null) {
 export async function sendTool($: any, e: any): Promise<string> {
   const action = String(e.action ?? 'send')
   if (action === 'read') {
-    only(e, 'read', ['id', 'ids'])
+    only(e, 'read', ['id', 'ids', 'full'])
     const ids = e.ids !== undefined ? (Array.isArray(e.ids) ? e.ids : String(e.ids).split(',')).map((one: unknown) => idOf(one, 'ids')) : [idOf(e.id)]
     need(ids.length >= 1 && ids.length <= 50, 'ids : 1 à 50 numéros.')
-    return readThreads($, ids)
+    need(e.full === undefined || typeof e.full === 'boolean', 'full : true ou false.')
+    return readThreads($, ids, e.full === true)
   }
   need(action === 'send', `Action inconnue « ${action} » : send, read. Clore ou ranger une demande : outil task ; retirer la tienne : outil task, action update, status dropped.`)
   need(!!S.role, 'Cette session n\'a pas de rôle : elle n\'écrit ni ne reçoit de fil ; /role <nom> d\'abord.')
@@ -239,7 +240,7 @@ export async function taskTool($: any, e: any): Promise<string> {
   }
   if (action === 'get') {
     only(e, 'get', ['id'])
-    return readThreads($, [idOf(e.id)])
+    return readThreads($, [idOf(e.id)], true)
   }
   if (action === 'archive') {
     only(e, 'archive', ['role', 'since', 'until'])
