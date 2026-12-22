@@ -128,6 +128,10 @@ class Refused extends Unreachable {}
 // Le cycle s'arrête (durée dépassée, verrou repris) : la suite au prochain.
 class Stop extends Error {}
 
+// yah est passé aux fils (étape 3 de sa refonte) : la route n'existe plus (409, detail.code
+// « route_moved »). Ce mod attend sa mise à jour : ce qu'il voulait écrire est gardé sur le poste.
+export class Moved extends Error {}
+
 // Un chemin qui mène hors de son dossier : rien n'y est écrit.
 
 // L'état du client dans cette session ; repart vide à un rechargement du mod.
@@ -157,6 +161,9 @@ const Y = {
   // session a déjà relu la liste dans yah (refait après un rechargement du mod).
   tasksRetryAt: 0,
   tasksChecked: '',
+  // Depuis quand yah refuse les anciennes routes (route_moved) : plus d'écriture du courrier ni de la
+  // liste jusqu'au rechargement du mod (la fin du tour), qui retente une fois.
+  moved: 0,
 }
 
 function configPath() {
@@ -445,6 +452,13 @@ export async function call($: any, method: string, path: string, options: CallOp
   }
   const said = `${method} ${path} : ${status}`
   const detail = () => detailOf({ status, body }, String(answer.text ?? ''))
+  if (status === 409 && body?.detail?.code === 'route_moved') {
+    if (!Y.moved) {
+      Y.moved = await $.clock.now()
+      await logLine($, `yah est passé aux fils (${said}) : ce mod garde sur le poste ce qu'il écrivait, jusqu'à sa mise à jour`)
+    }
+    throw new Moved(`${said} : ${clip(String(body.detail.message ?? 'route déplacée'), DETAIL_MAX)}`)
+  }
   if (status >= 300 && status < 400) throw new Refused(`${said}, redirigé ; Cloudflare Access refuse-t-il le jeton de service ?`, false)
   if (status === 401 || (status === 403 && !options.isForbiddenAnswer)) throw new Refused(`${said} ${detail()}`, false)
   if (status === 429 || (body === undefined && status >= 400 && status < 500)) throw new Unreachable(`${said} ${detail()}`, false)
@@ -914,6 +928,54 @@ export type Queued = { key: string; body: Outgoing & { fromName?: string }; at: 
 // pour dire ce qu'une session fermée laisse.
 const outbox = atom({ plugin: 'collab', key: 'outbox' } as const, [] as Queued[], { shape: 'outbox-1' })
 
+// Ce que la session n'a pas pu écrire depuis que yah est passé aux fils, hors des lettres (gardées dans
+// sa file) : les réponses et fermetures de la personne dans le bandeau, qui ne passent jamais par la
+// file (elles ne partent qu'en son nom), et les gestes de la session sur un message (lu, fermé,
+// retiré). Gardés dans l'état de la session, qu'aucune autre n'atteint ; le mod des fils les vide sur
+// les nouvelles routes, une réponse de la personne seulement si sa question est encore ouverte.
+export type Kept = { key: string; at: number; sid: string } & (
+  | { kind: 'answer'; body: Outgoing; channel: 'bandeau' }
+  | { kind: 'gesture'; id: number; gesture: 'read' | 'close' | 'withdraw'; channel?: 'bandeau' })
+const kept = atom({ plugin: 'collab', key: 'kept' } as const, [] as Kept[], { shape: 'kept-1' })
+
+type KeptItem = { kind: 'answer'; body: Outgoing; channel: 'bandeau' } | { kind: 'gesture'; id: number; gesture: 'read' | 'close' | 'withdraw'; channel?: 'bandeau' }
+async function keepOne($: any, item: KeptItem) {
+  const one = { ...item, key: crypto.randomUUID(), at: await $.clock.now(), sid: S.sid } as Kept
+  await update($, kept, (list: Kept[]) => [...list, one])
+  // Son reflet dans la file de la machine (jamais envoyé d'ici) : si la session se ferme avant le mod des
+  // fils, la session du bail dit ce qui est perdu, avec son destinataire et son sujet, pour le refaire.
+  const where = one.kind === 'answer' ? `la question n° ${one.body.replyTo} (réponse de la personne dans le bandeau)` : `le message n° ${one.id}`
+  const subject = one.kind === 'answer' ? one.body.subject : `geste « ${one.gesture} »${one.channel ? ' de la personne' : ''}`
+  const reflection = { key: one.key, at: one.at, sid: one.sid, where, body: { subject } }
+  await writeAtomic($, `${queueDir()}/${one.at}-${one.key}.json`, JSON.stringify(reflection))
+}
+
+// La réponse ou la fermeture de la personne dans le bandeau, gardée sans rien envoyer : sa question n'a
+// pas pu être vérifiée chez yah (passé aux fils) ; le mod des fils la vérifie avant de la vider.
+export async function keepBand($: any, mail: number, body: Outgoing | undefined) {
+  await keepOne($, body ? { kind: 'answer', body, channel: 'bandeau' } : { kind: 'gesture', id: mail, gesture: 'close', channel: 'bandeau' })
+}
+
+// yah refuse-t-il les anciennes routes (route_moved) ? Lu par les textes rendus à la session.
+export function yahMoved(): boolean {
+  return Y.moved > 0
+}
+
+// Ce que la session garde pour le mod des fils : ses lettres en file, les réponses de la personne, ses gestes.
+export async function keptCounts($: any): Promise<{ letters: number; answers: number; gestures: number }> {
+  const held: Kept[] = await read($, kept)
+  return {
+    letters: (await read($, outbox)).length,
+    answers: held.filter(one => one.kind === 'answer').length,
+    gestures: held.filter(one => one.kind === 'gesture').length,
+  }
+}
+
+// Le texte rendu à la session pour ce qui est gardé.
+export function keptText(what: string) {
+  return `yah est passé aux fils et ce mod attend sa mise à jour : ${what} est gardé sur le poste et partira avec elle, par les nouvelles routes, sans doublon. Rien à refaire ; la ligne sous l'invite compte ce qui attend.`
+}
+
 function queuedPath(one: Queued) {
   return `${queueDir()}/${one.at}-${one.key}.json`
 }
@@ -958,11 +1020,16 @@ export async function yahSend($: any, body: Outgoing, where: string, extra: { ch
   }
   let reply: Reply
   try {
+    if (Y.moved) throw new Moved('yah est passé aux fils')
     reply = await call($, 'POST', '/mail', { body: queued.body, headers: { 'Idempotency-Key': queued.key }, isWrite: true, channel: extra.channel, isForbiddenAnswer: true })
   } catch (err: any) {
     // Le geste de la personne dans le bandeau ne passe jamais par la file : un fichier de la file
-    // déposé par une session ne doit pas pouvoir partir en son nom.
-    if (!(err instanceof Unreachable) || extra.channel) throw err
+    // déposé par une session ne doit pas pouvoir partir en son nom. yah passé aux fils, il est gardé à part.
+    if (err instanceof Moved && extra.channel) {
+      await keepOne($, { kind: 'answer', body: queued.body, channel: extra.channel })
+      return undefined
+    }
+    if (!(err instanceof Unreachable || err instanceof Moved) || extra.channel) throw err
     await update($, outbox, (list: Queued[]) => [...list, queued])
     await writeAtomic($, queuedPath(queued), JSON.stringify(queued))
     await logLine($, `yah : message pour ${where} mis en file (${clip(err.message, DETAIL_MAX)})`)
@@ -998,7 +1065,7 @@ export async function yahQueued($: any): Promise<number> {
 export async function flushOwn($: any) {
   if (S.isOneShot) return
   const list = await read($, outbox)
-  if (!list.length || (await yahState($)) !== 'ready') return
+  if (!list.length || Y.moved || (await yahState($)) !== 'ready') return
   const now = await $.clock.now()
   for (const one of [...list].sort((x, y) => x.at - y.at)) {
     if (now - one.at > QUEUE_MS) {
@@ -1010,7 +1077,7 @@ export async function flushOwn($: any) {
     try {
       reply = await call($, 'POST', '/mail', { body: one.body, headers: { 'Idempotency-Key': one.key }, isWrite: true, isForbiddenAnswer: true })
     } catch (err: any) {
-      if (err instanceof Unreachable) return
+      if (err instanceof Unreachable || err instanceof Moved) return
       throw err
     }
     if (reply.status === 201 && Number.isSafeInteger(reply.body?.id)) {
@@ -1046,16 +1113,27 @@ async function sweepQueue($: any, now: number) {
 
 // Un geste de la session sur un message : lu (la destinataire), fermé, retiré (l'expéditrice) ;
 // channel « bandeau » : la personne ferme ce qui lui est adressé. Un refus de yah lève une erreur.
-export async function yahGesture($: any, id: number, gesture: 'read' | 'close' | 'withdraw', channel?: 'bandeau') {
+// Rend false quand yah est passé aux fils : le geste est gardé pour le mod des fils.
+export async function yahGesture($: any, id: number, gesture: 'read' | 'close' | 'withdraw', channel?: 'bandeau'): Promise<boolean> {
   if ((await yahState($)) !== 'ready') throw new Error(`pas de client yah : ${Y.told || 'coupé'}`)
-  const reply = await call($, 'POST', `/mail/${id}/${gesture}`, { isWrite: true, channel, isForbiddenAnswer: true })
-  if (reply.status !== 200) throw new Error(`yah refuse (${reply.status}) : ${detailOf(reply)}`)
+  if (!Y.moved) {
+    try {
+      const reply = await call($, 'POST', `/mail/${id}/${gesture}`, { isWrite: true, channel, isForbiddenAnswer: true })
+      if (reply.status !== 200) throw new Error(`yah refuse (${reply.status}) : ${detailOf(reply)}`)
+      return true
+    } catch (err: any) {
+      if (!(err instanceof Moved)) throw err
+    }
+  }
+  await keepOne($, { kind: 'gesture', id, gesture, ...(channel ? { channel } : {}) })
+  return false
 }
 
 // Un message, tel que yah le montre à cette session (l'expéditrice, la destinataire, ou tout poste
 // pour ce qui est adressé à la personne) ; un refus lève une erreur.
 export async function yahMessage($: any, id: number): Promise<any> {
   if ((await yahState($)) !== 'ready') throw new Error(`pas de client yah : ${Y.told || 'coupé'}`)
+  if (Y.moved) throw new Moved(`message ${id} : yah est passé aux fils`)
   const reply = await call($, 'GET', `/mail/${id}`, { isSession: true, isForbiddenAnswer: true })
   if (reply.status !== 200 || reply.body?.id !== id) throw new Error(`yah ne montre pas le message ${id} (${reply.status}) : ${detailOf(reply)}`)
   return reply.body
@@ -1065,6 +1143,7 @@ export async function yahMessage($: any, id: number): Promise<any> {
 // (403, 404) ; yah injoignable ou une autre réponse : une erreur (la lettre attend).
 export async function yahShown($: any, id: number): Promise<any | undefined> {
   if ((await yahState($)) !== 'ready') throw new Error(`pas de client yah : ${Y.told || 'coupé'}`)
+  if (Y.moved) throw new Moved(`lettre ${id} : yah est passé aux fils`)
   const reply = await call($, 'GET', `/mail/${id}`, { isSession: true, isForbiddenAnswer: true })
   if (reply.status === 403 || reply.status === 404) return undefined
   if (reply.status !== 200 || reply.body?.id !== id) throw new Error(`yah ne montre pas le message ${id} (${reply.status}) : ${detailOf(reply)}`)
@@ -1414,6 +1493,12 @@ export async function syncRoleTasks($: any, force = false) {
   } catch (err: any) {
     Y.tasksRetryAt = now + SYNC_MS
     if (err instanceof Unreachable) return
+    // yah passé aux fils : la liste reste ici avec sa base (la dernière acceptée), que le mod des fils
+    // rejoue en gestes sur les fils ; plus de poussée avant le rechargement du mod.
+    if (err instanceof Moved) {
+      Y.tasksRetryAt = Number.MAX_SAFE_INTEGER
+      return
+    }
     throw err
   }
 }
@@ -1446,6 +1531,16 @@ export async function archivedTasks($: any, role: string, since?: string, until?
 // copie d'ici est remplacée.
 export async function managedTasks($: any, role: string, e: any): Promise<string> {
   if ((await yahState($)) !== 'ready') throw new Error(`Tâches de « ${role} » : ${Y.told || 'pas de client yah'} ; rien n'est changé.`)
+  if (Y.moved) throw new Error(`Tâches de « ${role} » : yah est passé aux fils et ce mod attend sa mise à jour ; rien n'est changé, refais ce geste après elle.`)
+  try {
+    return await writeManaged($, role, e)
+  } catch (err: any) {
+    if (err instanceof Moved) throw new Error(`Tâches de « ${role} » : yah est passé aux fils et ce mod attend sa mise à jour ; rien n'est changé, refais ce geste après elle.`)
+    throw err
+  }
+}
+
+async function writeManaged($: any, role: string, e: any): Promise<string> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const remote = await remoteTasks($, role)
     if (!remote) throw new Error(`Le rôle « ${role} » n'a pas encore de liste dans yah : sa session la crée ; rien n'est changé.`)

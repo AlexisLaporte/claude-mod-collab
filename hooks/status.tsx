@@ -4,7 +4,7 @@ import { twinLabel, twinOf } from './twins'
 import { L, S } from './state'
 import type { Status } from './state'
 import { hhmm, key } from './util'
-import { mailPause, publishedMod, yahQueued } from './yah'
+import { keptCounts, mailPause, publishedMod, yahMoved, yahQueued } from './yah'
 import { modStatus } from './version'
 
 // ---------- Ligne sous l'invite ----------
@@ -30,13 +30,23 @@ export async function showStatus($: any) {
   // Le courrier : la pause que la personne a posée, et ce qui attend yah dans la file de la machine.
   const pause = await mailPause($)
   const queued = await yahQueued($)
-  const mail = [pause ? `courrier en pause depuis ${hhmm(pause.since)}` : '', queued ? `${queued} message(s) en attente de yah` : ''].filter(Boolean)
+  const moved = await movedLine($)
+  const mail = [pause ? `courrier en pause depuis ${hhmm(pause.since)}` : '', moved ?? (queued ? `${queued} message(s) en attente de yah` : '')].filter(Boolean)
   if (mail.length) next.mail = mail.join(' · ')
   const mod = await modStatus($, () => publishedMod($)).catch((err: any) => `mod collab : ${err?.message ?? err}`)
   if (mod) next.mod = mod
   if (JSON.stringify(next) === JSON.stringify(L.status)) return
   L.status = next
   $.ui.invalidate('ui.render')
+}
+
+// yah est passé aux fils : ce que cette session garde pour la mise à jour du mod. Après un rechargement
+// du mod (qui retentera une écriture), ce qui est gardé suffit à le dire.
+async function movedLine($: any): Promise<string | undefined> {
+  const { letters, answers, gestures } = await keptCounts($)
+  if (!yahMoved() && !answers && !gestures) return undefined
+  const parts = [letters ? `${letters} lettre(s)` : '', answers ? `${answers} réponse(s) de toi` : '', gestures ? `${gestures} geste(s)` : ''].filter(Boolean)
+  return `yah est passé aux fils, ce mod attend sa mise à jour${parts.length ? ` ; gardés ici jusque-là : ${parts.join(', ')}` : ''}`
 }
 
 export function statusRow($: any, e: any) {

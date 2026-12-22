@@ -4,7 +4,7 @@ import { entries, inboxDir, isAlive, who } from './registry'
 import { MAIL_KINDS, ROLE_TOOL, S, WRITE_TOOL } from './state'
 import type { Entry, Letter, MailKind, Wake } from './state'
 import { clip, hhmm, key, plainText, readJson, since, writeAtomic } from './util'
-import { PERSON, alertOnce, letterOf, logOnce, mailDelivery, yahGesture, yahRead, yahSend, yahShown, yahSoon } from './yah'
+import { PERSON, alertOnce, keptText, letterOf, logOnce, mailDelivery, yahGesture, yahMoved, yahRead, yahSend, yahShown, yahSoon } from './yah'
 import { askContext } from './context'
 
 // ---------- Courrier entre sessions ----------
@@ -111,7 +111,7 @@ export async function sendMail($: any, asked: Sent): Promise<string> {
     if (to) throw new Error('Une réponse part vers qui t\'a écrit : pas de to (ou to vide, si ton outil l\'exige encore), seulement reply_to.')
     if (asked.wake) throw new Error('Pas de réveil pour une réponse.')
     const reply = await yahSend($, { kind, subject, text, replyTo }, `la réponse au message ${replyTo}`)
-    return reply ? `Réponse au message ${replyTo} envoyée par yah.` : queuedText('la réponse')
+    return reply ? `Réponse au message ${replyTo} envoyée par yah.` : yahMoved() ? keptText('la réponse') : queuedText('la réponse')
   }
   if (!to) throw new Error('Il faut to : le rôle de la destinataire, ou l\'identifiant d\'une session sans rôle.')
   if (key(to) === PERSON) throw new Error('Pour la personne : outil ask (une question, ou tell pour ce qu\'elle doit lire).')
@@ -119,7 +119,7 @@ export async function sendMail($: any, asked: Sent): Promise<string> {
   const archived = await archivedNamed($, to.replace(/@[^@]*$/, ''))
   if (archived) throw new Error(`Le rôle « ${archived.name} » est archivé : message refusé, il ne sera pas lu. Le désarchiver : outil ${ROLE_TOOL}, paramètre « unarchive ».`)
   const reply = await yahSend($, { kind, subject, text, to }, `« ${to} »`)
-  if (!reply) return queuedText('le message') + (asked.wake ? ' Pas de réveil sans yah.' : '')
+  if (!reply) return yahMoved() ? keptText('le message') + (asked.wake ? ' Pas de réveil d\'ici là.' : '') : queuedText('le message') + (asked.wake ? ' Pas de réveil sans yah.' : '')
   const dest = reply.to ?? {}
   if (reply.held) {
     return `Aucune session ne tient le rôle « ${dest.role ?? to} » : le message attend dans sa boîte chez yah, et la première session qui prendra ce rôle, sur n'importe quelle machine, le recevra.` +
@@ -408,9 +408,10 @@ export async function readMail($: any, id: unknown): Promise<string> {
 export async function closeMail($: any, id: unknown, gesture: 'close' | 'withdraw'): Promise<string> {
   const wanted = Number(id)
   if (!Number.isSafeInteger(wanted) || wanted <= 0) throw new Error('Il faut id : le numéro du message.')
-  await yahGesture($, wanted, gesture)
+  const isSent = await yahGesture($, wanted, gesture)
   const found = (await inboxLetters($)).find(one => one.letter.id === wanted)
   if (found) await $.fs.remove(found.path)
   await refreshMail($)
-  return gesture === 'close' ? `Message n° ${wanted} fermé.` : `Message n° ${wanted} retiré.`
+  const done = gesture === 'close' ? `Message n° ${wanted} fermé` : `Message n° ${wanted} retiré`
+  return isSent ? `${done}.` : `${done} ici. ${keptText('le geste')}`
 }

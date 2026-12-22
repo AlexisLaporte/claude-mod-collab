@@ -3,7 +3,7 @@ import type { MailKind, Task } from './state'
 import { PERSON_HAS_IT, askedAfter, readTasks, refreshTasks, taskLine, taskOwner, writeTasks } from './tasks'
 import { clip, plainText } from './util'
 import { noteEcho } from './mail'
-import { PERSON, personStates, yahGesture, yahMessage, yahSend } from './yah'
+import { Moved, PERSON, keepBand, keptText, personStates, yahGesture, yahMessage, yahMoved, yahSend } from './yah'
 
 // ---------- Ce que la session attend de la personne ----------
 // Une question (ask) ou ce qu'elle doit lire (tell) est une tâche du bandeau (to_you, to_read) et un
@@ -59,7 +59,9 @@ export async function taskTool($: any, e: any): Promise<string> {
       throw err
     }
     await refreshTasks($)
-    const where = sent ? 'au-dessus de son invite et sur sa page /boite (téléphone compris)' : 'au-dessus de son invite ; yah ne répond pas, il part sur sa page /boite à son retour'
+    const where = sent ? 'au-dessus de son invite et sur sa page /boite (téléphone compris)'
+      : yahMoved() ? 'au-dessus de son invite ; yah est passé aux fils, il part sur sa page /boite avec la mise à jour du mod'
+      : 'au-dessus de son invite ; yah ne répond pas, il part sur sa page /boite à son retour'
     return isAsk
       ? `Question #${task.id} posée : elle s'affiche ${where}. Elle y répond quand elle veut ; continue ton travail.`
       : `#${task.id} affiché ${where}, jusqu'à ce qu'elle le marque lu.`
@@ -72,7 +74,8 @@ export async function taskTool($: any, e: any): Promise<string> {
     const first = list.tasks.find(one => one.id === Number(e.id))
     if (!first) throw new Error(`Pas de #${e.id}.`)
     // La session retire ce qu'elle a posé : dans yah aussi, sauf si la personne y a déjà répondu.
-    const note = first.mail === undefined ? '' : await yahGesture($, first.mail, 'withdraw').then(() => '', (err: any) => ` (dans yah : ${err?.message ?? err})`)
+    const note = first.mail === undefined ? '' : await yahGesture($, first.mail, 'withdraw')
+      .then(isSent => isSent ? '' : ` (dans yah : ${keptText('le retrait')})`, (err: any) => ` (dans yah : ${err?.message ?? err})`)
     const again = await readTasks($)
     const task = again.tasks.find(one => one.id === first.id && one.createdAt === first.createdAt)
     if (!task) throw new Error(`#${e.id} n'est plus dans la liste${note}.`)
@@ -120,8 +123,20 @@ async function answerTask($: any, id: number, answer: string | undefined): Promi
 async function toYah($: any, mail: number, task: Task, answer: string | undefined, known: any) {
   try {
     // Le lien vient d'un fichier du poste : avant de parler au nom de la personne, yah doit confirmer
-    // que ce message lui est adressé et vient de cette session (ou de son rôle).
-    const asked = known ?? await yahMessage($, mail)
+    // que ce message lui est adressé et vient de cette session (ou de son rôle). yah passé aux fils
+    // (route_moved) : le geste est gardé sans être envoyé ; le mod des fils refait la vérification.
+    let asked = known
+    if (!asked) {
+      try {
+        asked = await yahMessage($, mail)
+      } catch (err: any) {
+        if (!(err instanceof Moved)) throw err
+      }
+    }
+    if (!asked) {
+      await keepAnswer($, mail, task, answer)
+      return
+    }
     if (!asked.to?.person || !(asked.fromSid === S.sid || (S.role && asked.from === S.role))) {
       throw new Error(`le message ${mail} relié à #${task.id} n'est pas une question de cette session à la personne : rien n'est parti`)
     }
@@ -141,6 +156,14 @@ async function toYah($: any, mail: number, task: Task, answer: string | undefine
   } catch (err: any) {
     $.ui.toast(`Réponse transmise à la session, mais pas à yah (elle reste ouverte sur /boite, à fermer là) : ${err?.message ?? err}`)
   }
+}
+
+// La réponse ou la fermeture de la personne, gardée sans être envoyée : sa question n'a pas pu être
+// vérifiée chez yah, passé aux fils.
+async function keepAnswer($: any, mail: number, task: Task, answer: string | undefined) {
+  if (answer === undefined || answer === NO_ANSWER) return keepBand($, mail, undefined)
+  const choice = task.options?.indexOf(answer) ?? -1
+  await keepBand($, mail, { kind: 'reponse', subject: clip(`Réponse : ${task.subject}`, 120), replyTo: mail, text: answer, ...(choice >= 0 ? { choice } : {}) })
 }
 
 // Depuis le bandeau : la réponse part aussitôt, juste après le geste (pas depuis lui).
