@@ -1,0 +1,6 @@
+{
+  "url": "https://yah.example.org",
+  "machine": "laptop",
+  "token": "REPLACE-WITH-THIS-MACHINE-TOKEN",
+  "workspaceRoot": "/home/me/projects"
+}

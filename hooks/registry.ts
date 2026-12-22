@@ -179,7 +179,7 @@ function waitingOf(): Pick<Entry, 'waiting' | 'waitingSince'> {
 
 // Une demande d'autorisation tranchée en quelques secondes (classifieur du mode
 // auto) n'attendait personne : on ne compte qu'au-delà de ASK_MS.
-const ASK_MS = 8000
+export const ASK_MS = 8000
 
 export function isWaiting(entry: Entry, now: number) {
   if (!entry.waiting || !entry.waitingSince) return false

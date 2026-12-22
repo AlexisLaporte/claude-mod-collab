@@ -12,16 +12,17 @@ import type { Header, Thread } from './threads'
 import { LINK } from './link'
 
 // ---------- yah : le service partagé entre les machines ----------
-// yah (https://yah.oto.zone, dépôt AlexisLaporte/yah) relie les machines de la personne (le portable,
-// le serveur vps-0) : la liste des sessions de chaque machine, les fils (messages et demandes, entre
+// yah (dépôt AlexisLaporte/yah) relie les machines de la personne (un portable et un serveur, par
+// exemple) : la liste des sessions de chaque machine, les fils (messages et demandes, entre
 // sessions et avec la personne), les textes de groupe (description, chantier, fiche) et les fiches de rôle.
 //
 // yah tient les fiches de rôle et les textes de groupe : aucun fichier n'en est la source. Le mod les
 // lit dans un cache privé (store.ts), relevé par /sync, et les écrit par l'outil role aux routes des
 // acteurs et des projets (actors.ts).
 //
-// Le client ne tourne que si ~/.config/yah/client.json existe (url, machine, token, accessId,
-// accessSecret ; mode 600, sans ACL) : sans lui, la machine n'a ni rôles, ni groupes, ni fils.
+// Le client ne tourne que si ~/.config/yah/client.json existe (url, machine, token, workspaceRoot,
+// et accessId avec accessSecret derrière Cloudflare Access ; mode 600, sans ACL) : sans lui, la
+// machine n'a ni rôles, ni groupes, ni fils.
 // Illisible ou incomplet, il est dit une fois, et tout envoi échoue.
 //
 // Une seule session de la machine parle à yah : celle qui tient le bail (yah/leader.json). Chaque
@@ -84,18 +85,19 @@ const ALERTS_MAX = 1024 * 1024
 // Ce qu'un toast ou le journal montre au plus de ce que dit le serveur.
 const DETAIL_MAX = 200
 // Le dossier de travail que déclare la fiche d'un groupe (« ## Dossier de travail : <chemin> ») :
-// la règle de yah, reprise ici, et vraie aussi du chemin réel (pas de lien vers le dossier personnel).
-export const WORK_DIR = /^\/data(\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){1,6}$/
+// la règle de yah (sous YAH_WORKSPACE_ROOT, le workspaceRoot de client.json), reprise ici, et vraie
+// aussi du chemin réel (pas de lien vers le dossier personnel).
+const WORK_SEGMENT = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/
 const WORK_LINE = /^##[ \t]*Dossier de travail[ \t]*:[ \t]*(.*?)[ \t]*$/gm
 // Cloudflare refuse les agents génériques (erreur 1010).
 const USER_AGENT = 'claude-mod-collab'
-const FIELDS = ['url', 'machine', 'token', 'accessId', 'accessSecret'] as const
-// Admis sans servir : le dossier des projets de la version suivante, qui l'exige. Un client.json écrit
-// pour elle marche encore ici (version de repli).
-const TOLERATED = ['workspaceRoot'] as const
+// accessId et accessSecret : le jeton de service de Cloudflare Access, les deux ou aucun.
+const REQUIRED = ['url', 'machine', 'token', 'workspaceRoot'] as const
+const ACCESS = ['accessId', 'accessSecret'] as const
+const FIELDS = [...REQUIRED, ...ACCESS] as const
 const URL_FORM = /^(https:\/\/[A-Za-z0-9.-]+|http:\/\/(localhost|127\.0\.0\.1))(:[0-9]{1,5})?(\/[A-Za-z0-9._~\/-]*)?$/
 
-type Config = { url: string; machine: string; token: string; accessId: string; accessSecret: string }
+type Config = { url: string; machine: string; token: string; workspaceRoot: string; access?: { id: string; secret: string } }
 export type Reply = { status: number; body: any }
 // Le verrou que tient cette session : son jeton, sa version ($.fs), la fin permise du cycle.
 export type Held = { token: string; version: number; deadline: number; keptAt: number; isLeader: boolean }
@@ -278,21 +280,42 @@ async function readConfig($: any, path: string): Promise<Config> {
     throw new Error('n\'est pas du JSON lisible')
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('doit être un objet JSON')
-  const unknown = Object.keys(raw).filter(one => !([...FIELDS, ...TOLERATED] as readonly string[]).includes(one))
-  if (unknown.length) throw new Error(`a des champs inconnus : ${clip(unknown.join(', '), DETAIL_MAX)} (attendus : ${FIELDS.join(', ')} ; admis : ${TOLERATED.join(', ')})`)
-  const empty = TOLERATED.filter(one => raw[one] !== undefined && (typeof raw[one] !== 'string' || !raw[one]))
-  if (empty.length) throw new Error(`${empty.join(', ')} : un texte non vide attendu`)
-  const missing = FIELDS.filter(one => typeof raw[one] !== 'string' || !raw[one])
+  const unknown = Object.keys(raw).filter(one => !(FIELDS as readonly string[]).includes(one))
+  if (unknown.length) throw new Error(`a des champs inconnus : ${clip(unknown.join(', '), DETAIL_MAX)} (attendus : ${FIELDS.join(', ')})`)
+  const missing = REQUIRED.filter(one => typeof raw[one] !== 'string' || !raw[one])
   if (missing.length) throw new Error(`est incomplet : il manque ${missing.join(', ')}`)
+  const access = ACCESS.filter(one => raw[one] !== undefined)
+  if (access.length === 1) throw new Error(`accessId et accessSecret vont ensemble : il manque ${ACCESS.find(one => !access.includes(one))} (sans Cloudflare Access, retirer les deux)`)
+  const empty = access.filter(one => typeof raw[one] !== 'string' || !raw[one])
+  if (empty.length) throw new Error(`${empty.join(', ')} : un texte non vide attendu`)
   // Des valeurs d'en-tête HTTP : ASCII visible, sans espace.
-  const bad = FIELDS.filter(one => !/^[\x21-\x7e]+$/.test(raw[one]))
+  const bad = ['url', 'machine', 'token', ...access].filter(one => !/^[\x21-\x7e]+$/.test(raw[one]))
   if (bad.length) throw new Error(`a des valeurs hors de l'ASCII visible : ${bad.join(', ')}`)
   if (!URL_FORM.test(raw.url)) throw new Error(`url : https://<hôte>[/chemin] attendu (http seulement vers localhost), pas ${clip(JSON.stringify(raw.url), 100)}`)
-  if (!MACHINE.test(raw.machine)) throw new Error(`machine : un nom comme « portable » ou « vps-0 », pas ${clip(JSON.stringify(raw.machine), 100)}`)
-  return { url: raw.url.replace(/\/+$/, ''), machine: raw.machine, token: raw.token, accessId: raw.accessId, accessSecret: raw.accessSecret }
+  if (!MACHINE.test(raw.machine)) throw new Error(`machine : un nom comme « laptop » ou « server-1 », pas ${clip(JSON.stringify(raw.machine), 100)}`)
+  const root = raw.workspaceRoot.replace(/\/+$/, '')
+  if (!root.startsWith('/') || root.split('/').includes('..') || /[\x00-\x1f\x7f]/.test(root)) {
+    throw new Error(`workspaceRoot : le dossier absolu où vivent les projets, le même que YAH_WORKSPACE_ROOT du serveur, autre que la racine, pas ${clip(JSON.stringify(raw.workspaceRoot), 100)}`)
+  }
+  return {
+    url: raw.url.replace(/\/+$/, ''), machine: raw.machine, token: raw.token, workspaceRoot: root,
+    ...(access.length ? { access: { id: raw.accessId, secret: raw.accessSecret } } : {}),
+  }
 }
 
-// Le client actif, la machine porte le nom que yah lui connaît : « rôle@vps-0 » désigne la même
+// Le dossier des projets de client.json ; undefined, client coupé.
+export function workspaceRoot(): string | undefined {
+  return Y.config?.workspaceRoot
+}
+
+// Un dossier de travail sous le dossier des projets : un à six niveaux, sans dossier caché ni « .. ».
+export function isWorkDir(path: string, root: string) {
+  if (!path.startsWith(`${root}/`)) return false
+  const segments = path.slice(root.length + 1).split('/')
+  return segments.length <= 6 && segments.every(one => WORK_SEGMENT.test(one))
+}
+
+// Le client actif, la machine porte le nom que yah lui connaît : « rôle@server-1 » désigne la même
 // machine des deux côtés, et les lettres d'ici disent ce nom.
 function useConfig(config: Config | null) {
   if (config) {
@@ -439,8 +462,7 @@ export async function call($: any, method: string, path: string, options: CallOp
   if (options.held) await keep($, options.held)
   const headers: Record<string, string> = {
     Authorization: `Bearer ${config.token}`,
-    'CF-Access-Client-Id': config.accessId,
-    'CF-Access-Client-Secret': config.accessSecret,
+    ...(config.access ? { 'CF-Access-Client-Id': config.access.id, 'CF-Access-Client-Secret': config.access.secret } : {}),
     'User-Agent': USER_AGENT,
     Accept: 'application/json',
     ...options.headers,
@@ -1346,17 +1368,22 @@ export async function yahPut($: any, group: string, kind: Kind, name: string, bo
 // (CLAUDE.md, .mcp.json) ne sont pas les siens : il ne les lit ni ne les écrit (décision d'Alexis du 21/12).
 
 // Le dossier de travail que déclare la fiche d'un groupe : un seul titre « ## Dossier de travail :
-// <chemin> », un chemin sous /data (WORK_DIR), tel qu'il s'écrit et là où il mène ; il doit exister ici,
+// <chemin> », un chemin sous le dossier des projets (isWorkDir), tel qu'il s'écrit et là où il mène,
+// comparé au chemin réel du dossier des projets ; il doit exister ici,
 // il n'est jamais créé. undefined : la fiche n'en déclare pas.
 async function workFolder($: any, group: string, fiche: string): Promise<{ folder: string; root: string } | { refusal: string; isAlert: boolean } | undefined> {
   const declared = [...fiche.matchAll(WORK_LINE)].map(one => one[1]!)
   if (!declared.length) return undefined
   if (declared.length > 1) return { refusal: `la fiche du groupe « ${group} » déclare ${declared.length} dossiers de travail`, isAlert: true }
   const folder = declared[0]!.replace(/\/+$/, '')
-  if (!WORK_DIR.test(folder)) return { refusal: `le dossier de travail ${clip(folder, 80)} n'est pas un chemin sous /data, sans dossier caché ni « .. »`, isAlert: true }
+  const base = Y.config?.workspaceRoot
+  if (!base) return { refusal: 'le client yah est coupé', isAlert: false }
+  if (!isWorkDir(folder, base)) return { refusal: `le dossier de travail ${clip(folder, 80)} n'est pas un chemin sous le dossier des projets ${base} (workspaceRoot de client.json), sans dossier caché ni « .. »`, isAlert: true }
   const root = await realOf($, folder)
   if (!root) return { refusal: `le dossier de travail ${folder} n'existe pas ici (il n'est jamais créé)`, isAlert: false }
-  if (!WORK_DIR.test(root)) return { refusal: `le dossier de travail ${folder} mène à ${root}, hors de /data`, isAlert: true }
+  const realBase = await realOf($, base)
+  if (!realBase) return { refusal: `le dossier des projets ${base} (workspaceRoot de client.json) n'existe pas ici`, isAlert: false }
+  if (!isWorkDir(root, realBase)) return { refusal: `le dossier de travail ${folder} mène à ${root}, hors du dossier des projets ${realBase}`, isAlert: true }
   return { folder, root }
 }
 

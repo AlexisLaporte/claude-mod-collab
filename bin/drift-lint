@@ -16,6 +16,10 @@ Usage :
   drift-lint memory --github    vérifie en plus l'état des issues citées (lent)
   drift-lint --json             sortie machine
 
+Chemins morts : seuls les chemins sous le dossier des projets sont vérifiés,
+le workspaceRoot de ~/.config/yah/client.json (le même réglage que le mod) ;
+sans lui, ce contrôle ne tourne pas et la sortie le dit.
+
 Il signale, il ne corrige pas : le jugement — quel fait garde sa valeur —
 reste humain. Là où aucune heuristique ne tranche, il sort deux catégories
 plutôt que d'en taire une.
@@ -44,9 +48,10 @@ VALID_TYPES = {"user", "feedback", "project", "reference"}
 
 INLINE_CODE = re.compile(r"`([^`\n]+)`")
 MD_LINK = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
-# Seuls /data et /mnt sont des chemins de CE poste. /opt et /srv désignent des
-# box distantes : les tester localement produisait 41 % de faux positifs.
-ABS_PATH = re.compile(r"`(/(?:data|mnt)/[^`\s]{3,})`")
+# Seuls les chemins sous le dossier des projets sont de CE poste : les autres
+# (/opt, /srv…) désignent souvent des machines distantes, et les tester
+# localement produisait 41 % de faux positifs.
+CLIENT_JSON = Path.home() / ".config" / "yah" / "client.json"
 ISSUE = re.compile(r"\b([\w.-]+/[\w.-]+)#(\d+)\b")
 INDEX_ENTRY = re.compile(r"^- \[([^\]]+)\]\(([^)]+)\)(?: — (.*))?$")
 OPEN_MARKER = re.compile(r"\bPENDING\b|\bTODO\b|\*\*Reste\b|\bReste à faire\b|\bà faire\b", re.I)
@@ -261,10 +266,31 @@ def _check_index(silo: Silo) -> list[Finding]:
                                   "absent de l'index", "listé dans l'index mais inexistant")
 
 
+def workspace_root() -> str | None:
+    """Le workspaceRoot de client.json, sans barre finale ; None si le fichier ou le champ manque."""
+    try:
+        value = json.loads(CLIENT_JSON.read_text(encoding="utf-8")).get("workspaceRoot")
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, AttributeError) as error:
+        raise SystemExit(f"drift-lint : {CLIENT_JSON} illisible ({error})")
+    if value is None:
+        return None
+    root = str(value).rstrip("/")
+    if not root.startswith("/"):
+        raise SystemExit(f"drift-lint : workspaceRoot de {CLIENT_JSON} : un dossier absolu, autre que la racine, pas {value!r}")
+    return root
+
+
 def _check_dead_paths(silo: Silo) -> list[Finding]:
+    root = workspace_root()
+    if root is None:
+        return [Finding("warn", "chemins non vérifiés", "MEMORY.md",
+                        f"pas de workspaceRoot dans {CLIENT_JSON} : les chemins cités ne sont pas vérifiés")]
+    abs_path = re.compile(r"`(" + re.escape(root) + r"/[^`\s]{3,})`")
     out = []
     for fn, mem in silo.memories.items():
-        for raw in dict.fromkeys(ABS_PATH.findall(mem.text)):
+        for raw in dict.fromkeys(abs_path.findall(mem.text)):
             path = raw.rstrip("/.,;:")
             if any(ch in path for ch in "*<${"):
                 continue

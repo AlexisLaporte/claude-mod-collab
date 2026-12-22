@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Adaptateur de terminal par défaut du mod « collab » : le terminal du poste.
 
-Même contrat que terminals/kitty (where, close, open, screen ; voir son en-tête).
+Même contrat que terminals/kitty (where, close, open, screen, restart ; voir son en-tête).
 
 Dans kitty (contrôle à distance ouvert), ou quand kitty est le terminal par
 défaut du poste, il passe la main à terminals/kitty : une fenêtre par groupe,
@@ -16,6 +16,9 @@ terminal sait faire :
           sous macOS, Terminal.app.
   screen  passe la main à kitty ou à tmux selon la place ; un autre terminal
           ne sait pas copier son écran, et le dit.
+  restart passe la main à kitty ou à tmux selon la place ; ailleurs, la
+          fenêtre s'est fermée avec claude : la session repart dans une
+          fenêtre neuve, comme open.
 """
 import json
 import os
@@ -109,6 +112,15 @@ def screen(place):
     sys.exit("ce terminal ne sait pas copier son écran")
 
 
+def restart(request):
+    place = request["place"]
+    if "listen" in place:
+        return to_kitty("restart", request)
+    if "socket" in place:
+        return to_tmux("restart", request)
+    open_windows({"near": None, "title": None, "tabs": [{"cwd": request["cwd"], "command": request["command"], "name": None}]})
+
+
 def terminal_command(script):
     if sys.platform == "darwin":
         return ["osascript", "-e", f'tell application "Terminal" to do script {json.dumps(script)}']
@@ -170,8 +182,10 @@ def main():
         open_windows(json.load(sys.stdin))
     elif command == "screen":
         screen(json.load(sys.stdin))
+    elif command == "restart":
+        restart(json.load(sys.stdin))
     else:
-        sys.exit(f"usage : {sys.argv[0]} where | close | open | screen (JSON sur l'entrée)")
+        sys.exit(f"usage : {sys.argv[0]} where | close | open | screen | restart (JSON sur l'entrée)")
 
 
 if __name__ == "__main__":

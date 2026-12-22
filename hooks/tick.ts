@@ -2,6 +2,7 @@ import { measureMemory } from './memory'
 import { refreshDirectory } from './directory'
 import { adoptSession, retryForkRole, syncGroup } from './identity'
 import { drainWaiting, leftoverList } from './drain'
+import { chime } from './chime'
 import { followState, wakeMarkPath, writeEntry } from './registry'
 import { refreshLink } from './link'
 import { screensBeat } from './screens'
@@ -94,6 +95,7 @@ async function tickSteps($: any) {
   }
   await step($, 'followState')
   await followState($)
+  await chime($, now)
   await step($, 'writeEntry')
   await refreshLink($)
   await writeEntry($)

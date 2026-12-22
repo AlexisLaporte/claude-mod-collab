@@ -70,7 +70,7 @@ function dueOf(raw: unknown): string | null {
 
 function refOf(raw: unknown): string | null {
   if (raw === '') return null
-  need(/^https:\/\/\S+$/.test(String(raw)), 'ref : une URL https (une issue GitHub, une page oto.now), ou vide pour la retirer.')
+  need(/^https:\/\/\S+$/.test(String(raw)), 'ref : une URL https (une issue GitHub, une page de documentation), ou vide pour la retirer.')
   return String(raw)
 }
 

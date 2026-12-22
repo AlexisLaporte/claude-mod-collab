@@ -135,7 +135,7 @@ export async function putProject($: any, group: string, project: Project | undef
   return reply.body
 }
 
-// Qui a écrit une version : « version 3 de yah, écrite sur vps-0 par « yah cloud » ».
+// Qui a écrit une version : « version 3 de yah, écrite sur server-1 par « api lead » ».
 export function originOfLive(live: Live) {
   return `version ${live.version} de yah${live.machine ? `, écrite sur ${live.machine}${live.role ? ` par « ${clip(live.role, 80)} »` : ''}` : ''}`
 }

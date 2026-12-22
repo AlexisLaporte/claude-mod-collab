@@ -19,6 +19,12 @@ tout adaptateur (variable SESSION_TERMINAL pour en donner un autre) :
           en texte brut, sans couleurs. Lecture seule : aucune touche n'est
           envoyée. Rien n'est écrit ailleurs que sur la sortie. Un terminal
           qui ne sait pas le faire sort en erreur, en le disant.
+  restart Lit {"place": place, "cwd": …, "command": …} : relance la session
+          dans son onglet, une fois son processus claude arrêté par le mod
+          (/redemarrer) : « command » remplace ce qui y tourne encore, dans le
+          dossier « cwd », et la fenêtre garde ce que d'autres outils y ont
+          posé (sous kitty, ses user_vars). Un terminal qui ne sait pas le
+          faire sort en erreur, en le disant.
 
 Code de sortie non nul + message sur stderr en cas d'échec.
 kitty doit avoir allow_remote_control et listen_on.
@@ -77,7 +83,8 @@ def open_tabs(request):
     near, tabs = request.get("near"), request["tabs"]
     if near:
         for tab in tabs:
-            kitty(near["listen"], "launch", "--type=tab", "--match", f"id:{near['win']}", "--cwd", tab["cwd"], *tab_command(tab))
+            # --match désigne un onglet : celui qui tient la fenêtre de « near ».
+            kitty(near["listen"], "launch", "--type=tab", "--match", f"window_id:{near['win']}", "--cwd", tab["cwd"], *tab_command(tab))
         return
     state = os.path.expanduser("~/.local/state/claude-pool")
     os.makedirs(state, exist_ok=True)
@@ -94,6 +101,25 @@ def open_tabs(request):
         sys.exit(out.stderr.strip())
 
 
+def user_vars(listen, win):
+    """Les variables de la fenêtre (kitty @ ls), que d'autres outils y ont posées pour la reconnaître."""
+    for os_window in json.loads(kitty(listen, "ls")):
+        for tab in os_window["tabs"]:
+            for window in tab["windows"]:
+                if window["id"] == win:
+                    return window.get("user_vars") or {}
+    sys.exit(f"la fenêtre kitty {win} de la session n'est plus là")
+
+
+def restart(request):
+    """Une fenêtre neuve dans l'onglet de la session (--match désigne un onglet), avec les variables de
+    l'ancienne (--var), puis l'ancienne fermée."""
+    place = request["place"]
+    kept = [one for name, value in user_vars(place["listen"], place["win"]).items() for one in ("--var", f"{name}={value}")]
+    kitty(place["listen"], "launch", "--type=window", "--match", f"window_id:{place['win']}", "--cwd", request["cwd"], *kept, *tab_command(request))
+    kitty(place["listen"], "close-window", "--match", f"id:{place['win']}")
+
+
 def main():
     command = sys.argv[1] if len(sys.argv) > 1 else ""
     if command == "where":
@@ -106,8 +132,10 @@ def main():
     elif command == "screen":
         place = json.load(sys.stdin)
         sys.stdout.write(kitty(place["listen"], "get-text", "--match", f"id:{place['win']}"))
+    elif command == "restart":
+        restart(json.load(sys.stdin))
     else:
-        sys.exit(f"usage : {sys.argv[0]} where | close | open | screen (JSON sur l'entrée)")
+        sys.exit(f"usage : {sys.argv[0]} where | close | open | screen | restart (JSON sur l'entrée)")
 
 
 if __name__ == "__main__":

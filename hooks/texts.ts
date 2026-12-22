@@ -4,7 +4,7 @@ import { isManagerOf, loadGroups } from './groups'
 import { GROUP, TRANSVERSE, addressOf, adoptedGroups, readTexts, setAdopted } from './store'
 import { ROLE_TOOL, S } from './state'
 import { key } from './util'
-import { WORK_DIR } from './yah'
+import { isWorkDir, workspaceRoot } from './yah'
 
 // ---------- Lire et écrire les textes de yah ----------
 // L'outil role désigne un texte par « <rôle> » (sa fiche) ou « <groupe>/<texte> » : brief (ce qui est
@@ -208,13 +208,16 @@ export async function adoptGroup($: any, raw: string, isAdopting: boolean): Prom
 }
 
 
-// Le dossier de travail d'un groupe (PUT /projects/{g}, folder) : un chemin sous /data, ou « » pour le
+// Le dossier de travail d'un groupe (PUT /projects/{g}, folder) : un chemin sous le dossier des projets
+// (workspaceRoot de client.json, le YAH_WORKSPACE_ROOT du serveur), ou « » pour le
 // retirer. Le mod y écrit .claude/session.json dès que yah le rend (fiche du groupe, pendant la bascule).
 export async function setFolder($: any, rawGroup: string | undefined, rawFolder: string): Promise<string> {
   const group = (rawGroup ?? S.group ?? '').trim()
   if (!GROUP.test(group)) throw new Error(`folder : il faut group, le groupe en minuscules${S.group ? '' : ' (cette session n\'en a pas)'}.`)
   const folder = rawFolder.trim().replace(/\/+$/, '') || null
-  if (folder !== null && !WORK_DIR.test(folder)) throw new Error(`Dossier « ${rawFolder} » : un chemin absolu sous /data, sans dossier caché ni « .. ».`)
+  const base = workspaceRoot()
+  if (folder !== null && !base) throw new Error('Le client yah est coupé (~/.config/yah/client.json absent ou refusé) : rien n\'est changé.')
+  if (folder !== null && !isWorkDir(folder, base!)) throw new Error(`Dossier « ${rawFolder} » : un chemin absolu sous le dossier des projets ${base} (workspaceRoot de client.json), six niveaux au plus, sans dossier caché ni « .. ».`)
   const project = await projectNamed($, group)
   if (!project) throw new Error(`yah n'a pas de groupe « ${group} » : le créer d'abord (outil ${ROLE_TOOL}, write « ${group}/brief »).`)
   if (project.folder === folder) return `Le groupe « ${group} » a déjà ${folder ? `le dossier de travail ${folder}` : 'aucun dossier de travail'} : rien n'est changé.`

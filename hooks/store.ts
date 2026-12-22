@@ -54,7 +54,7 @@ export function targetOf(doc: Doc) {
   return doc.kind === 'role' ? doc.name : `${doc.group}/${doc.kind}`
 }
 
-// Qui a écrit une version : « version 3 de yah, écrite sur vps-0 par « yah cloud » ».
+// Qui a écrit une version : « version 3 de yah, écrite sur server-1 par « api lead » ».
 export function originOf(doc: Doc) {
   const where = doc.machine && MACHINE.test(doc.machine) ? doc.machine : undefined
   const who = doc.role && SHORT.test(doc.role) ? doc.role : undefined

@@ -2,7 +2,7 @@ import type { Place } from './state'
 
 // ---------- Terminal (adaptateur) ----------
 
-async function terminalPath($: any): Promise<string> {
+export async function terminalPath($: any): Promise<string> {
   const chosen = await $.env.get('SESSION_TERMINAL')
   if (chosen !== undefined) return chosen
   return `${(await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT}/terminals/default`

@@ -20,6 +20,8 @@ import { MINE_SHOWN, commentTask, personSays, rereadDone, signalWaiting, todoToo
 import { adoptGroup, editText, readText, setFolder, writeText } from './texts'
 import { tick } from './tick'
 import { checkMemory, memoryDir, memoryReport, type MemoryReport } from './memory'
+import { restart } from './restart'
+import { setChime } from './chime'
 import { clip, hhmm, key, launchArgs, plain } from './util'
 import { modelText } from './models'
 
@@ -1081,7 +1083,8 @@ async function tickFailed($: any, err: any) {
 }
 
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
+  setChime(options.waitingChime)
   // Un battement qui échoue ne se tait pas : l'erreur va au journal du poste, et une
   // fois par message différent en toast, sans quoi la session cesse d'être vue ouverte en silence.
   on('session.start', async ($, e, next) => {
@@ -1117,7 +1120,7 @@ export const register: Register = on => {
     await $.command.register({ name: 'role', description: 'Cette session et son rôle : la fiche, le groupe, les consignes reçues, la mémoire ; /role <nom> pour prendre un rôle', argumentHint: '<nom>' })
     await $.command.register({ name: 'attend', description: `Vue d'ensemble : ce qui t'attend, avec un champ pour répondre, et les réponses à relire (aussi ${OVERVIEW_KEYS})` })
     await $.command.register({ name: 'taches', description: `Tâches de la session : chacune avec un champ pour la commenter (aussi ${TASKS_KEYS})` })
-    await $.command.register({ name: 'redemarrer', description: 'Redémarrer cette session avec sa conversation (un connecteur ou un profil changé ne se voit qu\'après) : claude-helper la relance dans sa fenêtre ; /redemarrer <profil> la relance sur ce profil', argumentHint: '[profil]' })
+    await $.command.register({ name: 'redemarrer', description: 'Redémarrer cette session avec sa conversation (un connecteur ou un réglage changé ne se voit qu\'après) : elle repart dans son onglet dès qu\'elle est au repos ; /redemarrer <profil> la relance sur ce profil, par claude-helper', argumentHint: '[profil]' })
     // Les noms des outils (WRITE_TOOL, ROLE_TOOL, TASK_TOOL, ASK_TOOL de state.ts) sont écrits ici en
     // toutes lettres : le contrôle du mod veut lire dans ce fichier ce que $.tool.register déclare.
     await $.tool.register({
@@ -1144,7 +1147,7 @@ export const register: Register = on => {
           priority: { type: 'string', enum: ['P1', 'P2', 'P3'], description: 'send, demande : la priorité' },
           about: { type: 'string', description: 'send, demande : une clé courte et stable du sujet (minuscules, chiffres, « . » et « - », 40 au plus) ; yah refuse une seconde demande ouverte de toi sur le même' },
           due: { type: 'string', description: 'send, demande : l\'échéance, AAAA-MM-JJ' },
-          ref: { type: 'string', description: 'send, demande : le renvoi vers la source (URL https d\'une issue, d\'une page oto.now)' },
+          ref: { type: 'string', description: 'send, demande : le renvoi vers la source (URL https d\'une issue, d\'une page de documentation)' },
           id: { type: 'number', description: 'read : le numéro du fil, ou d\'un de ses messages' },
           ids: { type: 'array', items: { type: 'number' }, description: 'read : plusieurs numéros (50 au plus)' },
           full: { type: 'boolean', description: 'read : true pour le fil entier ; sinon, les seuls messages nouveaux pour ton rôle' },
@@ -1177,7 +1180,7 @@ export const register: Register = on => {
           manager: { type: 'string', description: 'write d\'une fiche neuve, move : le rôle au-dessus de lui (« » : aucun)' },
           after: { type: 'string', description: 'write d\'une fiche neuve, move : le rôle du même groupe qui le précède dans l\'ordre d\'affichage (« » : le premier)' },
           move: { type: 'string', description: 'Au lieu de prendre un rôle : déplace ou range ce rôle (group, manager, after : ce qui change)' },
-          folder: { type: 'string', description: 'Au lieu de prendre un rôle : le dossier de travail du groupe (group), un chemin sous /data ; « » le retire' },
+          folder: { type: 'string', description: 'Au lieu de prendre un rôle : le dossier de travail du groupe (group), un chemin sous le dossier des projets (workspaceRoot de client.json) ; « » le retire' },
           tasks: { type: 'string', description: 'Au lieu de prendre un rôle : les quatre vues de ce rôle (outil task, list), en lecture seule. Réservé à un manager, pour un rôle sous lui, directement ou non' },
           etat: { type: 'string', description: 'Au lieu de prendre un rôle : l\'état des rôles sous toi dans l\'arbre, toutes machines, en un appel (vide : tous ; un nom : ce rôle, ou le tien), tiré des fils : session ouverte ou fermée, machine, demande en cours, files, J\'attends avec leur ancienneté, dernières clôtures avec leur résultat. Réservé au manager pour les autres rôles' },
           archive: { type: 'string', description: 'Au lieu de prendre un rôle : archive ce rôle sur toutes les machines (la personne confirme) ; sa session ne s\'ouvre plus, ne se réveille plus, ne reçoit plus de messages ; yah garde sa fiche' },
@@ -1211,7 +1214,7 @@ export const register: Register = on => {
           at: { type: 'number', description: 'create, move : la place dans la file, 1 pour la tête (now : la demande en cours) ; absente, au bout' },
           priority: { type: 'string', enum: ['P1', 'P2', 'P3', ''], description: 'create, update : la priorité (vide la retire)' },
           due: { type: 'string', description: 'create, update : l\'échéance, AAAA-MM-JJ (vide la retire)' },
-          ref: { type: 'string', description: 'create, update : le renvoi vers la source (URL https d\'une issue GitHub, d\'une page oto.now), au lieu d\'en recopier le contenu (vide le retire)' },
+          ref: { type: 'string', description: 'create, update : le renvoi vers la source (URL https d\'une issue GitHub, d\'une page de documentation), au lieu d\'en recopier le contenu (vide le retire)' },
           owner: { type: 'string', description: 'create, update : la personne extérieure pour qui tu la suis (vide le retire)' },
           assignee: { type: 'string', description: 'update : passe la demande à ce rôle (elle y arrive en Nouvelles)' },
           blocking: { type: 'boolean', description: 'update, ta demande chez un autre : tu ne peux plus avancer sans elle' },
@@ -1491,20 +1494,8 @@ export const register: Register = on => {
     return { text: 'Vue d\'ensemble ouverte (Échap ou Maj+C pour fermer).', isTextDisplayOnly: true }
   })
 
-  // /redemarrer : claude-helper (profile restart) relance la session dans sa fenêtre, sur son profil, avec
-  // --resume, dès qu'elle est au repos : un connecteur MCP ajouté ou un profil changé ne se voit qu'ainsi.
-  // La commande se détache d'elle-même ; la conversation, la boîte et les tâches restent celles de la session.
-  on('command.run', { command: 'redemarrer' }, async ($, e) => {
-    if (!S.sid) return { text: 'Session inconnue du mod : rien n\'est redémarré.', isTextDisplayOnly: true }
-    const profile = e.args.trim()
-    if (profile && !/^[A-Za-z0-9_-]{1,40}$/.test(profile)) return { text: `« ${profile} » n'est pas un nom de profil (claude-helper profile list) : rien n'est redémarré.`, isTextDisplayOnly: true }
-    const out = await $.process.run(['claude-helper', 'profile', 'restart', S.sid, ...(profile ? ['--to', profile] : [])], { timeoutMs: 20_000 })
-      .catch((err: any) => ({ exitCode: -1, stdout: '', stderr: String(err?.message ?? err) }))
-    const said = (out.stderr || out.stdout).trim()
-    if (out.exitCode === 0) return { text: `Redémarrage programmé : la session repart dans sa fenêtre, avec sa conversation${profile ? `, sur le profil ${profile}` : ''}, dans quelques secondes.`, isTextDisplayOnly: true }
-    if (out.exitCode === 4) return { text: `Cette session n'a ni lanceur ni fenêtre kitty : claude-helper ne peut pas la relancer. À la main : /exit, puis claude --resume ${S.sid}.`, isTextDisplayOnly: true }
-    return { text: `Redémarrage refusé (claude-helper profile restart, code ${out.exitCode}) : ${said || 'sans message'}. À la main : /exit, puis claude --resume ${S.sid}.`, isTextDisplayOnly: true }
-  })
+  // /redemarrer : la session repart dans son onglet, avec sa conversation (restart.ts).
+  on('command.run', { command: 'redemarrer' }, async ($, e) => ({ text: await restart($, e.args.trim()), isTextDisplayOnly: true }))
 
   // /taches : les tâches de la session, en secours de Maj+T et de ctrl+x t.
   on('command.run', { command: 'taches' }, async ($) => {

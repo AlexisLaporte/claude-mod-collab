@@ -71,7 +71,7 @@ export type Task = {
   // (canal invite), clos par la fin du tour qui y répond (invite.ts).
   thread?: number
   // Décisions d'Alexis du 21/12 : la priorité, l'échéance (AAAA-MM-JJ) et le renvoi vers la source
-  // (https://, une issue GitHub, une page oto.now), lus sans recopier la source ; owner, une personne
+  // (https://, une issue GitHub, une page de documentation), lus sans recopier la source ; owner, une personne
   // qui porte la tâche, suivie par ce rôle (hors des files) ; closedAt, la fin ou l'abandon.
   priority?: TaskPriority; due?: string; ref?: string; owner?: string; closedAt?: number
   // Une question ou une information du bandeau à laquelle la personne ne peut pas répondre d'ici (sa

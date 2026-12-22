@@ -3,26 +3,35 @@
 
 Même contrat que terminals/kitty (where, close, open, screen ; voir son en-tête). Une
 session tmux par session Claude Code, nommée d'après son rôle (« name » de
-chaque onglet demandé) : le gestionnaire de sessions de vps-0 en fait un
-onglet kitty chacune. Un nom ne garde que lettres, chiffres, espace, - et _
+chaque onglet demandé) : un gestionnaire de sessions peut en faire un onglet
+chacune chez la personne (YAH_ON_OPEN). Un nom ne garde que lettres, chiffres, espace, - et _
 (accents ôtés) ; un nom déjà pris reçoit « 2 », « 3 »…
 
   where   la session tourne dans tmux ($TMUX, $TMUX_PANE) : sa fenêtre tmux ;
           « window » est sa session tmux, « join » son nom (tmux attach -t),
           « renders » les machines de rendu de ses clients attachés (leur
-          YAH_RENDU, « ? » pour un client qui n'en a pas).
+          YAH_RENDU, « ? » pour un client qui n'en a pas : la machine qui
+          affiche ce client, posée dans son environnement par qui le lance,
+          tmux attach depuis ssh par exemple).
   close   ferme la fenêtre tmux de la session (sa session tmux avec, si elle
           n'en avait pas d'autre).
   open    une session tmux par onglet demandé, sur le serveur tmux de « near »
           s'il est donné, sinon sur celui par défaut ; « title » (le groupe)
           n'est pas utilisé. Elles s'ouvrent sans prendre la main (-d). Écrit
           où, pour la personne : « dans la session tmux « r » (tmux attach -t r) ».
-          Si le dossier $XDG_STATE_HOME/kitty-vps existe (~/.local/state par
-          défaut), ajoute à son fichier a-ouvrir une ligne par session ouverte,
-          son nom tmux : un veilleur sur la machine de la personne en ouvre
-          l'onglet. Le dossier absent, rien n'est écrit.
+          YAH_ON_OPEN, si elle est donnée : une commande (un chemin, ou un nom
+          du PATH, sans arguments) lancée avec les noms tmux des sessions
+          ouvertes en arguments, pour qui les montre à la personne (un
+          veilleur qui en ouvre les onglets sur sa machine). Son échec est
+          dit sur la ligne écrite, les sessions restent ouvertes.
+          Sans YAH_ON_OPEN : si le dossier $XDG_STATE_HOME/kitty-vps existe
+          (~/.local/state par défaut), ajoute à son fichier a-ouvrir une ligne
+          par session ouverte. Retiré quand plus aucune session n'est
+          antérieure au réglage de YAH_ON_OPEN.
   screen  le texte visible du volet tmux de la session (capture-pane -p, sans
           couleurs) ; sa fenêtre, pour une place notée avant que « pane » y soit.
+  restart relance la commande dans le volet de la session (respawn-pane -k) :
+          même session tmux, mêmes clients attachés.
 """
 import json
 import os
@@ -143,12 +152,27 @@ def open_tabs(request):
         if out.returncode != 0:
             sys.exit(out.stderr.strip() or "tmux new-session a échoué")
         names.append(name)
-    announce(names)
-    said(names)
+    said(names, announce(names))
 
 
 def announce(names):
-    """Les sessions ouvertes, pour le veilleur qui en ouvre les onglets chez la personne, s'il est branché."""
+    """Les sessions ouvertes, pour qui les montre à la personne : la commande YAH_ON_OPEN, si elle est
+    donnée, sinon le fichier a-ouvrir ; ce que YAH_ON_OPEN a dit d'un échec, sinon ""."""
+    command = os.environ.get("YAH_ON_OPEN")
+    if not command:
+        legacy(names)
+        return ""
+    try:
+        out = subprocess.run([command, *names], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"YAH_ON_OPEN ({command}) a échoué : {error}"
+    if out.returncode != 0:
+        return f"YAH_ON_OPEN ({command}) a échoué : {out.stderr.strip()[:200] or f'code {out.returncode}'}"
+    return ""
+
+
+def legacy(names):
+    """Sans YAH_ON_OPEN : le fichier a-ouvrir du veilleur kitty-vps, si son dossier existe."""
     folder = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "kitty-vps")
     if not os.path.isdir(folder):
         return
@@ -156,9 +180,17 @@ def announce(names):
         out.write("".join(f"{name}\n" for name in names))
 
 
-def said(names):
+def said(names, failure):
     shown = ", ".join(f"« {name} »" for name in names)
-    print(f"dans {'la session tmux' if len(names) == 1 else 'les sessions tmux'} {shown} (tmux attach -t '{names[0]}')")
+    print(f"dans {'la session tmux' if len(names) == 1 else 'les sessions tmux'} {shown} (tmux attach -t '{names[0]}')"
+          + (f" ; {failure}" if failure else ""))
+
+
+def restart(request):
+    place = request["place"]
+    if started(place["server"]) != place["started"]:
+        sys.exit("le serveur tmux de cette session n'est plus là")
+    tmux(place["socket"], "respawn-pane", "-k", "-t", place.get("pane") or place["window"], "-c", request["cwd"], *tab_command(request))
 
 
 def main():
@@ -171,8 +203,10 @@ def main():
         open_tabs(json.load(sys.stdin))
     elif command == "screen":
         screen(json.load(sys.stdin))
+    elif command == "restart":
+        restart(json.load(sys.stdin))
     else:
-        sys.exit(f"usage : {sys.argv[0]} where | close | open | screen (JSON sur l'entrée)")
+        sys.exit(f"usage : {sys.argv[0]} where | close | open | screen | restart (JSON sur l'entrée)")
 
 
 if __name__ == "__main__":

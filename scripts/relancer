@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Relance d'une session par /redemarrer (mod « collab »), détachée de la session.
+
+Lit en JSON sur l'entrée {"pid", "sid", "processFile", "adapter", "place", "cwd",
+"command", "log"}. Refuse aussitôt (code 1, en le disant) si le fichier de
+processus Claude Code (processFile) manque, ne porte pas ce pid et ce sid, ou si
+le processus n'est plus celui qu'il décrit (procStart : un pid repris). Sinon,
+note l'heure de démarrage du processus, rend la main, puis, dans sa propre
+session de processus (elle survit à l'onglet qu'elle relance) :
+  - attend que la session soit au repos : le statut de son fichier autre que
+    « busy », 30 min au plus ;
+  - juste avant de l'arrêter, vérifie que c'est toujours le même processus et
+    que son fichier porte toujours ce sid. Sinon (la session s'est fermée,
+    a changé de conversation, son pid a été repris), rien n'est arrêté ni
+    relancé : le volet peut déjà servir à autre chose ;
+  - l'arrête proprement : SIGTERM, puis SIGKILL 10 s après ;
+  - demande à l'adaptateur de terminal de la relancer dans son onglet :
+    « adapter restart », avec {"place", "cwd", "command"} sur l'entrée.
+Un échec s'écrit au journal du mod (log), avec la commande à taper.
+"""
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+IDLE_WAIT = 1800
+# Le temps que la session affiche la réponse de /redemarrer.
+FIRST_PAUSE = 1.5
+KEYS = ("pid", "sid", "processFile", "adapter", "place", "cwd", "command", "log")
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def started(pid):
+    """L'heure de démarrage du processus (/proc/<pid>/stat), None s'il n'existe plus."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as source:
+            stat = source.read()
+        return stat[stat.rindex(")") + 2:].split(" ")[19]
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def described(path):
+    """Le fichier de processus de la session, None s'il manque ; relu une fois s'il est pris en pleine écriture."""
+    for attempt in range(2):
+        try:
+            with open(path, encoding="utf-8") as source:
+                found = json.load(source)
+            return found if isinstance(found, dict) else None
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            if attempt:
+                return None
+            time.sleep(0.5)
+    return None
+
+
+def same_session(request, start):
+    """Pourquoi ce n'est plus la session à relancer, "" si c'est bien elle (même processus, même sid)."""
+    found = described(request["processFile"])
+    if found is None:
+        return "la session s'est fermée (son fichier de processus a disparu)"
+    if found.get("sessionId") != request["sid"] or found.get("pid") != request["pid"]:
+        return "le fichier de processus porte une autre session"
+    now = started(request["pid"])
+    if now is None:
+        return "le processus de la session s'est arrêté"
+    if now != start or str(found.get("procStart", now)) != now:
+        return f"le pid {request['pid']} a été repris par un autre processus"
+    return ""
+
+
+def note(request, text):
+    line = json.dumps({"t": int(time.time() * 1000), "sid": request["sid"], "error": f"/redemarrer : {text}"}, ensure_ascii=False)
+    with open(request["log"], "a", encoding="utf-8") as out:
+        out.write(line + "\n")
+
+
+def stop(pid):
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError:
+            return
+        for _ in range(20):
+            if not alive(pid):
+                return
+            time.sleep(0.5)
+
+
+def relaunch(request, start):
+    pid, manual = request["pid"], f"à la main, dans {request['cwd']} : {request['command']}"
+    time.sleep(FIRST_PAUSE)
+    began = time.time()
+    while True:
+        gone = same_session(request, start)
+        if gone:
+            return note(request, f"{gone} : rien n'est arrêté ni relancé")
+        if (described(request["processFile"]) or {}).get("status") != "busy":
+            break
+        if time.time() - began > IDLE_WAIT:
+            return note(request, f"la session est restée au travail {IDLE_WAIT // 60} min : rien n'est redémarré")
+        time.sleep(2)
+    gone = same_session(request, start)
+    if gone:
+        return note(request, f"{gone} : rien n'est arrêté ni relancé")
+    stop(pid)
+    if alive(pid):
+        return note(request, f"le processus {pid} ne s'arrête pas : rien n'est relancé")
+    asked = json.dumps({"place": request["place"], "cwd": request["cwd"], "command": request["command"]})
+    out = subprocess.run([request["adapter"], "restart"], input=asked, capture_output=True, text=True, timeout=30)
+    if out.returncode != 0:
+        note(request, f"l'adaptateur de terminal n'a pas relancé la session ({out.stderr.strip() or f'code {out.returncode}'}) ; {manual}")
+
+
+def main():
+    request = json.load(sys.stdin)
+    missing = [key for key in KEYS if key not in request]
+    if missing:
+        sys.exit(f"relancer : il manque {', '.join(missing)}")
+    if not isinstance(request["pid"], int) or request["pid"] <= 1:
+        sys.exit("relancer : pid invalide")
+    start = started(request["pid"])
+    if start is None:
+        sys.exit(f"relancer : le processus {request['pid']} n'existe plus")
+    refused = same_session(request, start)
+    if refused:
+        sys.exit(f"relancer : {refused}")
+    if os.fork():
+        return
+    os.setsid()
+    devnull = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(devnull, fd)
+    try:
+        relaunch(request, start)
+    except Exception as error:  # noqa: BLE001 — détaché : le journal est le seul témoin
+        note(request, f"échec : {error}")
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    main()
