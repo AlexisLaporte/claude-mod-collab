@@ -74,6 +74,8 @@ export type Task = {
   // (https://, une issue GitHub, une page de documentation), lus sans recopier la source ; owner, une personne
   // qui porte la tâche, suivie par ce rôle (hors des files) ; closedAt, la fin ou l'abandon.
   priority?: TaskPriority; due?: string; ref?: string; owner?: string; closedAt?: number
+  // Une demande qui bloque son auteur (blocking) ; une priorité d'Alexis (starred, l'étoile ★).
+  blocking?: boolean; starred?: boolean
   // Une question ou une information du bandeau à laquelle la personne ne peut pas répondre d'ici (sa
   // réponse attend yah, le texte n'est pas relevé, ou le fil vaut sur une autre machine) : la raison,
   // dite à la place des boutons de réponse.
@@ -174,6 +176,8 @@ export const T: {
   workedAt: number; mineChangedAt: number; situationAt: number; turnWorkAt: number; mineSig?: string
   // Le dernier changement du texte des tâches envoyé à la session (rappel des tâches) ; 0 : pas depuis le chargement du mod.
   tasksTextAt: number
+  // Les minutes depuis lesquelles la session est à l'arrêt (urgency.ts), undefined sinon.
+  stalled?: number
 } = { isPersonTurn: false, personTurnAt: 0, liveTurnAt: 0, turnStartAt: 0, turnRequest: undefined, tasksText: '', waiting: { toRead: 0, toYou: 0 }, mine: [], later: 0, band: [], bandAt: 0, reread: [], isBandHidden: false,
   workedAt: 0, mineChangedAt: 0, situationAt: 0, turnWorkAt: 0, tasksTextAt: 0 }
 

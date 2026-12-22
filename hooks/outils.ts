@@ -3,7 +3,7 @@ import { askedAfter } from './tasks'
 import { noteAskedContext } from './vues'
 import { managedRole } from './roles'
 import { entries } from './registry'
-import { S } from './state'
+import { ASK_TOOL, S } from './state'
 import { viewsOf } from './threads'
 import type { Header, Priority, Queue } from './threads'
 import { clip, key, plainText, since } from './util'
@@ -168,7 +168,7 @@ function ageOf(one: Header, now: number) {
 }
 
 function marksOf(one: Header) {
-  return [one.priority, one.blocking ? 'bloquante' : '', one.due ? `échéance ${one.due}` : ''].filter(Boolean).join(', ')
+  return [one.starred ? '★ priorité de la personne' : '', one.priority, one.blocking ? 'bloquante' : '', one.due ? `échéance ${one.due}` : ''].filter(Boolean).join(', ')
 }
 
 function taskLine(one: Header, role: string, now: number, position?: number) {
@@ -281,12 +281,22 @@ export async function taskTool($: any, e: any): Promise<string> {
     only(e, 'move', ['role', 'id', 'queue', 'at'])
     const queue = String(e.queue ?? header.queue ?? '') as Queue
     need(queue === 'now' || queue === 'later', 'queue : now ou later (une Nouvelle se range ainsi).')
+    need(!(header.starred && queue === 'later'), `n° ${id} est une priorité de la personne (★) : elle reste en maintenant jusqu'à ce qu'elle soit finie ; si quelque chose te bloque, dis-le-lui (outil ${ASK_TOOL}).`)
     const after = afterOf(queue === 'now' ? views.now : views.later, e.at, id)
     await changeThread($, id, { queue, ...(after !== undefined ? { after } : {}) }, header.version).catch(err => refusal(err, `n° ${id}`))
-    return `n° ${id} rangée en ${queue === 'now' ? 'maintenant' : 'plus tard'}${e.at !== undefined ? `, place ${e.at}` : ''}.`
+    // La place relue dans la vue : les étoilées restent en tête, une autre demande se range après elles.
+    const placed = viewsOf(role, await threadHeaders($))[queue].findIndex(one => one.id === id) + 1
+    return `n° ${id} rangée en ${queue === 'now' ? 'maintenant' : 'plus tard'}${placed > 0 ? `, place ${placed}` : ''}.`
   }
   need(action === 'update', `Action inconnue « ${action} » : list, get, create, update, move, archive.`)
-  only(e, 'update', ['role', 'id', 'status', 'result', 'priority', 'due', 'ref', 'owner', 'assignee', 'blocking'])
+  only(e, 'update', ['role', 'id', 'status', 'result', 'priority', 'due', 'ref', 'owner', 'assignee', 'blocking', 'starred'])
+  if (e.starred !== undefined) {
+    need(e.starred === true, 'starred : seulement true ; la personne seule retire l\'étoile, sur le site.')
+    const others = ['status', 'result', 'priority', 'due', 'ref', 'owner', 'assignee', 'blocking'].filter(name => e[name] !== undefined)
+    need(!others.length, `starred : seul ; ${others.join(', ')} dans un autre update.`)
+    await changeThread($, id, { starred: true }, header.version).catch(err => refusal(err, `n° ${id}`))
+    return `n° ${id} étoilée : une priorité de la personne, en tête de maintenant jusqu'à ce qu'elle soit finie.`
+  }
   if (e.status !== undefined) {
     const others = ['priority', 'due', 'ref', 'owner', 'assignee', 'blocking'].filter(name => e[name] !== undefined)
     need(!others.length, `status : seul (avec result) ; ${others.join(', ')} dans un autre update.`)
@@ -309,14 +319,14 @@ export async function taskTool($: any, e: any): Promise<string> {
     return `n° ${id} passée à ${who(passed.assignee)} : elle l'a en Nouvelles.`
   }
   need(e.result === undefined, 'result : avec status completed ou dropped.')
-  const change: Change & { blocking?: boolean } = {
+  const change: Change = {
     ...(e.priority !== undefined ? { priority: priorityOf(e.priority) } : {}),
     ...(e.due !== undefined ? { due: dueOf(e.due) } : {}),
     ...(e.ref !== undefined ? { ref: refOf(e.ref) } : {}),
     ...(e.owner !== undefined ? { owner: String(e.owner).trim() || null } : {}),
     ...(e.blocking !== undefined ? { blocking: e.blocking === true } : {}),
   }
-  need(Object.keys(change).length > 0, 'update : status, priority, due, ref, owner, blocking ou assignee.')
+  need(Object.keys(change).length > 0, 'update : status, priority, due, ref, owner, blocking, starred ou assignee.')
   await changeThread($, id, change, header.version).catch(err => refusal(err, `n° ${id}`))
   return `n° ${id} mise à jour.`
 }

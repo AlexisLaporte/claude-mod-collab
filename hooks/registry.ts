@@ -38,6 +38,11 @@ let lastWritten = { text: '', at: 0 }
 // Le dernier passage de busy : relu de l'inscription au premier écrit après un rechargement du mod.
 let busyMark: { busy: boolean; at: number } | undefined
 
+// Le début du repos de la session, ou undefined pendant un tour (ou avant sa première inscription).
+export function idleSince(): number | undefined {
+  return busyMark && !busyMark.busy ? busyMark.at : undefined
+}
+
 export async function writeEntry($: any, closedAt?: number) {
   if (!S.sid || S.isOneShot || !S.isStarted) return
   const now = await $.clock.now()

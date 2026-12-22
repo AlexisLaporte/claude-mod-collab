@@ -24,6 +24,7 @@ import { restart } from './restart'
 import { setChime } from './chime'
 import { clip, hhmm, key, launchArgs, plain } from './util'
 import { modelText } from './models'
+import { URGENCY_COLOR, dayOf, marksText, stalledText, urgencyOf } from './urgency'
 
 // Le bandeau est compact : la phrase qui compte, sur deux lignes au plus ;
 // Maj+A (A. Agrandir), ctrl+x g ou /attend ouvre le panneau BAND_PANE, la vue d'ensemble :
@@ -549,7 +550,24 @@ function paneOf(item: PaneItem): PaneId {
 // Une ligne d'un panneau : un clic la choisit. Une réponse à relire tient en une ligne :
 // la demande et la première phrase de la réponse. Une tâche de la session porte, sur une
 // ligne en dessous, sa description ou son résultat.
-function paneRow($: any, e: any, item: PaneItem, isOn: boolean) {
+// La priorité, « bloque » et l'échéance d'une tâche, dans la couleur de son urgence (urgency.ts) ; rien
+// pour une tâche sans marque.
+function taskMarks($: any, e: any, task: Task, today: string) {
+  const { Text } = $.ui.resolve(e)
+  const marks = marksText(task, today)
+  if (!marks) return null
+  const color = URGENCY_COLOR[urgencyOf(task, today)]
+  return <Text color={color} dimColor={!color}>{marks} · </Text>
+}
+
+// La ligne « à l'arrêt » : la session au repos, sa tâche en cours ouverte, sans rien attendre.
+function stalledLine($: any, e: any) {
+  const { Text } = $.ui.resolve(e)
+  if (T.stalled === undefined) return null
+  return <Text key="stalled" color="warning">{stalledText(T.stalled)} · la tâche en cours n'est pas close</Text>
+}
+
+function paneRow($: any, e: any, item: PaneItem, isOn: boolean, today: string) {
   const { Box, Text, Button } = $.ui.resolve(e)
   const { task } = item
   const mark = item.kind === 'band' ? (task.status === 'to_you' ? '?' : '✎') : item.kind === 'reread' ? '↩' : T.mine[0]?.id === task.id ? '◐' : '○'
@@ -559,7 +577,7 @@ function paneRow($: any, e: any, item: PaneItem, isOn: boolean) {
   return (
     <Box key={`pane:row:${item.key}`} flexDirection="column">
       <Button key={`pane:item:${item.key}`} plain onPress={() => paneSelect($, paneOf(item), item)}>
-        <Text color={isOn ? 'warning' : undefined} bold={isOn}>{isOn ? '▸' : ' '} {mark} #{task.id} </Text><Text bold={isOn}>{clip(plain(subject).replace(/\s*\n+\s*/g, ' '), 160)}</Text>
+        <Text color={isOn ? 'warning' : undefined} bold={isOn}>{isOn ? '▸' : ' '} {mark} #{task.id} </Text>{item.kind === 'mine' && taskMarks($, e, task, today)}<Text bold={isOn}>{clip(plain(subject).replace(/\s*\n+\s*/g, ' '), 160)}</Text>
       </Button>
       {more && !isOn ? <Text dimColor wrap="truncate-end">     {more}</Text> : null}
     </Box>
@@ -652,9 +670,9 @@ function paneHelp(pane: PaneId, item: PaneItem | undefined) {
 }
 
 // Une partie d'un panneau : ses éléments, l'élément choisi ouvert en place.
-function paneRows($: any, e: any, part: PaneItem[], items: PaneItem[], current: PaneItem | undefined) {
+function paneRows($: any, e: any, part: PaneItem[], items: PaneItem[], current: PaneItem | undefined, today: string) {
   return part.flatMap(item => [
-    paneRow($, e, item, item === current),
+    paneRow($, e, item, item === current, today),
     item === current && paneDetail($, e, item, items),
   ])
 }
@@ -667,14 +685,15 @@ async function bandPane($: any, e: any) {
   const current = paneCurrent(BAND_PANE, items)
   const band = items.filter(one => one.kind === 'band')
   const reread = items.filter(one => one.kind === 'reread')
+  const today = dayOf(await $.clock.now())
   return (
     <Box flexDirection="column">
       {band.length
         ? <Text bold color="warning">T'attend ({band.length})</Text>
         : <Text bold color="success">Rien ne t'attend.</Text>}
-      {paneRows($, e, band, items, current)}
+      {paneRows($, e, band, items, current, today)}
       {reread.length > 0 && <Box marginTop={1}><Text bold>Réponses à relire ({reread.length})</Text></Box>}
-      {paneRows($, e, reread, items, current)}
+      {paneRows($, e, reread, items, current, today)}
       <Box marginTop={1}>
         <Text dimColor>{paneHelp(BAND_PANE, current)}</Text>
       </Box>
@@ -688,12 +707,14 @@ async function tasksPane($: any, e: any) {
   const { Box, Text } = $.ui.resolve(e)
   const items = paneItems(TASKS_PANE)
   const current = paneCurrent(TASKS_PANE, items)
+  const today = dayOf(await $.clock.now())
   return (
     <Box flexDirection="column">
       {items.length
         ? <Text bold>Ce que la session fait ({items.length})</Text>
         : <Text dimColor>Aucune tâche ouverte.</Text>}
-      {paneRows($, e, items, items, current)}
+      {stalledLine($, e)}
+      {paneRows($, e, items, items, current, today)}
       <Box marginTop={1}>
         <Text dimColor>{paneHelp(TASKS_PANE, current)}</Text>
       </Box>
@@ -992,7 +1013,7 @@ export async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'r
       return { result: await sendTool($, params) }
     }
     if (tool === 'task') {
-      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result', 'priority', 'due', 'ref', 'queue', 'at', 'owner', 'assignee', 'blocking', 'role', 'since', 'until'])
+      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result', 'priority', 'due', 'ref', 'queue', 'at', 'owner', 'assignee', 'blocking', 'starred', 'role', 'since', 'until'])
       // Une session sans rôle n'a pas de fils : sa liste reste sur le poste.
       if (!S.role) {
         for (const field of ['assignee', 'blocking', 'role', 'since', 'until']) if (e[field] !== undefined) throw new Error(`${field} : pour une session qui tient un rôle (/role <nom>).`)
@@ -1195,7 +1216,7 @@ export const register: Register = (on, options) => {
       name: 'task',
       isDeferred: false,
       description: 'Les demandes que ton rôle porte, et celles qu\'il attend, en quatre vues (list) : Nouvelles (arrivées et pas encore rangées, ou un message non lu), '
-        + 'Maintenant (dans l\'ordre, la première en cours), Plus tard (attend qu\'on la passe en maintenant : toi, ton manager ou la personne, jamais d\'elle-même), J\'attends (tes demandes chez un autre). '
+        + 'Maintenant (dans l\'ordre, la première en cours ; les priorités de la personne, ★, en tête : elles te sont rappelées jusqu\'à ce qu\'elles soient finies), Plus tard (attend qu\'on la passe en maintenant : toi, ton manager ou la personne, jamais d\'elle-même), J\'attends (tes demandes chez un autre). '
         + 'Ranger une Nouvelle, ou changer une place : move (queue, at). Un travail qui dure : découpe-le en tâches à toi (create), à l\'impératif et dans tes mots. '
         + 'Clore : update, status completed avec result (ce qui est fait, avec le commit ou le lien), ou dropped avec la raison ; une demande reçue, sa clôture arrive à son auteur ; la tienne chez un autre, dropped la retire. '
         + 'Passer à un autre rôle : update, assignee. Chaque message que la personne tape devient une demande en maintenant, close seule à la fin du tour qui y répond. '
@@ -1218,6 +1239,7 @@ export const register: Register = (on, options) => {
           owner: { type: 'string', description: 'create, update : la personne extérieure pour qui tu la suis (vide le retire)' },
           assignee: { type: 'string', description: 'update : passe la demande à ce rôle (elle y arrive en Nouvelles)' },
           blocking: { type: 'boolean', description: 'update, ta demande chez un autre : tu ne peux plus avancer sans elle' },
+          starred: { type: 'boolean', description: 'update : true en fait une priorité de la personne (★), seulement si elle vient de te le demander ; elle seule retire l\'étoile, sur le site' },
           role: { type: 'string', description: 'Manager : le rôle sous toi dont tu lis ou ranges les demandes ; absent, le tien' },
           since: { type: 'string', description: 'archive : depuis ce jour, AAAA-MM-JJ (défaut : 7 jours)' },
           until: { type: 'string', description: 'archive : jusqu\'à ce jour compris, AAAA-MM-JJ' },
@@ -1377,7 +1399,7 @@ export const register: Register = (on, options) => {
       T.liveTurnAt = 0
       T.turnStartAt = 0
       await update($, personTurn, () => 0)
-      noteTurnEnd()
+      noteTurnEnd(e.reason === 'aborted')
     }
     return out
   })
@@ -1426,13 +1448,24 @@ export const register: Register = (on, options) => {
     const { Box, Text } = $.ui.resolve(e)
     T.bandRequest = (e as any).requestId
     const text = task ? bandText(task) : undefined
+    const today = dayOf(await $.clock.now())
+    // Les tâches au-delà des MINE_SHOWN premières : leur nombre, et celles en rouge, pour qu'une urgente
+    // ne disparaisse pas sous « +N ».
+    const hidden = T.mine.slice(MINE_SHOWN)
+    const hiddenUrgent = hidden.filter(one => urgencyOf(one, today) === 'high').length
     return (
       <Box flexDirection="column">
         {T.mine.length > 0 && <Text dimColor>Ce que la session fait · {TASKS_KEY} : tâches</Text>}
+        {stalledLine($, e)}
         {T.mine.slice(0, MINE_SHOWN).map((one, at) => (
-          <Text key={`mine:${one.id}`} dimColor wrap="truncate-end">{at ? '○' : '◐'} {clip(one.subject, 150)}</Text>
+          <Text key={`mine:${one.id}`} wrap="truncate-end"><Text dimColor>{at ? '○' : '◐'} </Text>{taskMarks($, e, one, today)}<Text dimColor>{clip(one.subject, 150)}</Text></Text>
         ))}
-        {(T.mine.length > MINE_SHOWN || T.later > 0) && <Text dimColor>  {[T.mine.length > MINE_SHOWN ? `+${T.mine.length - MINE_SHOWN} maintenant` : '', T.later ? `${T.later} plus tard` : ''].filter(Boolean).join(' · ')}</Text>}
+        {(hidden.length > 0 || T.later > 0) && (
+          <Text>
+            <Text dimColor>  {[hidden.length ? `+${hidden.length} maintenant` : '', T.later ? `${T.later} plus tard` : ''].filter(Boolean).join(' · ')}</Text>
+            {hiddenUrgent > 0 && <Text color={URGENCY_COLOR.high}> · dont {hiddenUrgent} {hiddenUrgent > 1 ? 'urgentes' : 'urgente'}</Text>}
+          </Text>
+        )}
         {T.reread.length > 0 && <Text dimColor>{T.reread.length} {T.reread.length > 1 ? 'réponses' : 'réponse'} à relire : {OVERVIEW_KEY}</Text>}
         {task && text && !isHidden && (
           <Box flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1}>

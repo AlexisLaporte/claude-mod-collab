@@ -41,6 +41,7 @@ function asTask(one: Header, status: TaskStatus): Task {
     ...(one.channel === 'invite' ? { isRequest: true } : {}),
     ...(one.priority ? { priority: one.priority } : {}), ...(one.due ? { due: one.due } : {}),
     ...(one.ref ? { ref: one.ref } : {}), ...(one.owner ? { owner: one.owner } : {}),
+    ...(one.blocking ? { blocking: true } : {}), ...(one.starred ? { starred: true } : {}),
   }
 }
 
@@ -232,7 +233,16 @@ export async function commentThread($: any, id: number, text: string) {
 // La session a-t-elle eu son rappel d'ouverture ? Dans son état : un rechargement du mod le garde, un
 // redémarrage (reprise) non.
 const opened = atom({ plugin: 'collab', key: 'opened' } as const, false as boolean, { shape: 'opened-1' })
-const R: { isDue: boolean; isLineOut: boolean } = { isDue: false, isLineOut: false }
+const R: { isDue: boolean; isLineOut: boolean; star: StarState } = { isDue: false, isLineOut: false, star: { phase: 'idle' } }
+
+// Le rappel des étoilées (décision d'Alexis, n° 119880) : « elle lui est rappelée à chaque fin de tour
+// jusqu'à ce qu'elle soit finie ». Après la fin d'un tour venu d'ailleurs (la personne, un message),
+// armé ; il part STAR_DELAY_MS plus tard si la session est toujours au repos : la personne qui répond
+// à la session a le temps de taper, et son tour réarme. Le tour lancé par le rappel n'en lance pas
+// d'autre (sinon la session tournerait seule sans fin) ; un tour interrompu (Échap) non plus. Rien en
+// pause, ni tant qu'une question de la session attend la personne.
+type StarState = { phase: 'idle' } | { phase: 'armed' } | { phase: 'due'; at: number } | { phase: 'out' }
+const STAR_DELAY_MS = 2 * 60 * 1000
 
 // Au démarrage (session.start, qui revient à chaque rechargement du mod) : le rappel est dû une fois.
 export async function noteStart($: any) {
@@ -246,9 +256,26 @@ export function noteCompacted() {
   R.isDue = true
 }
 
-// La fin d'un tour : la ligne soumise a eu son tour ; la suivante peut partir.
-export function noteTurnEnd() {
+// La fin d'un tour : la ligne soumise a eu son tour ; la suivante peut partir. Le rappel des étoilées
+// s'arme, sauf après le tour qu'il a lancé lui-même ou un tour interrompu.
+export function noteTurnEnd(isAborted = false) {
   R.isLineOut = false
+  R.star = R.star.phase === 'out' || isAborted ? { phase: 'idle' } : { phase: 'armed' }
+}
+
+// Les étoilées de « maintenant », une ligne chacune ; undefined s'il n'y en a pas, ou si le rappel
+// n'est pas dû.
+async function starText($: any, now: number): Promise<string | undefined> {
+  if (R.star.phase === 'armed') R.star = { phase: 'due', at: now + STAR_DELAY_MS }
+  if (R.star.phase !== 'due' || now < R.star.at || !S.role) return undefined
+  const starred = viewsOf(S.role, await threadHeaders($)).now.filter(one => one.starred)
+  if (!starred.length) {
+    R.star = { phase: 'idle' }
+    return undefined
+  }
+  if ((await forPerson($)).some(one => one.kind === 'demande')) return undefined
+  return `★ ${starred.length > 1 ? 'Priorités' : 'Priorité'} de la personne, ${starred.length > 1 ? 'rappelées' : 'rappelée'} jusqu'à ce qu'${starred.length > 1 ? 'elles soient finies' : 'elle soit finie'} :\n`
+    + starred.map(one => `— n° ${one.id} « ${clip(plainText(one.subject), 120)} » : continue-la, ou dis à la personne ce qui te bloque (outil ask).`).join('\n')
 }
 
 async function remindText($: any): Promise<string | undefined> {
@@ -269,14 +296,18 @@ export async function deliverLine($: any) {
   const news = await newsLine($)
   const remind = R.isDue ? await remindText($) : undefined
   R.isDue = false
-  if (!news && !remind) return
-  const text = [news?.text, remind].filter(Boolean).join('\n\n')
+  const star = await starText($, await $.clock.now())
+  if (!news && !remind && !star) return
+  const text = [news?.text, remind, star].filter(Boolean).join('\n\n')
   R.isLineOut = true
+  // Le tour qui porte le rappel des étoilées ne le réarme pas à sa fin.
+  if (star) R.star = { phase: 'out' }
   if (news) await noteAnnounced($, news.marks)
   // Sans attendre : la remise attend que la session soit libre, et le battement ne doit jamais rester
   // suspendu à un tour. La ligne n'est pas une lecture : perdue, le fil reste en Nouvelles.
   void $.prompt.submit({ text: news ? text : `✉ ${text}` }).catch((err: any) => {
     R.isLineOut = false
+    if (star) R.star = { phase: 'armed' }
     $.ui.toast(`session : ligne non remise (${String(err)})`)
   })
 }

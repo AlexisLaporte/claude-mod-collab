@@ -1102,6 +1102,8 @@ export type Opening = {
 export type Change = {
   queue?: 'now' | 'later'; after?: number | null; priority?: 'P1' | 'P2' | 'P3' | null; blocking?: boolean; due?: string | null
   ref?: string | null; owner?: string | null; assignee?: string
+  // Seulement true : la personne seule retire l'étoile, sur le site (yah refuse false, 403).
+  starred?: true
 }
 
 // Un POST part toujours sous une Idempotency-Key. Sans réponse sûre (délai, coupure, 5xx), il est rejoué

@@ -27,6 +27,9 @@ export type Header = {
   assignee: string | null; status: ThreadStatus | null; queue: Queue | null; rank: number | null
   priority: Priority | null; blocking: boolean; due: string | null; ref: string | null; owner: string | null
   options: string[] | null; about: string | null
+  // Une priorité d'Alexis (l'étoile ★), qu'elle seule retire, sur le site ; un yah plus ancien ne la
+  // rend pas : absente vaut faux.
+  starred?: boolean
   // L'ancienne tâche dont le fil vient (conversion) : le mod rejoue les écarts d'une liste restée ici.
   task: { role: string; id: number } | null
   at: number; changedAt: number; closedAt: number | null
@@ -60,6 +63,11 @@ function byRank(a: Header, b: Header) {
   return (a.rank ?? 0) - (b.rank ?? 0) || a.id - b.id
 }
 
+// « Maintenant » : les étoilées d'abord, puis par rang, comme yah.
+function nowOrder(a: Header, b: Header) {
+  return Number(!!b.starred) - Number(!!a.starred) || byRank(a, b)
+}
+
 // Les quatre vues d'un acteur. Nouvelles : les demandes qu'il porte sans les avoir rangées, et les
 // fils où un message d'un autre n'est pas lu (une demande rangée y paraît aussi, sans quitter sa file).
 // Maintenant, Plus tard : ses demandes rangées, dans leur ordre. J'attends : ses demandes ouvertes chez
@@ -75,7 +83,7 @@ export function viewsOf(actor: string, headers: Iterable<Header>): Views {
     if (one.status === 'ouverte' && ((same(one.author, wanted) && !isCarrier) || (isCarrier && one.owner !== null))) views.waiting.push(one)
   }
   views.news.sort((a, b) => a.id - b.id)
-  views.now.sort(byRank)
+  views.now.sort(nowOrder)
   views.later.sort(byRank)
   views.waiting.sort((a, b) => a.id - b.id)
   return views

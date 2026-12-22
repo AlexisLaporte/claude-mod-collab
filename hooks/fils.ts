@@ -84,11 +84,17 @@ const GESTURE_SAID: Record<string, string> = {
   passee: 'passée', rangee: 'rangée', faite: 'faite', abandonnee: 'abandonnée', rouverte: 'rouverte',
 }
 
+// Un « rangée » qui pose ou retire l'étoile (detail { starred }) : dit comme tel.
+function starSaid(one: Message): string | undefined {
+  const starred = one.kind === 'rangee' ? (one.detail as any)?.starred : undefined
+  return starred === true ? 'étoilée (priorité de la personne)' : starred === false ? 'étoile retirée' : undefined
+}
+
 // Un message, tel que la session le lit. Celui de la personne dit par où elle a écrit. Celui d'une
 // session est encadré, chaque ligne marquée : il ne peut imiter ni un autre message, ni la personne.
 function messageText(one: Message, thread: Thread, now: number) {
   const when = now - one.at < 60000 ? '' : ` (${since(one.at, now)})`
-  const gesture = one.kind === 'message' ? '' : ` — ${GESTURE_SAID[one.kind] ?? one.kind}`
+  const gesture = one.kind === 'message' ? '' : ` — ${starSaid(one) ?? GESTURE_SAID[one.kind] ?? one.kind}`
   const choice = one.choice !== null && thread.options?.[one.choice] !== undefined ? ` [choix : « ${thread.options[one.choice]} »]` : ''
   const text = one.text ?? ''
   if (one.author === PERSON) {
@@ -103,7 +109,7 @@ function messageText(one: Message, thread: Thread, now: number) {
 }
 
 export function threadText(thread: Thread, now: number, shown: Message[] = thread.messages, rest = '') {
-  const marks = [thread.kind, thread.priority, thread.blocking ? 'bloquante' : '', thread.due ? `échéance ${thread.due}` : '',
+  const marks = [thread.kind, thread.starred ? '★ priorité de la personne' : '', thread.priority, thread.blocking ? 'bloquante' : '', thread.due ? `échéance ${thread.due}` : '',
     thread.status ?? '', thread.queue ? `file ${thread.queue === 'now' ? 'maintenant' : 'plus tard'}` : '', thread.owner ? `pour ${thread.owner}` : ''].filter(Boolean).join(', ')
   const head = `[fil n° ${thread.id} — ${marks}] de ${thread.author === PERSON ? 'la personne' : `« ${thread.author ?? '?'} »`}` +
     `${thread.assignee ? `, porté par ${thread.assignee === PERSON ? 'la personne' : `« ${thread.assignee} »`}` : ''} : « ${plainText(thread.subject)} »` +

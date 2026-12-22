@@ -6,6 +6,11 @@ import { QUEUES, isClosed, normalize, place, purgeClosed, settle, tasksOf } from
 import type { Queue } from './queues'
 import { clip, cut, hhmm, key, plain, stableUuid, textBeforeTool, writeAtomic } from './util'
 import { openThread } from './yah'
+import { idleSince } from './registry'
+import { stalledMinutes } from './urgency'
+import { forPerson } from './fils'
+import { viewsOf } from './threads'
+import { threadHeaders } from './yah'
 
 // La réponse gardée pour le bandeau, qui la montre en entier ou réduite.
 const ANSWER_MAX = 6000
@@ -160,6 +165,20 @@ export async function refreshTasks($: any) {
     T.waiting = count
     $.ui.invalidate('ui.render')
   }
+  // À l'arrêt (urgency.ts) : au repos depuis 10 minutes, la tâche en cours encore ouverte, sans
+  // attendre la personne ni une demande bloquante ; redessiné quand la minute change.
+  const stalled = stalledMinutes(await $.clock.now(), idleSince(), T.mine.length > 0, await isWaiting($))
+  if (stalled !== T.stalled) {
+    T.stalled = stalled
+    $.ui.invalidate('ui.render')
+  }
+}
+
+// Le rôle attend : une de ses demandes ouverte à la personne, ou une demande bloquante ouverte chez un autre.
+async function isWaiting($: any): Promise<boolean> {
+  if (!S.role) return false
+  if ((await forPerson($)).some(one => one.kind === 'demande')) return true
+  return viewsOf(S.role, await threadHeaders($)).waiting.some(one => one.blocking && one.owner === null)
 }
 
 // Les tâches d'une session sans rôle passent à son rôle quand elle en prend un.
