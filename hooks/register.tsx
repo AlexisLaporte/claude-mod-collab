@@ -577,18 +577,21 @@ async function bandKey($: any, e: any, next: any, site: KeySite) {
 // Les touches de la liste dépliée, depuis l'invite vide ; undefined : la touche suit son cours. ← → passe
 // des files à l'historique et retour ; dans l'historique, ↑ ↓ choisit une ligne, Entrée ouvre ou replie
 // son échange, « / » écrit « /historique » dans l'invite (un clavier AZERTY le donne avec Maj).
+// Claude Code laisse 50 ms à un hook de touche, ses appels à $ compris : au-delà, la touche suit son cours
+// et ce qu'il attend est coupé. La touche est donc prise tout de suite, et la lecture chez yah part à côté ;
+// la vue se redessine quand elle arrive.
 async function unfoldedAction($: any, e: any, site: KeySite): Promise<(() => Promise<unknown>) | undefined> {
   if (!T.isUnfolded || site !== 'prompt' || e.ctrl || e.meta) return undefined
   const isPlain = !e.shift
-  const act = e.key === 'right' && isPlain && !H.isShown && S.role ? () => openHistory($)
+  const work = e.key === 'right' && isPlain && !H.isShown && S.role ? () => openHistory($)
     : e.key === 'left' && isPlain && H.isShown ? async () => closeHistory($)
       : !H.isShown ? undefined
         : (e.key === 'up' || e.key === 'down') && isPlain ? () => moveHistory($, e.key === 'up' ? -1 : 1)
           : e.key === 'return' && isPlain ? () => toggleExchange($)
             : e.key === '/' ? () => $.prompt.fill({ text: `/${HISTORY_COMMAND} ` })
               : undefined
-  if (!act || (await $.prompt.read()).text.trim()) return undefined
-  return act
+  if (!work || (await $.prompt.read()).text.trim()) return undefined
+  return async () => { void work().catch((err: any) => $.ui.toast(err?.message ?? String(err))) }
 }
 
 // Le compteur du bandeau : « T'attend », et la place de la tâche montrée s'il y en a plusieurs.
