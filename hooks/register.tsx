@@ -26,7 +26,7 @@ import { restart } from './restart'
 import { setChime } from './chime'
 import { clip, hhmm, key, launchArgs, plain } from './util'
 import { modelText } from './models'
-import { URGENCY_COLOR, dayOf, marksText, stalledText } from './urgency'
+import { URGENCY_COLOR, dayOf, marksText, shortDay, stalledText } from './urgency'
 
 // Le bandeau est compact : la phrase qui compte, sur deux lignes au plus ;
 // Maj+A (A. Agrandir), ctrl+x g, /attend ou /taches ouvre le panneau BAND_PANE, la vue d'ensemble :
@@ -764,7 +764,7 @@ function paneDetail($: any, e: any, item: PaneItem, items: PaneItem[]) {
 function taskState(kind: TaskKind, task: Task) {
   if (kind === 'mine') return T.mine[0]?.id === task.id ? 'En cours' : 'À faire'
   if (kind === 'news') return `Nouvelle, de « ${task.by} »`
-  if (kind === 'later') return 'Plus tard : attend qu\'on la passe en maintenant'
+  if (kind === 'later') return task.returnsOn ? `Plus tard : revient seule en maintenant le ${shortDay(task.returnsOn)}` : 'Plus tard : attend qu\'on la passe en maintenant'
   return `Portée par « ${task.carrier ?? '?'} »${task.owner ? `, pour ${task.owner}` : ''}`
 }
 
