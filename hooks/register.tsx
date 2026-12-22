@@ -1106,10 +1106,10 @@ export async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'r
       return { result: await sendTool($, params) }
     }
     if (tool === 'task') {
-      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result', 'priority', 'due', 'ref', 'queue', 'at', 'owner', 'assignee', 'blocking', 'starred', 'role', 'since', 'until'])
+      checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result', 'priority', 'due', 'ref', 'queue', 'at', 'owner', 'assignee', 'blocking', 'starred', 'role', 'since', 'until', 'q', 'before'])
       // Une session sans rôle n'a pas de fils : sa liste reste sur le poste.
       if (!S.role) {
-        for (const field of ['assignee', 'blocking', 'role', 'since', 'until']) if (e[field] !== undefined) throw new Error(`${field} : pour une session qui tient un rôle (/role <nom>).`)
+        for (const field of ['assignee', 'blocking', 'role', 'since', 'until', 'q', 'before']) if (e[field] !== undefined) throw new Error(`${field} : pour une session qui tient un rôle (/role <nom>).`)
         return { result: await todoTool($, params) }
       }
       return { result: await taskTool($, params) }
