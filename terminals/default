@@ -123,7 +123,9 @@ def restart(request):
 
 def terminal_command(script):
     if sys.platform == "darwin":
-        return ["osascript", "-e", f'tell application "Terminal" to do script {json.dumps(script)}']
+        # Le script passe en argument (argv du gestionnaire run), jamais écrit dans une chaîne AppleScript : un nom
+        # accentué ou des guillemets y arrivent tels quels.
+        return ["osascript", "-e", "on run argv", "-e", 'tell application "Terminal" to do script (item 1 of argv)', "-e", "end run", script]
     shell = ["bash", "-lc", script]
     if shutil.which("xdg-terminal-exec"):
         return ["xdg-terminal-exec", *shell]
