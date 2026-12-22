@@ -63,6 +63,17 @@ def tab_command(tab):
     return ["bash", "-lic", f"{tab['command']}; exec bash"]
 
 
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def start_dir(path):
+    """Le dossier passé à tmux par -c, où tmux développe les formats (« #{…} ») : chaque « # » doublé y reste un « # ».
+    Un dossier qui contient un caractère de contrôle est refusé."""
+    if CONTROL.search(path):
+        sys.exit("dossier refusé : il contient un caractère de contrôle")
+    return path.replace("#", "##")
+
+
 def session_name(name):
     """Un nom sage : lettres, chiffres, espace, - et _ (tmux refuse « . » et « : »)."""
     plain = "".join(c for c in unicodedata.normalize("NFKD", name or "") if not unicodedata.combining(c))
@@ -144,10 +155,10 @@ def open_tabs(request):
         if started(near["server"]) != near["started"]:
             sys.exit("le serveur tmux de la session voisine n'est plus là")
         socket = near["socket"]
-    names = []
-    for tab in tabs:
+    names, dirs = [], [start_dir(tab["cwd"]) for tab in tabs]
+    for tab, folder in zip(tabs, dirs):
         name = free_name(socket, session_name(tab.get("name")))
-        command = ["tmux", *(["-S", socket] if socket else []), "new-session", "-d", "-s", name, "-c", tab["cwd"], *tab_command(tab)]
+        command = ["tmux", *(["-S", socket] if socket else []), "new-session", "-d", "-s", name, "-c", folder, *tab_command(tab)]
         out = subprocess.run(detached(command), capture_output=True, text=True)
         if out.returncode != 0:
             sys.exit(out.stderr.strip() or "tmux new-session a échoué")
@@ -190,7 +201,7 @@ def restart(request):
     place = request["place"]
     if started(place["server"]) != place["started"]:
         sys.exit("le serveur tmux de cette session n'est plus là")
-    tmux(place["socket"], "respawn-pane", "-k", "-t", place.get("pane") or place["window"], "-c", request["cwd"], *tab_command(request))
+    tmux(place["socket"], "respawn-pane", "-k", "-t", place.get("pane") or place["window"], "-c", start_dir(request["cwd"]), *tab_command(request))
 
 
 def main():

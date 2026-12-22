@@ -79,8 +79,20 @@ def tab_command(tab):
     return ["bash", "-lic", f"{tab['command']}; exec bash"]
 
 
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def checked_dir(path):
+    """Un dossier sans caractère de contrôle : le fichier de session de kitty se lit ligne à ligne."""
+    if CONTROL.search(path):
+        sys.exit("dossier refusé : il contient un caractère de contrôle")
+    return path
+
+
 def open_tabs(request):
     near, tabs = request.get("near"), request["tabs"]
+    for tab in tabs:
+        checked_dir(tab["cwd"])
     if near:
         for tab in tabs:
             # --match désigne un onglet : celui qui tient la fenêtre de « near ».
@@ -116,7 +128,7 @@ def restart(request):
     l'ancienne (--var), puis l'ancienne fermée."""
     place = request["place"]
     kept = [one for name, value in user_vars(place["listen"], place["win"]).items() for one in ("--var", f"{name}={value}")]
-    kitty(place["listen"], "launch", "--type=window", "--match", f"window_id:{place['win']}", "--cwd", request["cwd"], *kept, *tab_command(request))
+    kitty(place["listen"], "launch", "--type=window", "--match", f"window_id:{place['win']}", "--cwd", checked_dir(request["cwd"]), *kept, *tab_command(request))
     kitty(place["listen"], "close-window", "--match", f"id:{place['win']}")
 
 
