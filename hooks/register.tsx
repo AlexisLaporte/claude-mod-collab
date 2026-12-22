@@ -813,7 +813,8 @@ async function pickRole($: any, pane: string, name: string) {
 }
 
 // Le choix d'un rôle, dans le panneau /role : les fiches du groupe
-// de la session et les transverses ; « tous les groupes » montre le reste.
+// de la session et les transverses ; « tous les groupes » montre le reste. Le nom d'un manager est en
+// couleur (suggestion : le rouge et l'orange disent l'urgence des tâches).
 async function rolePicker($: any, e: any, pane: string) {
   const { Box, Text, Input, Button } = $.ui.resolve(e)
   const typed = await read($, filter)
@@ -836,7 +837,7 @@ async function rolePicker($: any, e: any, pane: string) {
         onSubmit={(value: string) => void pickRole($, pane, exact ? exact.name : shown.length === 1 && !isNew ? shown[0]!.name : value)} />
       {shown.slice(0, room).map(one => (
         <Button key={`role:${one.path}`} plain onPress={() => pickRole($, pane, one.name)}>
-          {one.name}<Text dimColor>{one.isManager ? ' · manager' : ''}{one.group ? (isEvery || !focus ? ` · ${one.group}` : '') : ' · transverse'}{S.fiche?.path === one.path ? ' (actuel)' : ''}</Text>
+          {one.isManager ? <Text color="suggestion">{one.name}</Text> : one.name}<Text dimColor>{one.isManager ? ' · manager' : ''}{one.group ? (isEvery || !focus ? ` · ${one.group}` : '') : ' · transverse'}{S.fiche?.path === one.path ? ' (actuel)' : ''}</Text>
         </Button>
       ))}
       {shown.length > room && <Text dimColor>… {shown.length - room} autres : tape pour filtrer</Text>}
