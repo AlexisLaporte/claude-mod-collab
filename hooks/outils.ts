@@ -1,4 +1,5 @@
 import { forPerson, lineOf, readThreads } from './fils'
+import { historyText } from './historique'
 import { askedAfter } from './tasks'
 import { noteAskedContext } from './vues'
 import { managedRole } from './roles'
@@ -8,7 +9,7 @@ import { viewsOf } from './threads'
 import type { Header, Priority, Queue } from './threads'
 import { clip, key, plainText, since } from './util'
 import {
-  PERSON, ThreadRefused, changeThread, closeThread, isMaybeDone, isUnreachable, openThread, reopenThread, threadHeaders, writeThread, yahClosed, yahRemoteEntries, yahThreads,
+  PERSON, ThreadRefused, changeThread, closeThread, isMaybeDone, isUnreachable, openThread, reopenThread, threadHeaders, writeThread, yahRemoteEntries, yahThreads,
 } from './yah'
 import type { Change, Opening } from './yah'
 
@@ -270,19 +271,21 @@ export async function taskTool($: any, e: any): Promise<string> {
     only(e, 'get', ['id'])
     return readThreads($, [await idIn($, e.id, role)], true)
   }
+  // archive : l'historique où role a pris part (historyText), cherché par mots (q), entre deux jours,
+  // page par page (before, le repère que donne la page d'avant).
   if (action === 'archive') {
-    only(e, 'archive', ['role', 'since', 'until'])
+    only(e, 'archive', ['role', 'since', 'until', 'q', 'before'])
     const day = (raw: unknown, field: string) => {
       need(DAY.test(String(raw)), `${field} : une date AAAA-MM-JJ.`)
       return Date.parse(`${raw}T00:00:00`)
     }
-    const from = e.since === undefined ? (await $.clock.now()) - 7 * 86400000 : day(e.since, 'since')
-    const until = e.until === undefined ? undefined : day(e.until, 'until') + 86400000
-    const closed = await yahClosed($, role, from, until).catch(err => refusal(err, 'archive'))
-    if (!closed.length) return `Aucune demande close de « ${role} » sur cette période.`
-    const now = await $.clock.now()
-    return closed.map(one => `n° ${one.id} « ${clip(plainText(one.subject), SUBJECT_MAX)} » — ${one.status === 'faite' ? 'faite' : 'abandonnée'} ${since(one.closedAt ?? one.changedAt, now)}`
-      + `${one.result ? ` : ${clip(plainText(one.result).replace(/\s+/g, ' '), 300)}` : ''}`).join('\n')
+    const ask = {
+      q: e.q === undefined ? undefined : String(e.q).trim() || undefined,
+      since: e.since === undefined ? undefined : day(e.since, 'since'),
+      until: e.until === undefined ? undefined : day(e.until, 'until') + 86400000,
+      before: e.before === undefined ? undefined : String(e.before),
+    }
+    return historyText($, role, ask).catch(err => refusal(err, 'archive'))
   }
   const views = viewsOf(role, await threadHeaders($))
   if (action === 'create') {

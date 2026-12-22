@@ -1018,6 +1018,22 @@ export async function yahClosed($: any, assignee: string, since: number, until?:
   return reply.body.threads.filter(isHeader)
 }
 
+// L'historique (GET /history) : les demandes closes et les infos, du plus récent au plus ancien, chacune
+// avec son résultat (400 caractères au plus) ; yah n'y rend que ce à quoi le rôle de la session, ou un
+// rôle sous lui, a pris part. next : le repère de la page suivante (before), null à la fin.
+export type Finished = Header & { result: string | null }
+export type HistoryAsk = { q?: string; actor?: string; since?: number; until?: number; before?: string; limit?: number }
+export async function yahHistory($: any, ask: HistoryAsk): Promise<{ threads: Finished[]; next: string | null }> {
+  if ((await yahState($)) !== 'ready') throw new Error(`pas de client yah : ${Y.told || 'coupé'}`)
+  const query = Object.entries(ask).filter(([, value]) => value !== undefined && value !== '')
+    .map(([name, value]) => `${name}=${encodeURIComponent(String(value))}`).join('&')
+  const reply = await call($, 'GET', `/history${query ? `?${query}` : ''}`, { isSession: true, isForbiddenAnswer: true })
+  if (reply.status !== 200 || !Array.isArray(reply.body?.threads)) throw new Error(`yah ne rend pas l'historique (${reply.status}) : ${detailOf(reply)}`)
+  const next = reply.body.next
+  if (next !== null && typeof next !== 'string') throw new Error(`yah rend un repère de page illisible : ${clip(JSON.stringify(next), 60)}`)
+  return { threads: reply.body.threads.filter(isHeader), next }
+}
+
 // L'accusé de lecture d'un fil jusqu'à ce message, posé quand son corps vient d'entrer dans le contexte
 // (outil read). Une erreur est dite, sans retenir : le fil reste en Nouvelles, et sera relu.
 export async function yahThreadRead($: any, id: number, upTo: number, channel?: 'bandeau'): Promise<void> {
@@ -1101,10 +1117,20 @@ function deliveryPath() {
   return `${dir()}/remise.json`
 }
 
-// La page /boite du yah de ce poste, où la personne répond de partout.
-export function boitePage(): string {
+// Une page du site du yah de ce poste.
+function sitePage(path: string): string {
   if (!Y.config) throw new Error('pas de client yah')
-  return `${Y.config.url.replace(/\/+$/, '')}/boite`
+  return `${Y.config.url.replace(/\/+$/, '')}${path}`
+}
+
+// La page /boite, où la personne répond de partout.
+export function boitePage(): string {
+  return sitePage('/boite')
+}
+
+// Un échange entier sur la page /historique, trouvé par son numéro.
+export function historyPage(id: number): string {
+  return sitePage(`/historique?voir=tout&q=${id}`)
 }
 
 // Le réglage de remise et la pause, tels que yah les donne (seule la personne les change, sur /boite).

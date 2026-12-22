@@ -12,6 +12,7 @@ import { WAKE, defaultMaxOpen, threshold } from './wake'
 import { askTool, sendTool, taskTool, viewsText } from './outils'
 import { NO_ANSWER, bandAct, commentThread, noteCompacted, noteStart, noteTurnEnd, shortNumber } from './vues'
 import { etatText } from './etat'
+import { H, HISTORY_COMMAND, closeHistory, historyLines, moveHistory, openHistory, searchHistory, toggleExchange } from './historique'
 import { isStopping } from './open'
 import { machineName, writeEntry } from './registry'
 import { archiveRole, chooseRole, currentRoleText, ficheText, managedRole, moveRole, refreshFiche, rolesText, takeRole } from './roles'
@@ -33,7 +34,8 @@ import { URGENCY_COLOR, dayOf, marksText, stalledText, urgencyOf } from './urgen
 // Maj+E (E. Répondre) met le curseur dans le champ de réponse, dans la vue ; Maj+C (C. Annuler)
 // ferme ce qui est ouvert sans rien envoyer à la session (bandCancel).
 // Maj+T ou ctrl+x t déplie la liste des tâches au-dessus de l'invite (T.isUnfolded) : les quatre
-// files, titres seuls ; encore une fois, elle se replie.
+// files, titres seuls ; encore une fois, elle se replie. Depuis l'invite vide, ← → passe des files à
+// l'historique du rôle (historique.tsx) et retour.
 // Le bandeau ne montre en cadre que les questions et les informations (T.band) ; les demandes de la
 // personne dont la réponse a été recouverte (T.reread) y tiennent en une ligne grisée.
 const BAND_LINES = 2
@@ -300,9 +302,13 @@ async function toggleOverview($: any) {
 }
 
 // Maj+T, ctrl+x t : la liste au-dessus de l'invite se déplie (les quatre files, titres seuls) ou se replie.
+// Elle se déplie sur les files, ou sur l'historique, relu, si la session n'a pas de tâche.
 function toggleUnfolded($: any) {
   T.isUnfolded = !T.isUnfolded
   $.ui.invalidate('ui.render')
+  if (!T.isUnfolded) return
+  if (hasTasks() || !S.role) closeHistory($)
+  else void openHistory($)
 }
 
 // Une tâche dans l'une des quatre files : de quoi déplier la liste.
@@ -532,6 +538,11 @@ async function bandKey($: any, e: any, next: any, site: KeySite) {
     toggleUnfolded($)
     return {}
   }
+  const unfolded = await unfoldedAction($, e, site)
+  if (unfolded) {
+    await unfolded()
+    return {}
+  }
   const letter = bandLetter(e)
   if (letter) {
     const act = await letterAction($, letter, site)
@@ -561,6 +572,23 @@ async function bandKey($: any, e: any, next: any, site: KeySite) {
   if (!act) return next(e)
   await act()
   return {}
+}
+
+// Les touches de la liste dépliée, depuis l'invite vide ; undefined : la touche suit son cours. ← → passe
+// des files à l'historique et retour ; dans l'historique, ↑ ↓ choisit une ligne, Entrée ouvre ou replie
+// son échange, « / » écrit « /historique » dans l'invite (un clavier AZERTY le donne avec Maj).
+async function unfoldedAction($: any, e: any, site: KeySite): Promise<(() => Promise<unknown>) | undefined> {
+  if (!T.isUnfolded || site !== 'prompt' || e.ctrl || e.meta) return undefined
+  const isPlain = !e.shift
+  const act = e.key === 'right' && isPlain && !H.isShown && S.role ? () => openHistory($)
+    : e.key === 'left' && isPlain && H.isShown ? async () => closeHistory($)
+      : !H.isShown ? undefined
+        : (e.key === 'up' || e.key === 'down') && isPlain ? () => moveHistory($, e.key === 'up' ? -1 : 1)
+          : e.key === 'return' && isPlain ? () => toggleExchange($)
+            : e.key === '/' ? () => $.prompt.fill({ text: `/${HISTORY_COMMAND} ` })
+              : undefined
+  if (!act || (await $.prompt.read()).text.trim()) return undefined
+  return act
 }
 
 // Le compteur du bandeau : « T'attend », et la place de la tâche montrée s'il y en a plusieurs.
@@ -605,6 +633,28 @@ function unfoldedLines($: any, e: any, today: string) {
       list.length > UNFOLDED_SHOWN && <Text key={`unfold:${part.kind}:more`} dimColor>  +{list.length - UNFOLDED_SHOWN}</Text>,
     ]
   })
+}
+
+// En tête de la liste dépliée, ses vues : les quatre files avec leur nombre, puis « Historique » s'il y a
+// un rôle ; celle qui est montrée en gras ; le rôle à droite.
+function viewsLine($: any, e: any) {
+  const { Box, Text } = $.ui.resolve(e)
+  const files = TASK_PARTS.map(part => `${part.title} ${part.list().length}`).join(' · ')
+  return (
+    <Box key="unfold:views" flexDirection="row">
+      <Box flexGrow={1} flexShrink={1}>
+        <Text wrap="truncate-end"><Text bold={!H.isShown} dimColor={H.isShown}>{files}</Text>{S.role ? <Text dimColor> · </Text> : null}{S.role ? <Text bold={H.isShown} dimColor={!H.isShown}>Historique</Text> : null}</Text>
+      </Box>
+      {S.role ? <Box flexShrink={0}><Text dimColor>  {S.role}</Text></Box> : null}
+    </Box>
+  )
+}
+
+// Au pied de la liste dépliée, ses touches, depuis l'invite vide.
+function unfoldedHelp($: any, e: any) {
+  const { Text } = $.ui.resolve(e)
+  if (!S.role) return null
+  return <Text key="unfold:help" dimColor>{H.isShown ? '← → changer de vue · ↑ ↓ choisir · Entrée : ouvrir · / chercher' : '→ : l\'historique'}</Text>
 }
 
 // La ligne « à l'arrêt » : la session au repos, sa tâche en cours ouverte, sans rien attendre.
@@ -1184,6 +1234,7 @@ export const register: Register = (on, options) => {
     await $.command.register({ name: 'role', description: 'Cette session et son rôle : la fiche, le groupe, les consignes reçues, la mémoire ; /role <nom> pour prendre un rôle', argumentHint: '<nom>' })
     await $.command.register({ name: 'attend', description: `Vue d'ensemble : ce qui t'attend, avec un champ pour répondre, et les réponses à relire (aussi ${OVERVIEW_KEYS})` })
     await $.command.register({ name: 'taches', description: `Vue d'ensemble, sur les tâches de la session : chacune avec un champ pour la commenter (${TASKS_KEYS} : les déplier sous la conversation)` })
+    await $.command.register({ name: HISTORY_COMMAND, description: `Historique du rôle, dans la liste dépliée au-dessus de l'invite (${TASKS_KEYS}, puis →) : /${HISTORY_COMMAND} <mots> pour chercher`, argumentHint: '<mots>' })
     await $.command.register({ name: 'redemarrer', description: 'Redémarrer cette session avec sa conversation (un connecteur ou un réglage changé ne se voit qu\'après) : elle repart dans son onglet dès qu\'elle est au repos ; /redemarrer <profil> la relance sur ce profil, par claude-helper', argumentHint: '[profil]' })
     // Les noms des outils (WRITE_TOOL, ROLE_TOOL, TASK_TOOL, ASK_TOOL de state.ts) sont écrits ici en
     // toutes lettres : le contrôle du mod veut lire dans ce fichier ce que $.tool.register déclare.
@@ -1263,7 +1314,8 @@ export const register: Register = (on, options) => {
         + 'Ranger une Nouvelle, ou changer une place : move (queue, at). Un travail qui dure : découpe-le en tâches à toi (create), à l\'impératif et dans tes mots. '
         + 'Clore : update, status completed avec result (ce qui est fait, avec le commit ou le lien), ou dropped avec la raison ; une demande reçue, sa clôture arrive à son auteur ; la tienne chez un autre, dropped la retire. '
         + 'Passer à un autre rôle : update, assignee. Chaque message que la personne tape devient une demande en maintenant, close seule à la fin du tour qui y répond. '
-        + 'Un engagement suivi ailleurs (une issue) : ref. Une demande que tu suis pour une personne extérieure : owner (dans J\'attends). get lit un fil ; archive : tes demandes closes (since, until). '
+        + 'Un engagement suivi ailleurs (une issue) : ref. Une demande que tu suis pour une personne extérieure : owner (dans J\'attends). get lit un fil. '
+        + 'archive cherche dans ce qui est fini, demandes closes et infos, où ton rôle a pris part (q, since, until) ; sa réponse dit comment lire un échange entier et avoir la suite. '
         + 'Manager : role, pour un rôle sous toi. Ce que tu attends de la personne : l\'outil ' + ASK_TOOL + '. Une session sans rôle garde une liste sur son poste.',
       inputSchema: {
         type: 'object',
@@ -1284,8 +1336,10 @@ export const register: Register = (on, options) => {
           blocking: { type: 'boolean', description: 'update, ta demande chez un autre : tu ne peux plus avancer sans elle' },
           starred: { type: 'boolean', description: 'update : true en fait une priorité de la personne (★), seulement si elle vient de te le demander ; elle seule retire l\'étoile, sur le site' },
           role: { type: 'string', description: 'Manager : le rôle sous toi dont tu lis ou ranges les demandes ; absent, le tien' },
-          since: { type: 'string', description: 'archive : depuis ce jour, AAAA-MM-JJ (défaut : 7 jours)' },
+          q: { type: 'string', description: 'archive : des mots, cherchés dans le sujet, les messages et les noms des rôles ; un nombre : la fin d\'un numéro' },
+          since: { type: 'string', description: 'archive : depuis ce jour, AAAA-MM-JJ' },
           until: { type: 'string', description: 'archive : jusqu\'à ce jour compris, AAAA-MM-JJ' },
+          before: { type: 'string', description: 'archive : la suite, le repère que donne la page d\'avant' },
         },
       },
     })
@@ -1474,11 +1528,12 @@ export const register: Register = (on, options) => {
     const isRoleless = !S.fiche && (await roles($)).length > 0
     const task = T.band[T.bandAt]
     const isHidden = !!task && T.isBandHidden
-    if (!isRoleless && !task && !hasTasks() && !T.reread.length) return next(e)
+    if (!isRoleless && !task && !hasTasks() && !T.reread.length && !T.isUnfolded) return next(e)
     const { Box, Text } = $.ui.resolve(e)
     T.bandRequest = (e as any).requestId
     const text = task ? bandText(task) : undefined
-    const today = dayOf(await $.clock.now())
+    const now = await $.clock.now()
+    const today = dayOf(now)
     // Repliée : les MINE_SHOWN premières tâches en cours ; sans tâche en cours, celles de « plus tard »,
     // sous leur titre. Au-delà, leur nombre, et celles en rouge, pour qu'une urgente ne disparaisse pas
     // sous « +N » ; puis le nombre des autres files.
@@ -1494,12 +1549,14 @@ export const register: Register = (on, options) => {
     ].filter(Boolean)
     return (
       <Box flexDirection="column">
-        {hasTasks() && <Text dimColor>Ce que la session fait · {TASKS_KEY} : {T.isUnfolded ? 'replier' : 'tout voir'} · {OVERVIEW_KEY} : ouvrir</Text>}
+        {(hasTasks() || T.isUnfolded) && <Text dimColor>Ce que la session fait · {TASKS_KEY} : {T.isUnfolded ? 'replier' : 'tout voir'} · {OVERVIEW_KEY} : ouvrir</Text>}
+        {T.isUnfolded && viewsLine($, e)}
         {stalledLine($, e)}
         {isLaterShown && <Text dimColor>Rien en cours · plus tard ({T.later.length})</Text>}
-        {T.isUnfolded ? unfoldedLines($, e, today) : shown.slice(0, MINE_SHOWN).map((one, at) => (
+        {T.isUnfolded ? (H.isShown ? historyLines($, e, now) : unfoldedLines($, e, today)) : shown.slice(0, MINE_SHOWN).map((one, at) => (
           <Text key={`folded:${one.id}`} wrap="truncate-end"><Text dimColor>{isLaterShown ? ' ' : at ? '○' : '◐'} </Text>{numberOf($, e, one.id)} {taskMarks($, e, one, today)}<Text dimColor>{clip(one.subject, 150)}</Text></Text>
         ))}
+        {T.isUnfolded && unfoldedHelp($, e)}
         {others.length > 0 && (
           <Text>
             <Text dimColor>  {others.join(' · ')}</Text>
@@ -1532,8 +1589,9 @@ export const register: Register = (on, options) => {
       if (opened.isPlaced) return { text: S.fiche ? 'Fiche du rôle ouverte (Échap pour fermer).' : 'Choisis ou tape un rôle (Échap pour fermer).', isTextDisplayOnly: true }
       return { text: S.fiche ? currentRoleText() : `Pas de rôle.\n\n${await rolesText($)}`, isTextDisplayOnly: true }
     }
-    const text = await chooseRole($, asked)
-    return S.fiche && key(S.fiche.name) === key(asked) ? { text, context: [ficheText()] } : { text }
+    // La fiche du rôle pris arrive par les consignes, relues à la requête suivante (askContext) : la
+    // réponse de la commande ne la redonne pas.
+    return { text: await chooseRole($, asked) }
   })
 
   // « /role h… » : les noms connus, espaces compris.
@@ -1568,6 +1626,15 @@ export const register: Register = (on, options) => {
 
   // /redemarrer : la session repart dans son onglet, avec sa conversation (restart.ts).
   on('command.run', { command: 'redemarrer' }, async ($, e) => ({ text: await restart($, e.args.trim()), isTextDisplayOnly: true }))
+
+  // /historique <mots> : la liste se déplie sur l'historique du rôle, qui cherche ces mots (sans mots : tout).
+  on('command.run', { command: HISTORY_COMMAND }, async ($, e) => {
+    if (!S.role) return { text: 'Pas de rôle, pas d\'historique : /role pour en prendre un.', isTextDisplayOnly: true }
+    const words = e.args.trim()
+    T.isUnfolded = true
+    await searchHistory($, words)
+    return { text: `${words ? `Historique : « ${words} »` : 'Historique du rôle'}, au-dessus de l'invite (${TASKS_KEY} pour le replier).`, isTextDisplayOnly: true }
+  })
 
   // /taches : la vue d'ensemble, sur la première tâche de la session.
   on('command.run', { command: 'taches' }, async ($) => {

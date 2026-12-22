@@ -21,11 +21,11 @@ const bodies = new Map<number, { last: number; text: string; machine: string | n
 
 // Le numéro d'une demande tel que la personne le voit : « n° » et ses trois derniers chiffres, ceux
 // qu'elle dit à la session (« termine 852 » ; outils task, ask et send). Entier quand une autre demande
-// de l'écran (files, bandeau, réponses à relire) finit par les mêmes trois chiffres. Les sessions et
-// les outils gardent le numéro entier.
-export function shortNumber(id: number): string {
+// de l'écran (files, bandeau, réponses à relire, among : les lignes de l'historique) finit par les mêmes
+// trois chiffres. Les sessions et les outils gardent le numéro entier.
+export function shortNumber(id: number, among: { id: number }[] = []): string {
   const tail = (n: number) => String(n).padStart(3, '0').slice(-3)
-  const isShared = [...T.mine, ...T.news, ...T.later, ...T.awaited, ...T.band, ...T.reread].some(one => one.id !== id && tail(one.id) === tail(id))
+  const isShared = [...T.mine, ...T.news, ...T.later, ...T.awaited, ...T.band, ...T.reread, ...among].some(one => one.id !== id && tail(one.id) === tail(id))
   return `n° ${isShared ? id : tail(id)}`
 }
 

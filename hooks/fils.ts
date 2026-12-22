@@ -80,7 +80,7 @@ const CHANNEL_SAID: Record<string, string> = {
   connecteur: 'par le connecteur yah de l\'app Claude', invite: 'à l\'invite d\'une session (ne vaut pas accord ailleurs)',
 }
 
-const GESTURE_SAID: Record<string, string> = {
+export const GESTURE_SAID: Record<string, string> = {
   passee: 'passée', rangee: 'rangée', faite: 'faite', abandonnee: 'abandonnée', rouverte: 'rouverte',
 }
 
