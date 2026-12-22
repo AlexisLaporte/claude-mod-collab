@@ -174,7 +174,7 @@ export async function chooseRole($: any, asked: string): Promise<string> {
   if (!role && (await archivedNamed($, name))) return `Le rôle « ${name} » est archivé : rien n'est changé.`
   const reserved = await roleReservedElsewhere($, role ?? name, found?.group)
   if (reserved) return `Le rôle « ${role ?? name} » est d'un groupe réservé à la machine ${reserved} : il ne se prend que là-bas ; rien n'est changé.`
-  // L'organigramme du groupe décide seul des rôles qui existent (décision d'Alexis du 21/12) : yah le tire
+  // L'organigramme du groupe décide seul des rôles qui existent : yah le tire
   // du manager de chaque rôle ; un rôle qui n'y est pas encore attend le prochain relevé.
   if (found?.isOutOfTree) return `Le rôle « ${found.name} » n'est pas encore dans l'organigramme du groupe « ${found.group} » que cette machine a relevé : réessaie dans une minute ; s'il n'y vient pas, donne-lui son manager (outil ${ROLE_TOOL}, move « ${found.name} », manager) ; rien n'est changé.`
   if (role) {

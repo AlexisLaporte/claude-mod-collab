@@ -256,7 +256,7 @@ export async function commentThread($: any, id: number, text: string) {
 const opened = atom({ plugin: 'yah', key: 'opened' } as const, false as boolean, { shape: 'opened-1' })
 const R: { isDue: boolean; isLineOut: boolean; star: StarState } = { isDue: false, isLineOut: false, star: { phase: 'idle' } }
 
-// Le rappel des étoilées (décision d'Alexis, n° 119880) : « elle lui est rappelée à chaque fin de tour
+// Le rappel des étoilées : « elle lui est rappelée à chaque fin de tour
 // jusqu'à ce qu'elle soit finie ». Après la fin d'un tour venu d'ailleurs (la personne, un message),
 // armé ; il part STAR_DELAY_MS plus tard si la session est toujours au repos : la personne qui répond
 // à la session a le temps de taper, et son tour réarme. Le tour lancé par le rappel n'en lance pas

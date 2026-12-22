@@ -1340,8 +1340,7 @@ export const register: Register = (on, options) => {
   })
 
 
-  // Les outils du mod, sous son nom. Une session ouverte sous l'ancien nom (« collab ») garde ses
-  // outils mcp__collab__* et l'ancien dossier du mod jusqu'à son redémarrage : ce code-ci n'y tourne pas.
+  // Les outils du mod, sous son nom.
   on('tool.run', { tool: 'mcp__yah__send' as any }, async ($, e: any) => runTool($, e, 'send'))
   on('tool.run', { tool: 'mcp__yah__task' as any }, async ($, e: any) => runTool($, e, 'task'))
   on('tool.run', { tool: 'mcp__yah__ask' as any }, async ($, e: any) => runTool($, e, 'ask'))

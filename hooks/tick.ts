@@ -1,7 +1,6 @@
 import { measureMemory } from './memory'
 import { refreshDirectory } from './directory'
 import { adoptSession, nameAfterRole, retryForkRole, syncGroup } from './identity'
-import { drainWaiting, leftoverList } from './drain'
 import { chime } from './chime'
 import { followState, wakeMarkPath, writeEntry } from './registry'
 import { refreshLink } from './link'
@@ -9,12 +8,12 @@ import { screensBeat } from './screens'
 import { refreshFiche } from './roles'
 import { S } from './state'
 import { showStatus } from './status'
-import { refreshTasks, taskOwner, tasksPath } from './tasks'
+import { refreshTasks } from './tasks'
 import { terminal, where } from './terminal'
 import { CHUNK, lastTitle } from './util'
 import { deliverLine, fetchBandBodies, replayBand } from './vues'
 import { wakeForThreads } from './wake'
-import { roleTasksPath, threadsReady, yahBeat } from './yah'
+import { yahBeat } from './yah'
 
 // ---------- Battement ----------
 
@@ -104,9 +103,6 @@ async function tickSteps($: any) {
   await showStatus($)
   await step($, 'refreshTasks')
   await refreshTasks($)
-  await step($, 'drainWaiting')
-  // Ce que le mod d'attente a gardé part sur les fils, une fois ; une erreur ne retient pas le reste.
-  await drainOnce($).catch((err: any) => tellOnce($, `yah, vidage de ce qui était gardé : ${err?.message ?? err}`))
   await step($, 'fetchBandBodies')
   await fetchBandBodies($).catch((err: any) => tellOnce($, `yah, bandeau : ${err?.message ?? err}`))
   await step($, 'replayBand')
@@ -122,21 +118,6 @@ async function tickSteps($: any) {
   // yah : le travail réseau part à côté, sans retenir le battement.
   await step($, 'yah')
   if (await yahBeat($, now)) screensBeat($, now)
-}
-
-// Le vidage de ce que le mod d'attente a gardé : à chaque battement jusqu'à ce qu'il aboutisse (yah
-// injoignable, il reprend au suivant). La liste du rôle attend que les fils soient relevés sur le poste :
-// sans eux, ses écarts ne retrouveraient pas leur fil.
-let isDrained = false
-async function drainOnce($: any) {
-  if (isDrained || !S.isStarted || S.isOneShot) return
-  const isReady = await threadsReady($)
-  // La liste du rôle attend que les fils soient relevés, et qu'aucun tour ne soit en cours : elle est
-  // réécrite, et le tour y note ses demandes tapées.
-  const isListTime = !!S.role && isReady && !S.busy
-  const lists = isListTime ? await leftoverList($, S.role!, tasksPath(taskOwner()), roleTasksPath(S.role!)) : undefined
-  if (!(await drainWaiting($, lists))) return
-  if (!S.role || isListTime) isDrained = true
 }
 
 // Rouverte par un réveil (le marqueur posé par wake.ts, avec l'heure du réveil) : elle se refermera seule

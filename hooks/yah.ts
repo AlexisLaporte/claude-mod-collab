@@ -1,9 +1,8 @@
-import { atom, read, update } from 'claude-code'
 import { MACHINE, SHORT, SID, entries, isAlive, isWaiting, readEntry, saneRemote } from './registry'
 import { GROUP, TRANSVERSE, actorRows, adoptedGroups, relevePath } from './store'
 import type { ActorRow, Feed, ProjectRow, Releve, Text } from './store'
 import { S } from './state'
-import type { Entry, Join, MailKind, Place } from './state'
+import type { Entry, Join, Place } from './state'
 import { key, plainText, readJson, writeAtomic } from './util'
 import { MOD_VERSION, diskMod, isNewer, loadedMod } from './version'
 import { PERSON, isLive } from './threads'
@@ -38,8 +37,8 @@ import { LINK } from './link'
 // Chaque geste sur un fil (ouvrir, écrire, ranger, passer, clore, rouvrir, lire) part de la session qui
 // le fait, sous son rôle, avec une Idempotency-Key, et rend l'en-tête du fil, porté aussitôt dans le
 // cache ; yah injoignable, rien ne part et l'outil le dit. Les corps ne se lisent qu'à la demande
-// (GET /threads?ids). Ce que le mod d'attente (0.77) a gardé pendant la bascule est vidé une fois sur
-// les fils (drain.ts) ; ses reflets dans yah/file disent ce qu'une session fermée a perdu.
+// (GET /threads?ids). Une réponse de la personne au bandeau que yah n'a pas encore reçue est gardée par
+// sa session ; son reflet dans yah/file dit ce qu'une session fermée a perdu.
 //
 // Le réseau ne retient jamais un battement ni un tour : chaque échange part à côté, attend au plus
 // TIMEOUT_MS, et reprend RETRY_MS plus tard ; les erreurs vont, une fois chacune, au journal du poste,
@@ -76,7 +75,6 @@ const MAX_SESSIONS = 200
 const MAX_RENDERS = 8
 // Le dossier de travail d'une session, publié dans yah.
 const CWD_MAX = 1024
-// Ce que yah admet au plus, par session publiée : lettres en attente, tâches de chaque sorte.
 // Ce que yah admet au plus, en octets UTF-8 : le seul texte d'une lettre, le corps d'un texte.
 const MAX_TEXT = 256 * 1024
 // Une page de relève, en éléments ; yah en rend aussi 2 Mio au plus, et dit more: true s'il en reste.
@@ -138,8 +136,6 @@ export function isMaybeDone(err: unknown): boolean {
 
 // Le cycle s'arrête (durée dépassée, verrou repris) : la suite au prochain.
 class Stop extends Error {}
-
-// Un chemin qui mène hors de son dossier : rien n'y est écrit.
 
 // L'état du client dans cette session ; repart vide à un rechargement du mod.
 const Y = {
@@ -883,38 +879,9 @@ const SUBJECT_MAX = 120
 // L'adresse de la personne, et l'expéditrice de ce qu'elle écrit (définie avec les fils).
 export { PERSON }
 
-// Une lettre telle que la session l'écrivait avant les fils (le mod d'attente, 0.77) : drain.ts la vide sur les fils.
-export type Outgoing = { kind: MailKind; subject: string; to?: string; text?: string; options?: string[]; replyTo?: number; choice?: number; about?: string }
-// Une lettre que le mod d'attente a gardée dans la file de la session : sa clé (celle de son envoi), son
-// corps, la session qui l'a écrite ; le lien vers une tâche d'alors ne sert plus.
-export type Queued = { key: string; body: Outgoing & { fromName?: string }; at: number; sid: string; where: string; link?: { owner: string; task: number; createdAt?: number } }
-
-// La file d'une session vit dans son propre état, qu'aucune autre session n'atteint : le mod des fils la
-// vide sur les fils (drain.ts), une fois. Le fichier de la file n'en est que le reflet, pour dire ce
-// qu'une session fermée avant le vidage laisse.
-const outbox = atom({ plugin: 'yah', key: 'outbox' } as const, [] as Queued[], { shape: 'outbox-1' })
-
-// Ce que la session n'a pas pu écrire depuis que yah est passé aux fils, hors des lettres (gardées dans
-// sa file) : les réponses et fermetures de la personne dans le bandeau, qui ne passent jamais par la
-// file (elles ne partent qu'en son nom), et les gestes de la session sur un message (lu, fermé,
-// retiré). Gardés dans l'état de la session, qu'aucune autre n'atteint ; le mod des fils les vide sur
-// les nouvelles routes, une réponse de la personne seulement si sa question est encore ouverte.
-export type Kept = { key: string; at: number; sid: string } & (
-  | { kind: 'answer'; body: Outgoing; channel: 'bandeau' }
-  | { kind: 'gesture'; id: number; gesture: 'read' | 'close' | 'withdraw'; channel?: 'bandeau' })
-const kept = atom({ plugin: 'yah', key: 'kept' } as const, [] as Kept[], { shape: 'kept-1' })
-
-// Ce que le mod d'attente a gardé dans l'état de la session, pour le vidage sur les fils (drain.ts).
-export async function keptItems($: any): Promise<{ letters: Queued[]; kept: Kept[] }> {
-  return { letters: await read($, outbox), kept: await read($, kept) }
-}
-export async function forgetLetter($: any, one: Queued) {
-  await forget($, one)
-}
-export async function forgetKept($: any, one: Kept) {
-  await update($, kept, (list: Kept[]) => list.filter(item => item.key !== one.key))
-  await $.fs.remove(`${queueDir()}/${one.at}-${one.key}.json`).catch(() => undefined)
-}
+// Le reflet, sur le poste, d'une réponse de la personne au bandeau que sa session garde tant que yah
+// ne l'a pas reçue (vues.ts) : si la session se ferme avant, la session du bail dit ce qui est perdu.
+type Reflected = { key: string; at: number; sid: string; where: string; body: { subject: string } }
 
 // Le reflet d'un geste gardé dans l'état d'une session (une réponse de la personne au bandeau) : jamais
 // envoyé d'ici ; si la session se ferme avant de l'envoyer, la session du bail dit ce qui est perdu
@@ -925,15 +892,6 @@ export async function reflect($: any, one: { key: string; at: number; where: str
 
 export async function unreflect($: any, one: { key: string; at: number }) {
   await $.fs.remove(`${queueDir()}/${one.at}-${one.key}.json`).catch(() => undefined)
-}
-
-function queuedPath(one: Queued) {
-  return `${queueDir()}/${one.at}-${one.key}.json`
-}
-
-async function forget($: any, one: Queued) {
-  await update($, outbox, (list: Queued[]) => list.filter(item => item.key !== one.key))
-  await $.fs.remove(queuedPath(one)).catch(() => undefined)
 }
 
 function queueDir() {
@@ -958,7 +916,7 @@ async function sweepQueue($: any, now: number) {
   const names = (await $.fs.list(queueDir())).filter((one: any) => one.kind === 'file' && one.name.endsWith('.json')).map((one: any) => one.name).sort()
   for (const name of names) {
     const path = `${queueDir()}/${name}`
-    const one: Queued | undefined = await readJson($, path)
+    const one: Reflected | undefined = await readJson($, path)
     if (!one || typeof one.sid !== 'string' || !SID.test(one.sid) || typeof one.at !== 'number' || typeof one.body?.subject !== 'string') {
       await alert($, `fichier inattendu dans la file (${path}) : rien n'en part, mis de côté.`)
       await $.process.run(['mv', '-f', path, `${path}.illisible`])
@@ -970,10 +928,6 @@ async function sweepQueue($: any, now: number) {
     await alert($, `message pour ${clip(one.where, 120)} (« ${clip(one.body.subject, SUBJECT_MAX)} ») resté en file quand sa session s'est fermée, sans joindre yah : jamais parti.`)
     await $.fs.remove(path)
   }
-}
-
-export function roleTasksPath(role: string) {
-  return `${dir()}/taches/${encodeURIComponent(key(role))}.json`
 }
 
 // ---------- Fils ----------
@@ -1034,13 +988,6 @@ async function noteHeader($: any, header: Header) {
   if (known && known.seq >= header.seq) return
   const others = saved.threads.filter(one => one.id !== header.id)
   await writeAtomic($, threadsPath(), JSON.stringify({ ...saved, threads: isLive(header) ? [...others, header] : others }))
-}
-
-// Les fils ont-ils été relevés sur ce poste (au moins une relève complète) ?
-export async function threadsReady($: any): Promise<boolean> {
-  if (!Y.config) return false
-  const saved: ThreadsCache | undefined = await readJson($, threadsPath())
-  return saved?.source === source() && Number.isSafeInteger(saved.fullAt)
 }
 
 // Les en-têtes relevés sur ce poste (vide tant que la session du bail n'a rien relevé).
@@ -1314,7 +1261,7 @@ async function readyClient($: any) {
 // ---------- Dossier de travail ----------
 // Un groupe adopté peut avoir un dossier de travail (folder dans yah) : le mod y écrit seulement
 // .claude/session.json, qui dit à une session de quel groupe elle est. Les fichiers de Claude Code
-// (CLAUDE.md, .mcp.json) ne sont pas les siens : il ne les lit ni ne les écrit (décision d'Alexis du 21/12).
+// (CLAUDE.md, .mcp.json) ne sont pas les siens : il ne les lit ni ne les écrit.
 
 // Le dossier de travail d'un groupe : un chemin sous le dossier des projets (isWorkDir), tel qu'il
 // s'écrit et là où il mène, comparé au chemin réel du dossier des projets ; il doit exister ici, il

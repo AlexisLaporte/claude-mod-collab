@@ -27,6 +27,19 @@ const CONTEXT_MAX = 4000
 export const MINE_SHOWN = 5
 // Un message plus court (« ok », « go ») n'est pas une demande.
 const REQUEST_MIN = 20
+const TITLE_MAX = 120
+
+// Le titre d'une demande tapée : la première ligne du texte de la personne, hors des blocs collés
+// (<pasted_content …> … </pasted_content …>) ; un message fait seulement de texte collé prend la
+// première ligne utile de ce texte.
+const PASTED = /<pasted_content\b[^>]*>([\s\S]*?)<\/pasted_content\b[^>]*>/g
+const PASTED_TAG = /^<\/?pasted_content\b[^>]*>$/
+export function typedTitle(text: string): string {
+  const firstLine = (part: string) => part.split('\n').map(line => line.trim()).find(line => line && !PASTED_TAG.test(line))
+  const own = firstLine(text.replace(PASTED, '\n'))
+  const line = own ?? firstLine([...text.matchAll(PASTED)].map(match => match[1]).join('\n')) ?? ''
+  return line.length > TITLE_MAX ? `${line.slice(0, TITLE_MAX - 1)}…` : line
+}
 const TASK_STATE: Record<TaskStatus, string> = {
   pending: 'à faire', to_read: 'à lire', to_you: 'à toi', completed: 'fait', dropped: 'abandonné',
 }
@@ -297,9 +310,9 @@ export async function personSays($: any, text: string, turnAt: number) {
   list.unseen = undefined
   const clean = text.trim()
   if (clean.length >= REQUEST_MIN) {
-    const first = clean.split('\n')[0]!
-    const task: Task = { id: list.next++, subject: first.length > 120 ? `${first.slice(0, 119)}…` : first,
-      description: clean.length > first.length ? clean.slice(0, 2000) : undefined, status: 'pending', by: 'la personne', isRequest: true,
+    const subject = typedTitle(clean)
+    const task: Task = { id: list.next++, subject,
+      description: clean !== subject ? clean.slice(0, 2000) : undefined, status: 'pending', by: 'la personne', isRequest: true,
       turnAt, createdAt: now, updatedAt: now }
     list.tasks.push(task)
     T.turnRequest = task.id
@@ -376,9 +389,8 @@ export async function turnEnds($: any, answer: string) {
 // part de son texte, elle est à lui : elle repasse à faire, rattachée à ce tour (turnAt), et sa fin
 // lui donnera sa vraie réponse. Restée à faire (le tour d'avant interrompu ou muet), elle lui est rattachée aussi.
 export async function turnTakes($: any, text: string, turnAt: number): Promise<boolean> {
-  const first = text.trim().split('\n')[0] ?? ''
   if (text.trim().length < REQUEST_MIN) return false
-  const subject = first.length > 120 ? `${first.slice(0, 119)}…` : first
+  const subject = typedTitle(text)
   const now = await $.clock.now()
   const list = await readTasks($)
   const task = [...list.tasks].reverse().find(one => one.isRequest && one.subject === subject &&

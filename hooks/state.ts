@@ -54,7 +54,7 @@ export type Chantier = { path: string; text: string; signature: string }
 // L'annuaire injecté : les rôles du groupe de la session (sans état, qui change
 // sans cesse et ferait renvoyer le texte). '' sans groupe de fiches.
 export type Directory = { path: string; text: string; signature: string }
-// La tâche en cours n'a pas de statut à elle : c'est la première de la file now (décision d'Alexis du 21/12).
+// La tâche en cours n'a pas de statut à elle : c'est la première de la file now.
 export type TaskStatus = 'pending' | 'to_read' | 'to_you' | 'completed' | 'dropped'
 export type Task = {
   id: number; subject: string; description?: string; status: TaskStatus; by: string; isRequest?: boolean
@@ -95,9 +95,6 @@ export type TaskPriority = (typeof PRIORITIES)[number]
 // now, later : les files ordonnées des tâches à faire sans porteur, chacune dans une seule ; now se
 // fait dans l'ordre, sa première est en cours ; later attend un geste qui la passe en now.
 export type TaskList = { next: number; tasks: Task[]; unseen?: number[]; now: number[]; later: number[] }
-// Les sortes de l'ancien courrier, que le mod d'attente a pu garder (drain.ts les vide sur les fils).
-export const MAIL_KINDS = ['tache', 'bloque', 'fait', 'info', 'question', 'reponse'] as const
-export type MailKind = typeof MAIL_KINDS[number]
 // La ligne sous l'invite (status.tsx).
 export type Status = { role?: string; group?: string; warn?: string; memory?: string; mail?: string; mod?: string }
 
