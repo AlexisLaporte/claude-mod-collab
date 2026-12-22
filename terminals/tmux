@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Adaptateur de terminal du mod « collab », pour tmux : une machine sans écran.
 
-Même contrat que terminals/kitty (where, close, open ; voir son en-tête). Une
+Même contrat que terminals/kitty (where, close, open, screen ; voir son en-tête). Une
 session tmux par session Claude Code, nommée d'après son rôle (« name » de
 chaque onglet demandé) : le gestionnaire de sessions de vps-0 en fait un
 onglet kitty chacune. Un nom ne garde que lettres, chiffres, espace, - et _
@@ -21,6 +21,8 @@ onglet kitty chacune. Un nom ne garde que lettres, chiffres, espace, - et _
           défaut), ajoute à son fichier a-ouvrir une ligne par session ouverte,
           son nom tmux : un veilleur sur la machine de la personne en ouvre
           l'onglet. Le dossier absent, rien n'est écrit.
+  screen  le texte visible du volet tmux de la session (capture-pane -p, sans
+          couleurs) ; sa fenêtre, pour une place notée avant que « pane » y soit.
 """
 import json
 import os
@@ -99,7 +101,7 @@ def where():
     socket, server = value.split(",")[:2]
     session, window, index, attached, name = tmux(socket, "display-message", "-p", "-t", pane, "#{session_id}\t#{window_id}\t#{window_index}\t#{session_attached}\t#{session_name}").strip().split("\t")
     start = started(server)
-    place = {"socket": socket, "server": server, "started": start, "session": session, "window": window}
+    place = {"socket": socket, "server": server, "started": start, "session": session, "window": window, "pane": pane}
     # Visible : un client tmux est attaché à sa session (un onglet de Kitty VPS, par exemple).
     # join : comment la rejoindre sur la machine (tmux attach -t <nom>), publié dans yah.
     # renders : les machines de rendu des clients attachés (YAH_RENDU de chacun, « ? » sans elle).
@@ -111,6 +113,12 @@ def close(place):
     if started(place["server"]) != place["started"]:
         sys.exit("le serveur tmux de cette session n'est plus là")
     tmux(place["socket"], "kill-window", "-t", place["window"])
+
+
+def screen(place):
+    if started(place["server"]) != place["started"]:
+        sys.exit("le serveur tmux de cette session n'est plus là")
+    sys.stdout.write(tmux(place["socket"], "capture-pane", "-p", "-t", place.get("pane") or place["window"]))
 
 
 def detached(command):
@@ -161,8 +169,10 @@ def main():
         close(json.load(sys.stdin))
     elif command == "open":
         open_tabs(json.load(sys.stdin))
+    elif command == "screen":
+        screen(json.load(sys.stdin))
     else:
-        sys.exit(f"usage : {sys.argv[0]} where | close | open (JSON sur l'entrée)")
+        sys.exit(f"usage : {sys.argv[0]} where | close | open | screen (JSON sur l'entrée)")
 
 
 if __name__ == "__main__":

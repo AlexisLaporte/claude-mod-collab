@@ -12,6 +12,7 @@ import { moveTasksToRole, refreshTasks } from './tasks'
 import { key } from './util'
 import { roleReservedElsewhere } from './yah'
 import { askContext } from './context'
+import { modelFor } from './models'
 
 // ---------- Rôles ----------
 // Prendre, créer, archiver un rôle ; la fiche de la session. Les fiches vivent dans yah (cards.ts).
@@ -138,9 +139,11 @@ function newGroupOf(all: Role[]): string {
 }
 
 // La forme d'une fiche neuve : le gabarit et des exemples.
-function howToWrite(all: Role[], name: string, group: string) {
+async function howToWrite($: any, all: Role[], name: string, group: string) {
+  const model = await modelFor($, name)
+  const modelSaid = model ? `, lis d'abord le modèle « ${model} » que yah propose (outil ${ROLE_TOOL}, model « ${model} ») et adapte-le au projet` : ''
   return `d'après ce gabarit (${TEMPLATE_RULES}) :\n\n${TEMPLATE}\n\n` +
-    `N'ajoute pas de rubrique au gabarit${examplesText(examplesFor(all, name, group === TRANSVERSE ? undefined : group))}.`
+    `N'ajoute pas de rubrique au gabarit${modelSaid}${examplesText(examplesFor(all, name, group === TRANSVERSE ? undefined : group))}.`
 }
 
 // L'appel qui crée le rôle dans yah, avec sa fiche et son manager.
@@ -154,7 +157,7 @@ async function createRole($: any, name: string) {
   const group = newGroupOf(all)
   S.creating = name
   await $.prompt.submit({
-    text: `Rédige avec moi la fiche de rôle « ${name} » de cette session, ${howToWrite(all, name, group)}\n\n` +
+    text: `Rédige avec moi la fiche de rôle « ${name} » de cette session, ${await howToWrite($, all, name, group)}\n\n` +
       `Pose-moi d'abord tes questions (rôle, périmètre, hors périmètre, superviseur, accords), puis montre-moi le texte. ${howToSave(name, group, 'mon accord')}`,
   })
 }
@@ -232,7 +235,7 @@ export async function takeRole($: any, asked: string): Promise<string> {
   if (reserved) throw new Error(`Le rôle « ${role?.name ?? name} » est d'un groupe réservé à la machine ${reserved} : il ne se prend que là-bas.`)
   if (!role) {
     const group = newGroupOf(all)
-    throw new Error(`Pas de fiche « ${name} ». Rédige-la avec la personne, ${howToWrite(all, name, group)}\n\n${howToSave(name, group, 'son accord')} Puis rappelle cet outil avec name « ${name} ».`)
+    throw new Error(`Pas de fiche « ${name} ». Rédige-la avec la personne, ${await howToWrite($, all, name, group)}\n\n${howToSave(name, group, 'son accord')} Puis rappelle cet outil avec name « ${name} ».`)
   }
   if (S.fiche && S.fiche.path === role.path) return `Rôle « ${role.name} » déjà en place.`
   if (S.fiche) {

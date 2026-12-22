@@ -15,6 +15,10 @@ tout adaptateur (variable SESSION_TERMINAL pour en donner un autre) :
           donné, sinon dans une nouvelle fenêtre (nommée « title »). Peut écrire
           où, en une ligne pour la personne (« dans la session tmux … ») ; rien :
           le mod dit lui-même près de quelle session.
+  screen  Lit un « place » sur l'entrée : écrit le texte visible de sa fenêtre,
+          en texte brut, sans couleurs. Lecture seule : aucune touche n'est
+          envoyée. Rien n'est écrit ailleurs que sur la sortie. Un terminal
+          qui ne sait pas le faire sort en erreur, en le disant.
 
 Code de sortie non nul + message sur stderr en cas d'échec.
 kitty doit avoir allow_remote_control et listen_on.
@@ -29,7 +33,10 @@ import time
 
 
 def kitty(listen, *args, timeout=5):
-    out = subprocess.run(["kitty", "@", "--to", listen, *args], capture_output=True, text=True, timeout=timeout)
+    try:
+        out = subprocess.run(["kitty", "@", "--to", listen, *args], capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        sys.exit("kitty n'est pas installé sur cette machine")
     if out.returncode != 0:
         sys.exit(out.stderr.strip() or f"kitty @ {args[0]} a échoué")
     return out.stdout
@@ -96,8 +103,11 @@ def main():
         kitty(place["listen"], "close-window", "--match", f"id:{place['win']}")
     elif command == "open":
         open_tabs(json.load(sys.stdin))
+    elif command == "screen":
+        place = json.load(sys.stdin)
+        sys.stdout.write(kitty(place["listen"], "get-text", "--match", f"id:{place['win']}"))
     else:
-        sys.exit(f"usage : {sys.argv[0]} where | close | open (JSON sur l'entrée)")
+        sys.exit(f"usage : {sys.argv[0]} where | close | open | screen (JSON sur l'entrée)")
 
 
 if __name__ == "__main__":

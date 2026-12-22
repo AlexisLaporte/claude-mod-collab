@@ -32,6 +32,8 @@ export type Entry = {
   // l'attendent, ses tâches, les sujets de celles en cours. Ici, on les lit sur le disque.
   // La version du mod qu'elle a chargée.
   mod?: string
+  // Son adresse dans Claude pour le pilotage à distance (https://claude.ai/code/session_…), à ce moment.
+  link?: string
 }
 // Les tâches d'une session, comptées : celles qu'elle a en cours, à faire, et ce qui attend la personne.
 // group : le groupe où yah tient la fiche ; '' pour un rôle transverse (groupe « _ » de yah).
@@ -116,6 +118,9 @@ export const S: {
   term?: Place; termAt: number; busy: boolean; pendingName?: string; creating?: string; isOneShot?: boolean
   askingSince?: number; doneAt?: number; renameAt?: number; isMailTurn?: boolean; wokenAt?: number; lastTurnAt?: number; wakeScanAt?: number; mailText?: string
   isBackground?: boolean; pid?: number
+  // Le dossier de configuration réel de Claude Code pour cette session (CLAUDE_CONFIG_DIR, sinon ~/.claude),
+  // et son adresse de pilotage à distance du moment (link.ts).
+  configDir?: string; link?: string
   // L'étape du battement en cours, dite si le battement reste suspendu.
   tickStep?: string
   // La mémoire trop lourde, telle que la ligne sous l'invite la signale (memory.ts).

@@ -3,6 +3,8 @@ import { refreshDirectory } from './directory'
 import { adoptSession, retryForkRole, syncGroup } from './identity'
 import { drainWaiting, leftoverList } from './drain'
 import { followState, wakeMarkPath, writeEntry } from './registry'
+import { refreshLink } from './link'
+import { screensBeat } from './screens'
 import { refreshFiche } from './roles'
 import { S } from './state'
 import { showStatus } from './status'
@@ -93,6 +95,7 @@ async function tickSteps($: any) {
   await step($, 'followState')
   await followState($)
   await step($, 'writeEntry')
+  await refreshLink($)
   await writeEntry($)
   await step($, 'showStatus')
   await showStatus($)
@@ -115,7 +118,7 @@ async function tickSteps($: any) {
   await wakeForThreads($, now)
   // yah : le travail réseau part à côté, sans retenir le battement.
   await step($, 'yah')
-  await yahBeat($, now)
+  if (await yahBeat($, now)) screensBeat($, now)
 }
 
 // Le vidage de ce que le mod d'attente a gardé : à chaque battement jusqu'à ce qu'il aboutisse (yah

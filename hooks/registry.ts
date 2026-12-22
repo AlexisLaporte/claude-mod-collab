@@ -52,6 +52,7 @@ export async function writeEntry($: any, closedAt?: number) {
     ...waitingOf(),
     isBackground: S.isBackground || undefined,
     pid: S.pid,
+    link: S.link,
     typedAt: T.personTurnAt || undefined,
     busyAt: busyMark.at,
     mod: await loadedMod($),

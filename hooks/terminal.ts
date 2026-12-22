@@ -10,7 +10,7 @@ async function terminalPath($: any): Promise<string> {
 
 // Une commande de l'adaptateur ; une erreur porte son message. SESSION_TERMINAL=''
 // : pas d'adaptateur, chaque appel échoue en le disant.
-export async function terminal($: any, command: 'where' | 'close' | 'open', input?: unknown): Promise<string> {
+export async function terminal($: any, command: 'where' | 'close' | 'open' | 'screen', input?: unknown): Promise<string> {
   const path = await terminalPath($)
   if (!path) throw new Error('pas d\'adaptateur de terminal (SESSION_TERMINAL vide)')
   const out = await $.process.run([path, command], { stdin: input === undefined ? undefined : JSON.stringify(input), timeoutMs: 10000 })

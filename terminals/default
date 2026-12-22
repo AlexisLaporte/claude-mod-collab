@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Adaptateur de terminal par défaut du mod « collab » : le terminal du poste.
 
-Même contrat que terminals/kitty (where, close, open ; voir son en-tête).
+Même contrat que terminals/kitty (where, close, open, screen ; voir son en-tête).
 
 Dans kitty (contrôle à distance ouvert), ou quand kitty est le terminal par
 défaut du poste, il passe la main à terminals/kitty : une fenêtre par groupe,
@@ -14,6 +14,8 @@ terminal sait faire :
   open    ouvre une fenêtre par session avec le terminal par défaut du poste :
           xdg-terminal-exec, sinon x-terminal-emulator, sinon $TERMINAL ;
           sous macOS, Terminal.app.
+  screen  passe la main à kitty ou à tmux selon la place ; un autre terminal
+          ne sait pas copier son écran, et le dit.
 """
 import json
 import os
@@ -99,6 +101,14 @@ def close(place):
     os.kill(pid, signal.SIGTERM)
 
 
+def screen(place):
+    if "listen" in place:
+        return to_kitty("screen", place)
+    if "socket" in place:
+        return to_tmux("screen", place)
+    sys.exit("ce terminal ne sait pas copier son écran")
+
+
 def terminal_command(script):
     if sys.platform == "darwin":
         return ["osascript", "-e", f'tell application "Terminal" to do script {json.dumps(script)}']
@@ -158,8 +168,10 @@ def main():
         close(json.load(sys.stdin))
     elif command == "open":
         open_windows(json.load(sys.stdin))
+    elif command == "screen":
+        screen(json.load(sys.stdin))
     else:
-        sys.exit(f"usage : {sys.argv[0]} where | close | open (JSON sur l'entrée)")
+        sys.exit(f"usage : {sys.argv[0]} where | close | open | screen (JSON sur l'entrée)")
 
 
 if __name__ == "__main__":

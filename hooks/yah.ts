@@ -9,6 +9,7 @@ import { key, plainText, readJson, writeAtomic } from './util'
 import { MOD_VERSION, diskMod, isNewer, loadedMod } from './version'
 import { PERSON, isLive } from './threads'
 import type { Header, Thread } from './threads'
+import { LINK } from './link'
 
 // ---------- yah : le service partagé entre les machines ----------
 // yah (https://yah.oto.zone, dépôt AlexisLaporte/yah) relie les machines de la personne (le portable,
@@ -89,6 +90,9 @@ const WORK_LINE = /^##[ \t]*Dossier de travail[ \t]*:[ \t]*(.*?)[ \t]*$/gm
 // Cloudflare refuse les agents génériques (erreur 1010).
 const USER_AGENT = 'claude-mod-collab'
 const FIELDS = ['url', 'machine', 'token', 'accessId', 'accessSecret'] as const
+// Admis sans servir : le dossier des projets de la version suivante, qui l'exige. Un client.json écrit
+// pour elle marche encore ici (version de repli).
+const TOLERATED = ['workspaceRoot'] as const
 const URL_FORM = /^(https:\/\/[A-Za-z0-9.-]+|http:\/\/(localhost|127\.0\.0\.1))(:[0-9]{1,5})?(\/[A-Za-z0-9._~\/-]*)?$/
 
 type Config = { url: string; machine: string; token: string; accessId: string; accessSecret: string }
@@ -195,12 +199,25 @@ export function yahRefusal() {
 }
 
 // À chaque battement : le client, les alertes, le bail et ce qui est dû.
-export async function yahBeat($: any, now: number) {
-  if (S.isOneShot || !S.base || !S.sid) return
+// Rend vrai quand cette session tient le bail de la machine.
+export async function yahBeat($: any, now: number): Promise<boolean> {
+  if (S.isOneShot || !S.base || !S.sid) return false
   await refreshConfig($, now, false)
-  if (!Y.config) return
+  if (!Y.config) return false
   await showAlerts($)
-  if (await holdsLease($, now)) await leaderCycle($, now)
+  if (!(await holdsLease($, now))) return false
+  await leaderCycle($, now)
+  return true
+}
+
+// Le nom de la machine dans yah ; undefined, client coupé.
+export function yahMachine(): string | undefined {
+  return Y.config?.machine
+}
+
+// Cette session tient-elle le bail, d'après le fichier (sans le prendre ni le renouveler) ?
+export async function isLeaseHolder($: any): Promise<boolean> {
+  return (await readJson($, leasePath()))?.sid === S.sid
 }
 
 // ---------- Configuration ----------
@@ -261,8 +278,10 @@ async function readConfig($: any, path: string): Promise<Config> {
     throw new Error('n\'est pas du JSON lisible')
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('doit être un objet JSON')
-  const unknown = Object.keys(raw).filter(one => !(FIELDS as readonly string[]).includes(one))
-  if (unknown.length) throw new Error(`a des champs inconnus : ${clip(unknown.join(', '), DETAIL_MAX)} (attendus : ${FIELDS.join(', ')})`)
+  const unknown = Object.keys(raw).filter(one => !([...FIELDS, ...TOLERATED] as readonly string[]).includes(one))
+  if (unknown.length) throw new Error(`a des champs inconnus : ${clip(unknown.join(', '), DETAIL_MAX)} (attendus : ${FIELDS.join(', ')} ; admis : ${TOLERATED.join(', ')})`)
+  const empty = TOLERATED.filter(one => raw[one] !== undefined && (typeof raw[one] !== 'string' || !raw[one]))
+  if (empty.length) throw new Error(`${empty.join(', ')} : un texte non vide attendu`)
   const missing = FIELDS.filter(one => typeof raw[one] !== 'string' || !raw[one])
   if (missing.length) throw new Error(`est incomplet : il manque ${missing.join(', ')}`)
   // Des valeurs d'en-tête HTTP : ASCII visible, sans espace.
@@ -450,7 +469,7 @@ export async function call($: any, method: string, path: string, options: CallOp
     throw new Unreachable(`${method} ${path} : ${clip(said.trim(), DETAIL_MAX)}`, !NEVER_SENT.test(said), true)
   }
   const status: number = answer.status
-  if (status === 304) return { status, body: undefined }
+  if (status === 304 || status === 204) return { status, body: undefined }
   let body: any
   try {
     body = answer.text ? JSON.parse(answer.text) : undefined
@@ -639,6 +658,8 @@ function sessionOf(entry: Entry, now: number, machine: string) {
     terminal: isOpen ? joinOf(entry.term?.join) : null,
     // La version du mod qu'elle a chargée ; null : fermée, ou un mod d'avant la 0.69.0.
     mod: isOpen && typeof entry.mod === 'string' && MOD_VERSION.test(entry.mod) ? entry.mod : null,
+    // Son adresse dans Claude (pilotage à distance) ; absent : fermée, ou elle n'en a pas.
+    link: isOpen && typeof entry.link === 'string' && LINK.test(entry.link) ? entry.link : undefined,
   }
 }
 

@@ -21,6 +21,7 @@ import { adoptGroup, editText, readText, setFolder, writeText } from './texts'
 import { tick } from './tick'
 import { checkMemory, memoryDir, memoryReport, type MemoryReport } from './memory'
 import { clip, hhmm, key, launchArgs, plain } from './util'
+import { modelText } from './models'
 
 // Le bandeau est compact : la phrase qui compte, sur deux lignes au plus ;
 // Maj+A (A. Agrandir), ctrl+x g ou /attend ouvre le panneau BAND_PANE, la vue d'ensemble :
@@ -1001,7 +1002,7 @@ export async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'r
       checkParams(e, ASK_TOOL, ['action', 'id', 'subject', 'text', 'options', 'about', 'blocking', 'priority', 'kind'])
       return { result: await askTool($, params) }
     }
-    checkParams(e, ROLE_TOOL, ['name', 'search', 'read', 'write', 'edit', 'text', 'version', 'group', 'manager', 'after', 'old_text', 'new_text', 'move', 'folder', 'tasks', 'etat', 'archive', 'unarchive', 'adopt', 'unadopt'])
+    checkParams(e, ROLE_TOOL, ['name', 'search', 'read', 'write', 'edit', 'text', 'version', 'group', 'manager', 'after', 'old_text', 'new_text', 'move', 'folder', 'tasks', 'etat', 'archive', 'unarchive', 'adopt', 'unadopt', 'model'])
     const place = { group: e.group === undefined ? undefined : String(e.group), manager: e.manager === undefined ? undefined : String(e.manager), after: e.after === undefined ? undefined : String(e.after) }
     if (e.search !== undefined) return { result: await searchRoles($, String(e.search)) }
     if (e.read !== undefined) return { result: await readText($, String(e.read)) }
@@ -1020,6 +1021,7 @@ export async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'r
     if (e.unadopt !== undefined) return { result: await adoptGroup($, String(e.unadopt), false) }
     if (e.tasks !== undefined) return { result: await viewsText($, await managedRole($, String(e.tasks), 'Lecture', 'tasks')) }
     if (e.etat !== undefined) return { result: await etatText($, String(e.etat)) }
+    if (e.model !== undefined) return { result: await modelText($, String(e.model)) }
     if (e.archive !== undefined) return { result: await archiveRole($, String(e.archive), true) }
     if (e.unarchive !== undefined) return { result: await archiveRole($, String(e.unarchive), false) }
     return { result: await takeRole($, String(e.name ?? '')) }
@@ -1093,7 +1095,8 @@ export const register: Register = on => {
     S.cwd = await $.session.root()
     injected = await read($, stack)
     S.memoryDir = memoryDir(injected)
-    S.profile = ((await $.env.get('CLAUDE_CONFIG_DIR')) ?? `${S.home}/.claude`).replace(/^.*\/\.claude-?/, '') || 'claude'
+    S.configDir = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? `${S.home}/.claude`
+    S.profile = S.configDir.replace(/^.*\/\.claude-?/, '') || 'claude'
     S.claudeProfile = (await $.env.get('CLAUDE_PROFILE')) || undefined
     const transcript = (await $.session.info()).transcriptPath ?? ''
     S.dirGroup = await findDirGroup($)
@@ -1156,7 +1159,8 @@ export const register: Register = on => {
         + 'Un texte se désigne par « <rôle> » (sa fiche) ou « <groupe>/<texte> » : brief (ce qui est donné à tout le groupe), en cours (cap et priorités, managers seuls). '
         + 'L\'organigramme se déduit du manager de chaque rôle : un rôle se déplace ou se range par move ; est manager un rôle qui a des rôles actifs sous lui, ou qui n\'en a aucun au-dessus. '
         + 'Sans nom : le rôle en place et les fiches disponibles. Avec un nom : prend ce rôle ; changer de rôle demande l\'accord de la personne. '
-        + 'Fiche absente : l\'outil dit comment la créer, à rédiger avec la personne avant de l\'écrire.',
+        + 'Fiche absente : l\'outil dit comment la créer, à rédiger avec la personne avant de l\'écrire. '
+        + 'yah propose des modèles de rôle (model) : lis celui du poste avant d\'écrire une fiche ou d\'y ajouter un travail, puis adapte-le au projet.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1180,6 +1184,7 @@ export const register: Register = on => {
           unarchive: { type: 'string', description: 'Au lieu de prendre un rôle : remet ce rôle archivé en service (la personne confirme)' },
           adopt: { type: 'string', description: 'Au lieu de prendre un rôle : adopte ce groupe de yah sur cette machine (la personne confirme) : ses rôles y deviennent disponibles, ses textes des consignes' },
           unadopt: { type: 'string', description: 'Au lieu de prendre un rôle : quitte ce groupe sur cette machine (la personne confirme) ; rien n\'est supprimé dans yah' },
+          model: { type: 'string', description: 'Au lieu de prendre un rôle : un modèle de rôle de yah (« * » : la liste ; un nom : son texte entier)' },
         },
       },
     })
