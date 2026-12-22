@@ -16,7 +16,7 @@ const GUARD = 'pas la personne : son accord reste requis pour tout geste irréve
 
 // Ce que la session a déjà annoncé : fil → dernier message annoncé (0 : la demande elle-même). Dans son
 // état, pour survivre au rechargement du mod à chaque fin de tour.
-const announced = atom({ plugin: 'collab', key: 'announced' } as const, {} as Record<string, number>, { shape: 'announced-1' })
+const announced = atom({ plugin: 'yah', key: 'announced' } as const, {} as Record<string, number>, { shape: 'announced-1' })
 
 function lastId(one: Header) {
   return one.last?.id ?? 0

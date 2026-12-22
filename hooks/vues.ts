@@ -38,7 +38,7 @@ function bandText(thread: Thread): string {
 
 // Ce que la session a écrit dans le tour juste avant de poser sa question (askedAfter) : montré sous la
 // question dans la vue d'ensemble, jamais renvoyé à la session. Dans son état, par numéro de fil.
-const askedContexts = atom({ plugin: 'collab', key: 'askedContexts' } as const, {} as Record<string, string>, { shape: 'asked-contexts-1' })
+const askedContexts = atom({ plugin: 'yah', key: 'askedContexts' } as const, {} as Record<string, string>, { shape: 'asked-contexts-1' })
 
 export async function noteAskedContext($: any, id: number, context: string | undefined) {
   if (context) await update($, askedContexts, (known: Record<string, string>) => ({ ...known, [String(id)]: context }))
@@ -125,7 +125,7 @@ type BandGesture = {
   id: number; key: string; at: number; subject: string; said: string; upTo: number
   gesture: 'read' | 'choice' | 'close'; choice?: number; status?: 'faite' | 'abandonnee'; result?: string; version?: number
 }
-const pendingBand = atom({ plugin: 'collab', key: 'pendingBand' } as const, [] as BandGesture[], { shape: 'pending-band-1' })
+const pendingBand = atom({ plugin: 'yah', key: 'pendingBand' } as const, [] as BandGesture[], { shape: 'pending-band-1' })
 // Au-delà, yah peut avoir oublié sa clé (7 jours) : le geste est abandonné, et dit.
 const BAND_KEEP_MS = 7 * 86400000
 // Le rejeu des gestes gardés, au plus souvent.
@@ -253,7 +253,7 @@ export async function commentThread($: any, id: number, text: string) {
 
 // La session a-t-elle eu son rappel d'ouverture ? Dans son état : un rechargement du mod le garde, un
 // redémarrage (reprise) non.
-const opened = atom({ plugin: 'collab', key: 'opened' } as const, false as boolean, { shape: 'opened-1' })
+const opened = atom({ plugin: 'yah', key: 'opened' } as const, false as boolean, { shape: 'opened-1' })
 const R: { isDue: boolean; isLineOut: boolean; star: StarState } = { isDue: false, isLineOut: false, star: { phase: 'idle' } }
 
 // Le rappel des étoilées (décision d'Alexis, n° 119880) : « elle lui est rappelée à chaque fin de tour

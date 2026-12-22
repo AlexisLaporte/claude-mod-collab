@@ -5,13 +5,13 @@ import type { ActorRow, Feed, ProjectRow, Releve, Text } from './store'
 import { S } from './state'
 import type { Entry, Join, MailKind, Place } from './state'
 import { key, plainText, readJson, writeAtomic } from './util'
-import { MOD_VERSION, diskMod, isNewer, isUnderThisName, loadedMod } from './version'
+import { MOD_VERSION, diskMod, isNewer, loadedMod } from './version'
 import { PERSON, isLive } from './threads'
 import type { Header, Thread } from './threads'
 import { LINK } from './link'
 
 // ---------- yah : le service partagé entre les machines ----------
-// yah (dépôt AlexisLaporte/yah) relie les machines de la personne (un portable et un serveur, par
+// yah (dépôt AlexisLaporte/yah-server) relie les machines de la personne (un portable et un serveur, par
 // exemple) : la liste des sessions de chaque machine, les fils (messages et demandes, entre
 // sessions et avec la personne), les rôles et les groupes, leurs fiches, briefs et en cours.
 //
@@ -88,7 +88,7 @@ const DETAIL_MAX = 200
 // client.json), reprise ici, et vraie aussi du chemin réel (pas de lien vers le dossier personnel).
 const WORK_SEGMENT = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/
 // Cloudflare refuse les agents génériques (erreur 1010).
-const USER_AGENT = 'claude-mod-collab'
+const USER_AGENT = 'yah-client'
 // accessId et accessSecret : le jeton de service de Cloudflare Access, les deux ou aucun.
 const REQUIRED = ['url', 'machine', 'token', 'workspaceRoot'] as const
 const ACCESS = ['accessId', 'accessSecret'] as const
@@ -751,8 +751,8 @@ function sessionsPath() {
   return `${dir()}/sessions.json`
 }
 
-// La plus haute version du mod tirée sur une autre machine, selon la relève, parmi celles d'avant le
-// renommage (isUnderThisName) ; undefined si aucune ne la publie (yah absent, ou des mods d'avant la 0.69.0).
+// La plus haute version du mod tirée sur une autre machine, selon la relève ; undefined si aucune ne
+// la publie (yah absent, ou des mods d'avant la 0.69.0).
 export async function publishedMod($: any): Promise<{ version: string; machine: string } | undefined> {
   if (!Y.config) return undefined
   const cache = await readJson($, sessionsPath())
@@ -760,7 +760,6 @@ export async function publishedMod($: any): Promise<{ version: string; machine: 
   let best: { version: string; machine: string } | undefined
   for (const one of cache.machines) {
     if (typeof one?.machine !== 'string' || typeof one.mod !== 'string' || !MOD_VERSION.test(one.mod)) continue
-    if (!isUnderThisName(one.mod)) continue
     if (!best || isNewer(one.mod, best.version)) best = { version: one.mod, machine: one.machine }
   }
   return best
@@ -893,7 +892,7 @@ export type Queued = { key: string; body: Outgoing & { fromName?: string }; at: 
 // La file d'une session vit dans son propre état, qu'aucune autre session n'atteint : le mod des fils la
 // vide sur les fils (drain.ts), une fois. Le fichier de la file n'en est que le reflet, pour dire ce
 // qu'une session fermée avant le vidage laisse.
-const outbox = atom({ plugin: 'collab', key: 'outbox' } as const, [] as Queued[], { shape: 'outbox-1' })
+const outbox = atom({ plugin: 'yah', key: 'outbox' } as const, [] as Queued[], { shape: 'outbox-1' })
 
 // Ce que la session n'a pas pu écrire depuis que yah est passé aux fils, hors des lettres (gardées dans
 // sa file) : les réponses et fermetures de la personne dans le bandeau, qui ne passent jamais par la
@@ -903,7 +902,7 @@ const outbox = atom({ plugin: 'collab', key: 'outbox' } as const, [] as Queued[]
 export type Kept = { key: string; at: number; sid: string } & (
   | { kind: 'answer'; body: Outgoing; channel: 'bandeau' }
   | { kind: 'gesture'; id: number; gesture: 'read' | 'close' | 'withdraw'; channel?: 'bandeau' })
-const kept = atom({ plugin: 'collab', key: 'kept' } as const, [] as Kept[], { shape: 'kept-1' })
+const kept = atom({ plugin: 'yah', key: 'kept' } as const, [] as Kept[], { shape: 'kept-1' })
 
 // Ce que le mod d'attente a gardé dans l'état de la session, pour le vidage sur les fils (drain.ts).
 export async function keptItems($: any): Promise<{ letters: Queued[]; kept: Kept[] }> {

@@ -97,7 +97,7 @@ export async function loadGroups($: any): Promise<Group[]> {
       errors.push(err?.message ?? String(err))
     }
   }
-  if (errors.length) $.ui.toast(`collab, groupes : ${errors.join(' ; ')}`)
+  if (errors.length) $.ui.toast(`yah, groupes : ${errors.join(' ; ')}`)
   G.groupCache = { signature, groups }
   return groups
 }

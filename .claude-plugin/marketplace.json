@@ -1,5 +1,5 @@
 {
-  "name": "claude-mod-collab",
+  "name": "yah-client",
   "owner": { "name": "Alexis Laporte" },
-  "plugins": [{ "name": "collab", "source": "./" }]
+  "plugins": [{ "name": "yah", "source": "./" }]
 }

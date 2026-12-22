@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Adaptateur de terminal du mod « collab », pour tmux : une machine sans écran.
+"""Adaptateur de terminal du mod « yah », pour tmux : une machine sans écran.
 
 Même contrat que terminals/kitty (where, close, open, screen ; voir son en-tête). Une
 session tmux par session Claude Code, nommée d'après son rôle (« name » de

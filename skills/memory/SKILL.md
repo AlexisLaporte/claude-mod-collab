@@ -5,7 +5,7 @@ disable-model-invocation: false
 argument-hint: "[lint | faits…]"
 ---
 
-# /collab:memory — entretenir et écrire la mémoire locale
+# /yah:memory — entretenir et écrire la mémoire locale
 
 La vue `/role` ▸ mémoire montre les fichiers, leur poids et ce que drift-lint relève ; la ligne sous l'invite avertit quand l'index dépasse 8 000 caractères ou 120 lignes, ou qu'un fichier dépasse 10 Ko.
 

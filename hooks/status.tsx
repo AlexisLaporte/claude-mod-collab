@@ -30,7 +30,7 @@ export async function showStatus($: any) {
   // La pause que la personne a posée : aucune ligne ne devient un tour.
   const pause = await mailPause($)
   if (pause) next.mail = `courrier en pause depuis ${hhmm(pause.since)}`
-  const mod = await modStatus($, () => publishedMod($)).catch((err: any) => `mod collab : ${err?.message ?? err}`)
+  const mod = await modStatus($, () => publishedMod($)).catch((err: any) => `mod yah : ${err?.message ?? err}`)
   if (mod) next.mod = mod
   if (JSON.stringify(next) === JSON.stringify(L.status)) return
   L.status = next

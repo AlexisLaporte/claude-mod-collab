@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Relance d'une session par /redemarrer (mod « collab »), détachée de la session.
+"""Relance d'une session par /redemarrer (mod « yah »), détachée de la session.
 
 Lit en JSON sur l'entrée {"pid", "sid", "processFile", "adapter", "place", "cwd",
 "command", "log"}. Refuse aussitôt (code 1, en le disant) si le fichier de

@@ -13,6 +13,9 @@
 // renders : les machines de rendu des clients tmux attachés (leur YAH_RENDU, « ? » sans elle) ; absent hors tmux.
 export type Join = { kind: 'tmux'; session: string } | { kind: 'kitty'; listen: string; window: number }
 export type Place = { place: unknown; window: string; order: number; visible?: boolean; join?: Join; renders?: string[] }
+// Le nom du plugin, celui de ses outils (mcp__yah__*) et de son état.
+export const PLUGIN = 'yah'
+
 export type Entry = {
   sid: string; name?: string; role?: string; group?: string; cwd: string
   profile: string; transcript: string; term?: Place; at: number; busy: boolean; closedAt?: number
@@ -28,10 +31,11 @@ export type Entry = {
   typedAt?: number
   // L'autre machine qui la porte (sa liste publiée dans yah) ; absent : cette machine.
   machine?: string
-  // Ce que sa machine a publié dans yah (session d'une autre machine seulement) : les lettres qui
-  // l'attendent, ses tâches, les sujets de celles en cours. Ici, on les lit sur le disque.
   // La version du mod qu'elle a chargée.
   mod?: string
+  // Le nom du plugin qui l'a inscrite (PLUGIN) ; absent : « collab », le nom d'avant : les sessions
+  // restées sous l'ancien nom se comptent ainsi.
+  plugin?: string
   // Son adresse dans Claude pour le pilotage à distance (https://claude.ai/code/session_…), à ce moment.
   link?: string
 }

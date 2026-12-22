@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Adaptateur de terminal par défaut du mod « collab » : le terminal du poste.
+"""Adaptateur de terminal par défaut du mod « yah » : le terminal du poste.
 
 Même contrat que terminals/kitty (where, close, open, screen, restart ; voir son en-tête).
 

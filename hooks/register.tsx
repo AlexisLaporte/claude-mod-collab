@@ -764,7 +764,7 @@ async function bandPane($: any, e: any) {
   )
 }
 
-// Mod « collab » : chaque session Claude Code a un nom, un rôle et un groupe,
+// Mod « yah » : chaque session Claude Code a un nom, un rôle et un groupe,
 // attachés à son identifiant (ils survivent à la reprise et au résumé).
 // - Le nom : celui de /rename, par lequel les autres sessions la trouvent.
 // - Le rôle : sa fiche, que yah tient (store.ts, cards.ts) pour toutes les machines,
@@ -787,24 +787,24 @@ async function bandPane($: any, e: any) {
 
 const BEAT_MS = 5000
 const ROLE_PANE = 'role'
-const filter = atom({ plugin: 'collab', key: 'filter' } as const, '', { shape: 'filter-1' })
-const view = atom({ plugin: 'collab', key: 'view' } as const, 'card', { shape: 'view-1' })
+const filter = atom({ plugin: 'yah', key: 'filter' } as const, '', { shape: 'filter-1' })
+const view = atom({ plugin: 'yah', key: 'view' } as const, 'card', { shape: 'view-1' })
 // Le choix du rôle montre tous les groupes, et non le seul groupe de la session.
 // L'heure du premier message de la personne dans le tour en cours (0 : le tour n'est pas le sien).
 // Dans l'état de session et non dans le module : une nouvelle version du mod, chargée en plein
 // tour, ne doit pas lui faire oublier que le tour est celui de la personne.
-const personTurn = atom({ plugin: 'collab', key: 'personTurn' } as const, 0, { shape: 'person-turn-1' })
-const everyRole = atom({ plugin: 'collab', key: 'everyRole' } as const, false, { shape: 'every-role-1' })
+const personTurn = atom({ plugin: 'yah', key: 'personTurn' } as const, 0, { shape: 'person-turn-1' })
+const everyRole = atom({ plugin: 'yah', key: 'everyRole' } as const, false, { shape: 'every-role-1' })
 // Les fichiers d'instructions envoyés au dernier tour, dans l'ordre (prompt.context) : la pile que /role montre.
 // Gardés aussi dans l'état de session (stack), relus au rechargement du mod : sans quoi une
 // nouvelle version laisse la pile vide jusqu'au tour suivant.
 type Injected = { path: string; kind: string; content: string; parent?: string }
 let injected: Injected[] = []
-const stack = atom({ plugin: 'collab', key: 'stack' } as const, [] as Injected[], { shape: 'stack-1' })
+const stack = atom({ plugin: 'yah', key: 'stack' } as const, [] as Injected[], { shape: 'stack-1' })
 // Le début du tour en cours de la session (0 : aucun) : dans l'état de la session, il passe un
 // rechargement du mod en plein tour, qui sinon la croirait libre (la ligne partirait pendant le tour,
 // /team la dirait libre). Une reprise de la session repart d'un état vide.
-const turnOn = atom({ plugin: 'collab', key: 'turnOn' } as const, 0, { shape: 'turn-on-1' })
+const turnOn = atom({ plugin: 'yah', key: 'turnOn' } as const, 0, { shape: 'turn-on-1' })
 
 // Rechargé en plein tour : la session reste au travail jusqu'à la fin de ce tour.
 export async function resumeTurn($: any) {
@@ -1005,7 +1005,7 @@ async function openMemory($: any) {
 const LEVEL = { error: '✗', warn: '⚠' } as const
 
 // Les fichiers de mémoire, du plus lourd au plus léger, et ce que drift-lint y relève ;
-// un fichier s'ouvre dans l'éditeur. Le nettoyage guidé : skill collab:memory.
+// un fichier s'ouvre dans l'éditeur. Le nettoyage guidé : skill yah:memory.
 async function memoryView($: any, e: any) {
   const { Box, Text, Button } = $.ui.resolve(e)
   const room = Math.max(6, (e.viewport?.rows ?? 24) - 8)
@@ -1038,7 +1038,7 @@ async function memoryView($: any, e: any) {
           {one.name}<Text dimColor> · {Math.round(one.size / 100) / 10} k</Text>
         </Button>
       ))}
-      <Text dimColor>Nettoyer avec l'agent : /collab:memory</Text>
+      <Text dimColor>Nettoyer avec l'agent : /yah:memory</Text>
       {back}
     </Box>
   )
@@ -1047,7 +1047,7 @@ async function memoryView($: any, e: any) {
 // Un appel d'un outil du mod : son résultat, ou son refus avec la raison.
 export async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'role') {
   // Rechargé à chaud, le mod relit d'abord l'identité de la session : avant, elle n'a ni identifiant ni rôle.
-  if (!S.isStarted) return { deny: 'Le mod collab redémarre : réessaie dans quelques secondes.' }
+  if (!S.isStarted) return { deny: 'Le mod yah redémarre : réessaie dans quelques secondes.' }
   // Les paramètres de l'outil seuls, sans les clés que l'appel porte à côté (CALL_KEYS).
   const params = Object.fromEntries(Object.entries(e).filter(([name]) => !CALL_KEYS.includes(name)))
   try {
@@ -1334,23 +1334,18 @@ export const register: Register = (on, options) => {
     }
     // La demande est rattachée au tour de la personne en cours : celui qu'elle ouvre, ou celui
     // qui tourne quand elle l'a tapée (le message reçu en cours de tour) ; sa fin la ferme.
-    if (isPerson && !S.isOneShot) await personSays($, String((e as any).text ?? ''), await read($, personTurn)).catch(err => $.ui.toast(`session, tâches : ${err?.message ?? err}`))
+    if (isPerson && !S.isOneShot) await personSays($, String((e as any).text ?? ''), await read($, personTurn)).catch(err => $.ui.toast(`yah, tâches : ${err?.message ?? err}`))
     await refreshFiche($).catch(() => undefined)
     return next(e)
   })
 
 
-  // Les outils du mod, sous son nom. Les sessions ouvertes avant le renommage du 17/12/2026
-  // (« session » → « collab ») gardent l'ancien nom jusqu'à leur redémarrage : leurs appels
-  // arrivent en mcp__session__*. Ce second nom part quand plus aucune ne tourne sous l'ancien.
-  on('tool.run', { tool: 'mcp__collab__send' as any }, async ($, e: any) => runTool($, e, 'send'))
-  on('tool.run', { tool: 'mcp__session__send' as any }, async ($, e: any) => runTool($, e, 'send'))
-  on('tool.run', { tool: 'mcp__collab__task' as any }, async ($, e: any) => runTool($, e, 'task'))
-  on('tool.run', { tool: 'mcp__session__task' as any }, async ($, e: any) => runTool($, e, 'task'))
-  on('tool.run', { tool: 'mcp__collab__ask' as any }, async ($, e: any) => runTool($, e, 'ask'))
-  on('tool.run', { tool: 'mcp__session__ask' as any }, async ($, e: any) => runTool($, e, 'ask'))
-  on('tool.run', { tool: 'mcp__collab__role' as any }, async ($, e: any) => runTool($, e, 'role'))
-  on('tool.run', { tool: 'mcp__session__role' as any }, async ($, e: any) => runTool($, e, 'role'))
+  // Les outils du mod, sous son nom. Une session ouverte sous l'ancien nom (« collab ») garde ses
+  // outils mcp__collab__* et l'ancien dossier du mod jusqu'à son redémarrage : ce code-ci n'y tourne pas.
+  on('tool.run', { tool: 'mcp__yah__send' as any }, async ($, e: any) => runTool($, e, 'send'))
+  on('tool.run', { tool: 'mcp__yah__task' as any }, async ($, e: any) => runTool($, e, 'task'))
+  on('tool.run', { tool: 'mcp__yah__ask' as any }, async ($, e: any) => runTool($, e, 'ask'))
+  on('tool.run', { tool: 'mcp__yah__role' as any }, async ($, e: any) => runTool($, e, 'role'))
 
   on('prompt.context', async ($, e, next) => {
     S.contextAt = await $.clock.now()
@@ -1428,7 +1423,7 @@ export const register: Register = (on, options) => {
       T.isPersonTurn = since > 0
       if (since) T.personTurnAt = since
       if (!S.isOneShot && e.reason !== 'aborted') {
-        await turnEnds($, String(out.text ?? '')).catch(err => $.ui.toast(`session, tâches : ${err?.message ?? err}`))
+        await turnEnds($, String(out.text ?? '')).catch(err => $.ui.toast(`yah, tâches : ${err?.message ?? err}`))
         await signalWaiting($).catch(err => $.ui.toast(`session, SESSION_WAITING_CMD : ${err?.message ?? err}`))
       }
       T.isPersonTurn = false

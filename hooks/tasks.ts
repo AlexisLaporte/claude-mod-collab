@@ -38,7 +38,7 @@ const QUEUE_NAME: Record<Queue, string> = { now: 'maintenant', later: 'plus tard
 const PERSON_HAS_IT: TaskStatus[] = ['to_you', 'to_read']
 
 export function taskOwner(role: string | undefined = S.role): string {
-  if (!S.base || !S.sid || !S.isStarted) throw new Error('Le mod collab redémarre : réessaie dans quelques secondes.')
+  if (!S.base || !S.sid || !S.isStarted) throw new Error('Le mod yah redémarre : réessaie dans quelques secondes.')
   return ownerOf(role, S.sid)
 }
 

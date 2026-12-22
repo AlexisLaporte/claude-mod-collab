@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """sessions — les sessions Claude Code ouvertes sur cette machine, pour un outil.
 
-Lit le registre du mod « collab » (~/.local/state/claude-pool/sessions/).
+Lit le registre du mod « yah » (~/.local/state/claude-pool/sessions/).
 
   sessions list         les sessions ouvertes, en JSON (une liste) :
                         sid, role, nom, groupe, dossier, pid, etat, attente, depuis, tmux
