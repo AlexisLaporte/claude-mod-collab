@@ -105,8 +105,9 @@ export async function wakeForThreads($: any, now: number) {
   S.wakeScanAt = now
   const lock = `${S.base}/wake.lock`
   if ((await $.process.run(['mkdir', lock])).exitCode !== 0) {
-    const { mtimeMs } = await $.fs.stat(lock)
-    if (now - mtimeMs > WAKE_LOCK_STALE_MS) await $.process.run(['rmdir', lock])
+    // Rendu entre-temps (stat sans fichier) : libre, le passage suivant le prend.
+    const held = await $.fs.stat(lock).catch(() => undefined)
+    if (held && now - held.mtimeMs > WAKE_LOCK_STALE_MS) await $.process.run(['rmdir', lock])
     return
   }
   try {

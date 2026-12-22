@@ -2,12 +2,13 @@ import { forPerson, lineOf, readThreads } from './fils'
 import { askedAfter } from './tasks'
 import { noteAskedContext } from './vues'
 import { managedRole } from './roles'
+import { entries } from './registry'
 import { S } from './state'
 import { viewsOf } from './threads'
 import type { Header, Priority, Queue } from './threads'
 import { clip, key, plainText, since } from './util'
 import {
-  PERSON, ThreadRefused, changeThread, closeThread, isMaybeDone, isUnreachable, openThread, reopenThread, threadHeaders, writeThread, yahClosed,
+  PERSON, ThreadRefused, changeThread, closeThread, isMaybeDone, isUnreachable, openThread, reopenThread, threadHeaders, writeThread, yahClosed, yahRemoteEntries, yahThreads,
 } from './yah'
 import type { Change, Opening } from './yah'
 
@@ -146,8 +147,17 @@ export async function sendTool($: any, e: any): Promise<string> {
   const header = await openThread($, opening, { idempotencyKey: crypto.randomUUID() }).catch(err => refusal(err, 'envoi'))
   const dest = header.assignee ? who(header.assignee) : 'actor' in to ? who(to.actor) : 'group' in to ? `le groupe « ${to.group} »` : 'tous'
   if (header.kind === 'info') return `Info n° ${header.id} envoyée à ${dest} : elle l'a en Nouvelles.`
-  return `Demande n° ${header.id} ouverte chez ${dest} : elle l'a en Nouvelles, et sa machine la rouvre si elle est fermée. `
+  return `Demande n° ${header.id} ouverte chez ${dest} : elle l'a en Nouvelles${header.assignee ? await wakeSaid($, header.assignee) : ''}. `
     + 'Elle est dans ta vue J\'attends ; sa réponse ou sa clôture t\'arrive par une ligne.'
+}
+
+// Ce que le réveil fera pour le porteur : rouvrir sa dernière session, s'il en a une connue sur une des
+// machines ; sinon, rien ne la rouvrira. La liste de l'autre machine illisible : rien n'est promis.
+async function wakeSaid($: any, role: string): Promise<string> {
+  const remote = await yahRemoteEntries($).catch(() => undefined)
+  const known = [...await entries($), ...(remote ?? [])].some(one => !!one.role && key(one.role) === key(role))
+  if (known) return ', et sa machine la rouvre si elle est fermée'
+  return remote ? ' ; aucune session de ce rôle n\'est connue sur les machines : rien ne la rouvrira tant qu\'une session ne prend pas ce rôle' : ''
 }
 
 // ---------- task ----------
@@ -205,9 +215,17 @@ async function roleOf($: any, e: any): Promise<string> {
   return managedRole($, String(e.role), 'Lecture', 'role')
 }
 
-async function headerOf($: any, id: number): Promise<Header> {
-  const found = (await threadHeaders($)).find(one => one.id === id)
-  need(!!found, `Pas de fil ouvert n° ${id} sur ce poste (outil task, action list ; une demande close : action archive).`)
+// Le fil d'un numéro, pour agir dessus avec sa version : le cache du poste, sinon yah (la relève peut être
+// en retard, ou suivre un rechargement). Refusé si yah ne le montre pas, ou s'il est clos (sauf pour le
+// rouvrir : isClosedOk), en disant lequel des deux.
+async function headerOf($: any, id: number, isClosedOk = false): Promise<Header> {
+  let found: Header | undefined = (await threadHeaders($)).find(one => one.id === id)
+  if (!found) {
+    found = (await yahThreads($, [id]).catch(err => refusal(err, `n° ${id}`)))[0]
+    need(!!found, `n° ${id} : yah ne montre pas ce fil à « ${S.role} » ; vérifie le numéro (outil task, action list).`)
+  }
+  const isOpen = found!.status === 'ouverte' || found!.status === null
+  need(isOpen || isClosedOk, `n° ${id} est déjà ${found!.status === 'faite' ? 'faite' : 'abandonnée'} : rien à y changer (pour la rouvrir : status pending).`)
   return found!
 }
 
@@ -257,7 +275,7 @@ export async function taskTool($: any, e: any): Promise<string> {
     return `Tâche n° ${header.id} créée${header.owner ? `, portée pour ${header.owner} (dans J'attends)` : ` en ${queue === 'now' ? 'maintenant' : 'plus tard'}`}.`
   }
   const id = idOf(e.id)
-  const header = await headerOf($, id)
+  const header = await headerOf($, id, action === 'update' && e.status === 'pending')
   if (action === 'move') {
     only(e, 'move', ['role', 'id', 'queue', 'at'])
     const queue = String(e.queue ?? header.queue ?? '') as Queue

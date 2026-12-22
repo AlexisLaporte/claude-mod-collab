@@ -2,7 +2,8 @@ import { S } from './state'
 import type { Task, TaskList } from './state'
 import { bandMachine } from './threads'
 import type { Header } from './threads'
-import { clip, key, readJson, stableUuid } from './util'
+import { readTasks, writeTasks } from './tasks'
+import { clip, key, readJson, stableUuid, writeAtomic } from './util'
 import {
   PERSON, ThreadRefused, alert, changeThread, isUnreachable, closeThread, forgetKept, forgetLetter, keptItems, logOnce, openThread, threadHeaders,
   writeThread, yahThreadRead, yahThreads,
@@ -135,6 +136,9 @@ async function replayTask($: any, role: string, task: Task, base: TaskList | und
   const before = base?.tasks.find(one => one.id === task.id && one.createdAt === task.createdAt)
   const isClosed = task.status === 'completed' || task.status === 'dropped'
   const keyOf = (gesture: string) => stableUuid(`${role}/${task.id}/${task.createdAt}/${gesture}`)
+  // Une demande tapée qui a déjà son fil, ou répondue et à relire par la personne : elle vit dans yah,
+  // rien à rejouer.
+  if (task.thread !== undefined || task.status === 'to_read') return
   if (!before) {
     // Née sur le poste pendant la bascule : un fil neuf, à soi (une demande de la personne : par l'invite).
     if (isClosed) return
@@ -163,7 +167,21 @@ async function replayTask($: any, role: string, task: Task, base: TaskList | und
   if (Object.keys(change).length) await attempt($, what, () => changeThread($, header.id, change, header.version))
 }
 
-// La liste du rôle et sa base, rejouées puis retirées du poste.
+// Une liste du rôle restée de la bascule : sa base existe encore (la 0.78 n'en écrit plus), et ce poste
+// ne l'a pas déjà vidée (marqueur). Sinon, la liste est la liste courante du rôle (ses demandes tapées) :
+// rien à vider.
+function drainedMark(role: string) {
+  return `${S.base}/yah/vidages/${encodeURIComponent(key(role))}`
+}
+
+export async function leftoverList($: any, role: string, list: string, base: string): Promise<{ list: string; base: string } | undefined> {
+  if (await $.fs.exists(drainedMark(role))) return undefined
+  return (await $.fs.exists(base)) ? { list, base } : undefined
+}
+
+// La liste du rôle restée de la bascule, rejouée sur les fils, une fois. La liste courante n'est jamais
+// retirée : elle est réécrite sans ce qui vient d'être rejoué (ses demandes tapées, qui ont leur fil,
+// restent) ; la base est retirée et le vidage noté.
 async function drainList($: any, paths: { list: string; base: string }) {
   const role = S.role
   if (!role) return
@@ -171,14 +189,8 @@ async function drainList($: any, paths: { list: string; base: string }) {
   if (!local) return
   const known = await readJson($, paths.base)
   const base: TaskList | undefined = known?.base
-  // Sans base, rien ne dit ce qui a changé : chaque tâche passerait pour neuve et serait recréée. La liste
-  // est mise de côté, et dite.
-  if (!base) {
-    const aside = `${paths.list}.sans-base`
-    await $.process.run(['mv', '-f', paths.list, aside])
-    await alert($, `liste du rôle « ${role} » sans sa base : rien n'est renvoyé à yah ; mise de côté dans ${aside}.`)
-    return
-  }
+  // Sans base, rien ne dit ce qui a changé : chaque tâche passerait pour neuve et serait recréée.
+  if (!base) return
   const byTask = new Map((await threadHeaders($)).filter(one => one.task && key(one.task.role) === key(role)).map(one => [one.task!.id, one]))
   let isKept = false
   for (const task of local.tasks) {
@@ -199,8 +211,15 @@ async function drainList($: any, paths: { list: string; base: string }) {
   }
   // Une tâche gardée garde la liste et sa base : la reprise rejoue le reste sous les mêmes clés, sans doublon.
   if (isKept) return
-  await $.fs.remove(paths.list)
+  // Relue juste avant d'écrire : une demande tapée entre-temps reste.
+  const owner = decodeURIComponent(paths.list.slice(paths.list.lastIndexOf('/') + 1).replace(/\.json$/, ''))
+  const current = await readTasks($, owner)
+  const kept = current.tasks.filter(one => one.thread !== undefined)
+  const ids = new Set(kept.map(one => one.id))
+  await writeTasks($, { ...current, tasks: kept, now: current.now.filter(id => ids.has(id)), later: current.later.filter(id => ids.has(id)) }, owner)
   await $.fs.remove(paths.base)
+  await $.process.run(['mkdir', '-p', `${S.base}/yah/vidages`])
+  await writeAtomic($, drainedMark(role), String(await $.clock.now()))
 }
 
 // Un passage du vidage, au battement : tout ce que la session a gardé, dans l'ordre où elle l'a écrit,

@@ -1,7 +1,7 @@
 import { measureMemory } from './memory'
 import { refreshDirectory } from './directory'
 import { adoptSession, retryForkRole, syncGroup } from './identity'
-import { drainWaiting } from './drain'
+import { drainWaiting, leftoverList } from './drain'
 import { followState, wakeMarkPath, writeEntry } from './registry'
 import { refreshFiche } from './roles'
 import { S } from './state'
@@ -125,9 +125,12 @@ let isDrained = false
 async function drainOnce($: any) {
   if (isDrained || !S.isStarted || S.isOneShot) return
   const isReady = await threadsReady($)
-  const lists = S.role && isReady ? { list: tasksPath(taskOwner()), base: roleTasksPath(S.role) } : undefined
+  // La liste du rôle attend que les fils soient relevés, et qu'aucun tour ne soit en cours : elle est
+  // réécrite, et le tour y note ses demandes tapées.
+  const isListTime = !!S.role && isReady && !S.busy
+  const lists = isListTime ? await leftoverList($, S.role!, tasksPath(taskOwner()), roleTasksPath(S.role!)) : undefined
   if (!(await drainWaiting($, lists))) return
-  if (!S.role || isReady) isDrained = true
+  if (!S.role || isListTime) isDrained = true
 }
 
 // Rouverte par un réveil (le marqueur posé par wake.ts, avec l'heure du réveil) : elle se refermera seule
