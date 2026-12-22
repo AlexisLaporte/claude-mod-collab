@@ -1,7 +1,7 @@
 import { noteAnnounced } from './fils'
 import { adoptGroup, takeRole } from './roles'
 import { S } from './state'
-import { setAdopted } from './store'
+import { TRANSVERSE, adoptedGroups, projectRow, setAdopted, textOf } from './store'
 import { askedAfter, todoTool } from './tasks'
 import { noteAskedContext } from './vues'
 import { alertOnce, callTool, isMaybeDone, isUnreachable, logOnce, savedTools, yahTools } from './yah'
@@ -86,7 +86,7 @@ async function here($: any, tool: ToolName, params: Record<string, unknown>): Pr
   if (tool === 'role') {
     const names = Object.keys(params)
     const local = names.filter(name => defOf('role').here.includes(name))
-    if (names.length && !local.length) return undefined
+    if (names.length && !local.length) return checkNewRolePlace($, params)
     const [gesture] = local
     const others = names.filter(name => name !== gesture)
     if (others.length) throw new Error(`${others.join(', ')} : pas avec ${gesture}.`)
@@ -100,6 +100,18 @@ async function here($: any, tool: ToolName, params: Record<string, unknown>): Pr
     for (const name of ROLELESS_DENIED) if (params[name] !== undefined) throw new Error(`${name} : pour une session qui tient un rôle (/role <nom>).`)
     return todoTool($, params)
   }
+  return undefined
+}
+
+// Une fiche neuve dans un groupe que yah tient mais que cette machine n'a pas adopté : refusée avant
+// l'envoi, car la session ne pourrait pas prendre le rôle ici (yah ne sait pas ce qu'une machine adopte).
+// Un groupe que yah n'a pas, ou une fiche déjà écrite : l'appel part, yah répond.
+async function checkNewRolePlace($: any, params: Record<string, unknown>): Promise<undefined> {
+  const { write: name, group } = params
+  if (typeof name !== 'string' || name.includes('/') || typeof group !== 'string' || group === TRANSVERSE) return undefined
+  if (await textOf($, 'card', name)) return undefined
+  if ((await projectRow($, group))?.status !== 'active') return undefined
+  if (!(await adoptedGroups($)).includes(group)) throw new Error(`Le groupe « ${group} » n'est pas adopté sur cette machine : outil role, adopt, d'abord (la personne confirme).`)
   return undefined
 }
 

@@ -10,7 +10,7 @@ import { PERSON } from './threads'
 import type { Header, Thread } from './threads'
 import { historyPage, yahHistory, yahThreads } from './yah'
 import type { Finished } from './yah'
-import { clip, key, plain, plainText } from './util'
+import { NAME_MAX, clip, key, oneLine, plain, plainText } from './util'
 import { dayOf } from './urgency'
 import { shortNumber } from './vues'
 
@@ -175,7 +175,8 @@ function exchangeLines(thread: Thread): string[] {
   return thread.messages.flatMap(one => {
     const when = dayOf(one.at) === end ? hourOf(one.at) : `${dateOf(one.at, finishedAt(thread))} ${hourOf(one.at)}`
     const gesture = one.kind === 'message' ? '' : ` — ${GESTURE_SAID[one.kind] ?? one.kind}`
-    const choice = one.choice !== null && thread.options?.[one.choice] !== undefined ? ` [${thread.options[one.choice]}]` : ''
+    const chosen = one.choice === null ? undefined : thread.options?.[one.choice]
+    const choice = chosen === undefined ? '' : ` [${oneLine(chosen, NAME_MAX)}]`
     const [first, ...rest] = plain(plainText(one.text ?? '')).split('\n').map(line => line.trim()).filter(Boolean)
     return [`${when} ${nameOf(one.author, 'toi')}${gesture}${choice}${first ? ` : ${first}` : ''}`, ...rest.map(line => `      ${line}`)]
   })

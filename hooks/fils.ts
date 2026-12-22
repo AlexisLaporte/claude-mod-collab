@@ -4,7 +4,7 @@ import { isRecall, lastAuthor, viewsOf } from './threads'
 import { shortDay } from './urgency'
 import type { Header } from './threads'
 import { PERSON, threadHeaders, yahThreads } from './yah'
-import { clip, key, plainText } from './util'
+import { NAME_MAX, SUBJECT_MAX, key, oneLine } from './util'
 
 // ---------- Les fils dans la session ----------
 // Rien n'entre en silence dans le contexte : un fil nouveau s'annonce par une ligne, soumise comme un
@@ -41,7 +41,7 @@ export function arrangedText(detail: unknown): string {
 // Ce qui se dit d'un fil dans la ligne : sa sorte, qui l'a fait bouger, et son sujet. arranged : ce qu'un
 // autre que le porteur a changé, quand son dernier mouvement est un rangement (relu chez yah, newsLine).
 export function lineOf(one: Header, role: string, arranged?: string) {
-  const subject = clip(plainText(one.subject).replace(/\s+/g, ' '), 120)
+  const subject = oneLine(one.subject, SUBJECT_MAX)
   // Sans auteur : un message de yah lui-même (canal conversion : ce qu'il a fait d'une ancienne lettre).
   const by = (name: string | null) => (name === PERSON ? 'la personne' : name === null ? 'yah' : `« ${name} »`)
   const marks = [one.priority, one.blocking ? 'bloquante' : ''].filter(Boolean).join(', ')
@@ -49,7 +49,7 @@ export function lineOf(one: Header, role: string, arranged?: string) {
   const last = one.last
   const isOpening = !last || last.id === one.id
   if (isOpening) return `n° ${one.id}, ${kind} de ${by(one.author)} : « ${subject} »`
-  if (isRecall(one)) return `rappel : n° ${one.id} « ${subject} », ${one.owner ? `à reprendre avec ${one.owner}` : 'à faire maintenant'}`
+  if (isRecall(one)) return `rappel : n° ${one.id} « ${subject} », ${one.owner ? `à reprendre avec ${oneLine(one.owner, NAME_MAX)}` : 'à faire maintenant'}`
   if ((last.kind === 'faite' || last.kind === 'abandonnee') && one.author && key(one.author) === key(role)) {
     return `n° ${one.id}, ta demande « ${subject} » : ${last.kind === 'faite' ? 'faite' : 'abandonnée'} par ${by(last.author)}`
   }

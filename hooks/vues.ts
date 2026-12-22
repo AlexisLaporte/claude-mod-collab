@@ -4,7 +4,7 @@ import { S, T } from './state'
 import type { Task, TaskStatus } from './state'
 import { bandMachine, viewsOf } from './threads'
 import type { Header, Message, Thread } from './threads'
-import { clip, plainText } from './util'
+import { NAME_MAX, SUBJECT_MAX, clip, oneLine, plainText } from './util'
 import { PERSON, ThreadRefused, alert, boitePage, closeThread, isUnanswered, reflect, unreflect, logOnce, mailPause, threadHeaders, writeThread, yahThreadRead, yahThreads } from './yah'
 
 // ---------- Les fils à l'écran ----------
@@ -44,13 +44,18 @@ export async function noteAskedContext($: any, id: number, context: string | und
   if (context) await update($, askedContexts, (known: Record<string, string>) => ({ ...known, [String(id)]: context }))
 }
 
+// Les réponses proposées d'une question, telles que le bandeau les montre : une ligne chacune.
+function optionsOf(one: Header): string[] {
+  return (one.options ?? []).map(option => oneLine(option, NAME_MAX))
+}
+
 function asTask(one: Header, status: TaskStatus): Task {
   return {
-    id: one.id, thread: one.id, subject: plainText(one.subject), status, by: one.author === PERSON ? 'la personne' : (one.author ?? '?'),
+    id: one.id, thread: one.id, subject: oneLine(one.subject, SUBJECT_MAX), status, by: one.author === PERSON ? 'la personne' : (one.author ?? '?'),
     createdAt: one.at, updatedAt: one.changedAt,
     ...(one.channel === 'invite' ? { isRequest: true } : {}),
     ...(one.priority ? { priority: one.priority } : {}), ...(one.due ? { due: one.due } : {}),
-    ...(one.ref ? { ref: one.ref } : {}), ...(one.owner ? { owner: one.owner } : {}),
+    ...(one.ref ? { ref: one.ref } : {}), ...(one.owner ? { owner: oneLine(one.owner, NAME_MAX) } : {}),
     ...(one.blocking ? { blocking: true } : {}), ...(one.starred ? { starred: true } : {}),
     ...(one.urgency ? { urgency: one.urgency } : {}), ...(one.returnsOn ? { returnsOn: one.returnsOn } : {}),
     ...(one.reminders?.length ? { reminders: one.reminders } : {}),
@@ -83,7 +88,7 @@ export async function screenOf($: any): Promise<{ mine: Task[]; news: Task[]; la
       return {
         ...asTask(one, one.kind === 'demande' ? 'to_you' : 'to_read'),
         result: body?.text ?? '(texte en cours de relève)',
-        ...(one.options ? { options: one.options } : {}),
+        ...(one.options ? { options: optionsOf(one) } : {}),
         ...(contexts[String(one.id)] ? { context: contexts[String(one.id)] } : {}),
         ...(held ? { held } : {}),
       }
@@ -200,8 +205,9 @@ export async function bandAct($: any, id: number, answer: string | undefined) {
   // celle qui a ouvert le fil.
   if (body.machine !== S.machine) throw new Error(`Posée depuis la machine ${body.machine ?? '?'} : réponds sur ${boitePage()}.`)
   if ((await read($, pendingBand)).some(one => one.id === id)) throw new Error(`Ta réponse au ${shortNumber(id)} attend encore yah : elle repart seule.`)
-  const base = { id, key: crypto.randomUUID(), at: await $.clock.now(), subject: plainText(header.subject), upTo: body.last }
-  const choice = answer === undefined ? -1 : (header.options ?? []).indexOf(answer)
+  const base = { id, key: crypto.randomUUID(), at: await $.clock.now(), subject: oneLine(header.subject, SUBJECT_MAX), upTo: body.last }
+  // Le bouton choisi, par sa place parmi ceux que le bandeau montre.
+  const choice = answer === undefined ? -1 : optionsOf(header).indexOf(answer)
   const one: BandGesture = header.kind === 'info'
     ? { ...base, gesture: 'read', said: 'Lu' }
     : answer === undefined || answer === NO_ANSWER
@@ -298,13 +304,13 @@ async function starText($: any, now: number): Promise<string | undefined> {
   }
   if ((await forPerson($)).some(one => one.kind === 'demande')) return undefined
   return `★ ${starred.length > 1 ? 'Priorités' : 'Priorité'} de la personne, ${starred.length > 1 ? 'rappelées' : 'rappelée'} jusqu'à ce qu'${starred.length > 1 ? 'elles soient finies' : 'elle soit finie'} :\n`
-    + starred.map(one => `— n° ${one.id} « ${clip(plainText(one.subject), 120)} » : continue-la, ou dis à la personne ce qui te bloque (outil ask).`).join('\n')
+    + starred.map(one => `— n° ${one.id} « ${oneLine(one.subject, SUBJECT_MAX)} » : continue-la, ou dis à la personne ce qui te bloque (outil ask).`).join('\n')
 }
 
 async function remindText($: any): Promise<string | undefined> {
   if (!S.role) return undefined
   const views = viewsOf(S.role, await threadHeaders($))
-  const now = views.now.map((one, i) => `${i + 1}. n° ${one.id}${one.priority ? ` (${one.priority})` : ''} ${clip(plainText(one.subject), 120)}`)
+  const now = views.now.map((one, i) => `${i + 1}. n° ${one.id}${one.priority ? ` (${one.priority})` : ''} ${oneLine(one.subject, SUBJECT_MAX)}`)
   if (!now.length && !views.news.length && !views.later.length && !views.waiting.length) return undefined
   return `Rappel de tes tâches (« ${S.role} ») :\n${now.length ? `Maintenant :\n${now.join('\n')}` : 'Maintenant : rien.'}\n`
     + `Nouvelles : ${views.news.length} · Plus tard : ${views.later.length} · J'attends : ${views.waiting.length} (outil task, action list).`

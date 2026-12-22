@@ -127,6 +127,15 @@ export function clip(text: string, max: number) {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
 }
 
+// Un champ de yah tenu sur une ligne, à l'écran comme dans un tour : un sujet (SUBJECT_MAX), une réponse
+// proposée ou un nom extérieur (NAME_MAX), les plafonds de yah. yah refuse désormais un séparateur de ligne
+// (U+2028, U+2029) à l'écriture, mais des fils anciens peuvent en porter.
+export const SUBJECT_MAX = 120
+export const NAME_MAX = 80
+export function oneLine(text: string, max: number) {
+  return clip(plainText(text), max)
+}
+
 // Un texte sans sa mise en forme markdown, ses paragraphes gardés.
 export function plain(text: string) {
   return text
