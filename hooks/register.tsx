@@ -11,6 +11,7 @@ import { LINE_HEAD } from './fils'
 import { WAKE, defaultMaxOpen, threshold } from './wake'
 import { hasTools, refreshTools, startTools, toolCall } from './outils'
 import { NO_ANSWER, bandAct, commentThread, noteCompacted, noteStart, noteTurnEnd, shortNumber } from './vues'
+import { goPrompt } from './go'
 import { H, HISTORY_COMMAND, closeHistory, historyLines, moveHistory, openHistory, searchHistory, toggleExchange } from './historique'
 import { isStopping } from './open'
 import { machineName, writeEntry } from './registry'
@@ -1198,6 +1199,7 @@ export const register: Register = (on, options) => {
     await $.command.register({ name: 'attend', description: `Vue d'ensemble : ce qui t'attend, avec un champ pour répondre, et les réponses à relire (aussi ${OVERVIEW_KEYS})` })
     await $.command.register({ name: 'taches', description: `Vue d'ensemble, sur les tâches de la session : chacune avec un champ pour la commenter (${TASKS_KEYS} : les déplier sous la conversation)` })
     await $.command.register({ name: HISTORY_COMMAND, description: `Historique du rôle, dans la liste dépliée au-dessus de l'invite (${TASKS_KEYS}, puis →) : /${HISTORY_COMMAND} <mots> pour chercher`, argumentHint: '<mots>' })
+    await $.command.register({ name: 'go', description: 'La session reprend ses tâches et avance jusqu\'à ce qu\'il ne reste rien qu\'elle puisse faire seule ; /go <précision> pour l\'orienter', argumentHint: '[précision]' })
     await $.command.register({ name: 'redemarrer', description: 'Redémarrer cette session avec sa conversation (un connecteur ou un réglage changé ne se voit qu\'après) : elle repart dans son onglet dès qu\'elle est au repos ; /redemarrer <profil> la relance sur ce profil, par claude-helper', argumentHint: '[profil]' })
     // Les outils gardés sur le poste, déclarés tout de suite ; ceux de yah, relus à côté.
     await startTools($, tools => declareTools($, tools))
@@ -1462,6 +1464,11 @@ export const register: Register = (on, options) => {
   })
 
   // /redemarrer : la session repart dans son onglet, avec sa conversation (restart.ts).
+  on('command.run', { command: 'go' }, async ($, e) => {
+    const text = goPrompt(e.args.trim())
+    $.clock.after(100, () => void $.prompt.submit({ text }).catch((err: any) => $.ui.toast(`/go : ${err?.message ?? err}`)))
+    return { text: 'La session reprend ses tâches.', isTextDisplayOnly: true }
+  })
   on('command.run', { command: 'redemarrer' }, async ($, e) => ({ text: await restart($, e.args.trim()), isTextDisplayOnly: true }))
 
   // /historique <mots> : la liste se déplie sur l'historique du rôle, qui cherche ces mots (sans mots : tout).
