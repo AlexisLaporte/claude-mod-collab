@@ -955,17 +955,18 @@ async function memoryView($: any, e: any) {
 }
 
 // Un appel d'un outil du mod : son résultat, ou son refus avec la raison.
-async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'role') {
+export async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'role') {
   // Rechargé à chaud, le mod relit d'abord l'identité de la session : avant, elle n'a ni identifiant ni rôle.
   if (!S.isStarted) return { deny: 'Le mod collab redémarre : réessaie dans quelques secondes.' }
+  // Les paramètres de l'outil seuls, sans les clés que l'appel porte à côté (CALL_KEYS).
+  const params = Object.fromEntries(Object.entries(e).filter(([name]) => !CALL_KEYS.includes(name)))
   try {
     if (tool === 'send') {
       checkParams(e, WRITE_TOOL, ['action', 'to', 'to_group', 'to_all', 'kind', 'subject', 'message', 'reply_to', 'blocking', 'priority', 'about', 'due', 'ref', 'id', 'ids'])
-      return { result: await sendTool($, e) }
+      return { result: await sendTool($, params) }
     }
     if (tool === 'task') {
       checkParams(e, TASK_TOOL, ['action', 'id', 'subject', 'description', 'status', 'result', 'priority', 'due', 'ref', 'queue', 'at', 'owner', 'assignee', 'blocking', 'role', 'since', 'until'])
-      const { tool: _t, tool_use_id: _u, agentId: _a, requestMeta: _m, ...params } = e
       // Une session sans rôle n'a pas de fils : sa liste reste sur le poste.
       if (!S.role) {
         for (const field of ['assignee', 'blocking', 'role', 'since', 'until']) if (e[field] !== undefined) throw new Error(`${field} : pour une session qui tient un rôle (/role <nom>).`)
@@ -975,7 +976,6 @@ async function runTool($: any, e: any, tool: 'send' | 'task' | 'ask' | 'role') {
     }
     if (tool === 'ask') {
       checkParams(e, ASK_TOOL, ['action', 'id', 'subject', 'text', 'options', 'about', 'blocking', 'priority', 'kind'])
-      const { tool: _t, tool_use_id: _u, agentId: _a, requestMeta: _m, ...params } = e
       return { result: await askTool($, params) }
     }
     checkParams(e, ROLE_TOOL, ['name', 'search', 'read', 'write', 'edit', 'text', 'version', 'group', 'manager', 'after', 'old_text', 'new_text', 'move', 'folder', 'tasks', 'etat', 'archive', 'unarchive', 'adopt', 'unadopt'])

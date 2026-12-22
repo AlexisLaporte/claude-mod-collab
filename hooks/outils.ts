@@ -1,6 +1,7 @@
 import { forPerson, lineOf, readThreads } from './fils'
 import { askedAfter } from './tasks'
 import { noteAskedContext } from './vues'
+import { managedRole } from './roles'
 import { S } from './state'
 import { viewsOf } from './threads'
 import type { Header, Priority, Queue } from './threads'
@@ -197,9 +198,11 @@ function afterOf(queue: Header[], at: unknown, movedId?: number): number | null 
 }
 
 // Le rôle dont on lit ou range les demandes : le sien, ou celui d'un rôle sous soi (yah vérifie).
-function roleOf(e: any): string {
+// Le rôle dont on lit la liste : le sien, ou, pour un manager, celui d'un rôle sous lui.
+async function roleOf($: any, e: any): Promise<string> {
   need(!!S.role, 'Cette session n\'a pas de rôle.')
-  return e.role === undefined ? S.role! : String(e.role).trim()
+  if (e.role === undefined || String(e.role).trim() === S.role) return S.role!
+  return managedRole($, String(e.role), 'Lecture', 'role')
 }
 
 async function headerOf($: any, id: number): Promise<Header> {
@@ -211,7 +214,7 @@ async function headerOf($: any, id: number): Promise<Header> {
 export async function taskTool($: any, e: any): Promise<string> {
   const action = String(e.action ?? 'list')
   if (action === 'situation') throw new Error('L\'action situation est retirée : ta situation se lit dans tes fils (outil role, etat). Un résultat de clôture dit ce qui est fait, avec le commit ou le lien.')
-  const role = roleOf(e)
+  const role = await roleOf($, e)
   if (action === 'list') {
     only(e, 'list', ['role'])
     return viewsText($, role)

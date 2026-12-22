@@ -118,6 +118,7 @@ function sendGesture($: any, one: BandGesture): Promise<Header | void> {
   const options = { channel: 'bandeau' as const, idempotencyKey: one.key }
   if (one.gesture === 'read') return yahThreadRead($, one.id, one.upTo, 'bandeau')
   if (one.gesture === 'choice') return writeThread($, one.id, { choice: one.choice, upTo: one.upTo }, options)
+  if (one.version === undefined) throw new Error(`n° ${one.id} : clôture gardée sans sa version.`)
   return closeThread($, one.id, one.status!, one.result!, { ...options, version: one.version, upTo: one.upTo })
 }
 

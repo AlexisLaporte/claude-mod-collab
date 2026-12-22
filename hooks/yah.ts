@@ -1104,11 +1104,12 @@ export function openThread($: any, opening: Opening, options: { channel?: 'invit
 export function writeThread($: any, id: number, message: { text?: string; choice?: number; upTo?: number }, options: { channel?: 'bandeau'; idempotencyKey?: string } = {}) {
   return threadGesture($, 'POST', `/threads/${id}/messages`, message, options)
 }
-export function changeThread($: any, id: number, change: Change, version?: number) {
+// yah exige la version lue (If-Match) pour changer ou clore un fil : 428 sans elle.
+export function changeThread($: any, id: number, change: Change, version: number) {
   return threadGesture($, 'PATCH', `/threads/${id}`, change, { version })
 }
 // upTo : pour la personne (canal bandeau), le dernier message qu'elle avait sous les yeux.
-export function closeThread($: any, id: number, status: 'faite' | 'abandonnee', result: string, options: { channel?: 'bandeau'; version?: number; idempotencyKey?: string; upTo?: number } = {}) {
+export function closeThread($: any, id: number, status: 'faite' | 'abandonnee', result: string, options: { channel?: 'bandeau'; version: number; idempotencyKey?: string; upTo?: number }) {
   const { upTo, ...rest } = options
   return threadGesture($, 'POST', `/threads/${id}/close`, { status, result, ...(upTo !== undefined ? { upTo } : {}) }, rest)
 }

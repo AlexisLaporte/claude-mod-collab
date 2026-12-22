@@ -14,15 +14,25 @@ import type { Kept, Opening, Queued } from './yah'
 // lettres (file), les réponses et fermetures de la personne dans le bandeau, ses gestes sur un message
 // (kept), et la liste de son rôle avec sa base. Chaque session vide les siens, une fois, sur les fils :
 // sous la clé d'idempotence d'origine (ou une clé stable), pour qu'un vidage repris ne double rien.
-// Un refus de yah est dit et l'objet retiré ; yah injoignable, la suite au battement suivant.
+// Un refus définitif de yah est dit et l'objet retiré ; un refus qui tient à la requête (version,
+// précondition, forme : KEEP_STATUSES) est dit et l'objet gardé ; yah injoignable, la suite au
+// battement suivant.
 
 class Pause extends Error {}
+// L'objet reste sur le poste, dit : le vidage passe au suivant, et le reprendra à la prochaine session.
+class Keep extends Error {}
+// Des refus qui ne disent rien de l'objet, seulement de la requête : il ne se perd pas sur eux.
+const KEEP_STATUSES = [412, 422, 428]
 
-// Un geste du vidage : fait, refusé (dit, puis oublié), ou remis (yah injoignable : Pause).
+// Un geste du vidage : fait, refusé (dit, puis oublié, ou gardé : Keep), ou remis (yah injoignable : Pause).
 async function attempt($: any, what: string, work: () => Promise<unknown>): Promise<void> {
   try {
     await work()
   } catch (err: any) {
+    if (err instanceof ThreadRefused && KEEP_STATUSES.includes(err.status)) {
+      await alert($, `${what} : refusé par yah au vidage (${clip(err.message, 300)}) ; gardé sur le poste, rien n'est perdu.`)
+      throw new Keep()
+    }
     if (err instanceof ThreadRefused) {
       await alert($, `${what} : refusé par yah au vidage (${clip(err.message, 300)}) ; retiré du poste.`)
       return
@@ -103,7 +113,7 @@ async function drainGesture($: any, one: Kept & { kind: 'gesture' }) {
     if (!thread) return
     const isCarrier = !!S.role && key(thread.assignee ?? '') === key(S.role)
     if (one.gesture === 'withdraw' && thread.status === 'ouverte') {
-      await closeThread($, thread.id, 'abandonnee', 'retirée par son auteur', { idempotencyKey: one.key })
+      await closeThread($, thread.id, 'abandonnee', 'retirée par son auteur', { version: thread.version, idempotencyKey: one.key })
     } else if (one.gesture === 'close' && thread.status === 'ouverte' && isCarrier) {
       await closeThread($, thread.id, 'abandonnee', 'sans objet', { version: thread.version, idempotencyKey: one.key })
     } else if (thread.messages.length) {
@@ -140,7 +150,7 @@ async function replayTask($: any, role: string, task: Task, base: TaskList | und
   const what = `tâche n° ${task.id} « ${clip(task.subject, 80)} »`
   if (isClosed) {
     const status = task.status === 'completed' ? 'faite' : 'abandonnee'
-    await attempt($, what, () => closeThread($, header.id, status, task.result || (status === 'faite' ? 'faite' : 'abandonnée'), { idempotencyKey: keyOf('close') }))
+    await attempt($, what, () => closeThread($, header.id, status, task.result || (status === 'faite' ? 'faite' : 'abandonnée'), { version: header.version, idempotencyKey: keyOf('close') }))
     return
   }
   const queue = queueOf(local, task.id)
@@ -150,7 +160,7 @@ async function replayTask($: any, role: string, task: Task, base: TaskList | und
     ...(task.due !== before.due ? { due: task.due ?? null } : {}),
     ...(task.ref !== before.ref ? { ref: task.ref ?? null } : {}),
   }
-  if (Object.keys(change).length) await attempt($, what, () => changeThread($, header.id, change))
+  if (Object.keys(change).length) await attempt($, what, () => changeThread($, header.id, change, header.version))
 }
 
 // La liste du rôle et sa base, rejouées puis retirées du poste.
@@ -162,7 +172,17 @@ async function drainList($: any, paths: { list: string; base: string }) {
   const known = await readJson($, paths.base)
   const base: TaskList | undefined = known?.base
   const byTask = new Map((await threadHeaders($)).filter(one => one.task && key(one.task.role) === key(role)).map(one => [one.task!.id, one]))
-  for (const task of local.tasks) await replayTask($, role, task, base, local, byTask)
+  let isKept = false
+  for (const task of local.tasks) {
+    try {
+      await replayTask($, role, task, base, local, byTask)
+    } catch (err) {
+      if (!(err instanceof Keep)) throw err
+      isKept = true
+    }
+  }
+  // Une tâche gardée garde la liste et sa base : la reprise rejoue le reste sous les mêmes clés, sans doublon.
+  if (isKept) return
   await $.fs.remove(paths.list)
   await $.fs.remove(paths.base)
 }
@@ -177,12 +197,17 @@ export async function drainWaiting($: any, listPaths?: { list: string; base: str
     const all = [...letters.map(one => ({ at: one.at, letter: one })), ...kept.map(one => ({ at: one.at, kept: one }))].sort((a, b) => a.at - b.at)
     for (const one of all) {
       if ('letter' in one && one.letter) {
-        await drainLetter($, one.letter)
+        await drainLetter($, one.letter).catch(err => { if (!(err instanceof Keep)) throw err })
         continue
       }
       const item = (one as { kept: Kept }).kept
-      if (item.channel === 'bandeau') await drainPerson($, item as Kept & { channel: 'bandeau' })
-      else if (item.kind === 'gesture') await drainGesture($, item)
+      try {
+        if (item.channel === 'bandeau') await drainPerson($, item as Kept & { channel: 'bandeau' })
+        else if (item.kind === 'gesture') await drainGesture($, item)
+      } catch (err) {
+        if (err instanceof Keep) continue
+        throw err
+      }
       await forgetKept($, item)
     }
     if (listPaths) await drainList($, listPaths)
