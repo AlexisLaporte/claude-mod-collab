@@ -1,36 +1,42 @@
 import { groupOfRole, isManagerOf, loadGroups } from './groups'
-import { TRANSVERSE, addressOf, originOf, shownDocs, textsStamp } from './store'
-import type { Doc } from './store'
+import { TRANSVERSE, actorRows, addressOf, adoptedGroups, originOf, textOf, textsStamp } from './store'
+import type { ActorRow, Text } from './store'
 import { S } from './state'
 import type { Entry, Fiche, Role } from './state'
 import { key } from './util'
 
 // ---------- Fiches des rôles ----------
-// Les fiches que yah tient (store.ts), actives ou archivées, pour les groupes adoptés ici et les
-// rôles transverses. Le groupe d'un rôle est celui où yah tient sa fiche (« _ » : transverse).
+// Les rôles que yah tient (store.ts), actifs ou archivés, avec leur fiche, pour les groupes adoptés
+// ici et les rôles transverses. Le groupe d'un rôle est celui que yah lui donne (« _ » : transverse).
 
-function roleOf(doc: Doc, groups: Awaited<ReturnType<typeof loadGroups>>): Role {
-  const group = doc.group === TRANSVERSE ? '' : doc.group
+function roleOf(actor: ActorRow, groups: Awaited<ReturnType<typeof loadGroups>>): Role {
+  const group = actor.group ?? ''
+  const name = actor.name.normalize('NFC')
   const own = groups.find(one => one.name === group)
-  const isInTree = !!own?.members.some(member => key(member) === key(doc.name))
-  return { name: doc.name, group, path: addressOf(doc.group, 'role', doc.name), isManager: isManagerOf(own, doc.name), ...(group && !isInTree ? { isOutOfTree: true } : {}) }
+  const isInTree = !!own?.members.some(member => key(member) === key(name))
+  return { name, group, path: addressOf(actor.group ?? TRANSVERSE, 'role', name), isManager: isManagerOf(own, name), ...(group && !isInTree ? { isOutOfTree: true } : {}) }
 }
 
-// Les fiches, vivantes (isArchived : supprimées dans yah, c'est-à-dire archivées), par nom ; relues
-// quand le cache change.
-let rolesCache = { stamp: '', list: [] as Role[], archived: [] as Role[], docs: new Map<string, Doc>() }
+// Les rôles qui ont une fiche, actifs ou archivés (isArchived), par nom ; relus quand le cache change.
+let rolesCache = { stamp: '', list: [] as Role[], archived: [] as Role[], cards: new Map<string, Text>() }
 
 async function refreshRoles($: any) {
   const stamp = await textsStamp($)
   if (stamp === rolesCache.stamp) return rolesCache
   const groups = await loadGroups($)
-  const docs = (await shownDocs($)).filter(doc => doc.kind === 'role')
-  const byName = (list: Doc[]) => list.map(doc => roleOf(doc, groups)).sort((a, b) => a.name.localeCompare(b.name, 'fr'))
+  const adopted = new Set(await adoptedGroups($))
+  const shown: [ActorRow, Text][] = []
+  for (const actor of await actorRows($)) {
+    if (actor.group !== null && !adopted.has(actor.group)) continue
+    const card = await textOf($, 'card', actor.name)
+    if (card) shown.push([actor, card])
+  }
+  const byName = (list: [ActorRow, Text][]) => list.map(([actor]) => roleOf(actor, groups)).sort((a, b) => a.name.localeCompare(b.name, 'fr'))
   rolesCache = {
     stamp,
-    list: byName(docs.filter(doc => !doc.deleted)),
-    archived: byName(docs.filter(doc => doc.deleted)),
-    docs: new Map(docs.map(doc => [addressOf(doc.group, 'role', doc.name), doc])),
+    list: byName(shown.filter(([actor]) => actor.status === 'active')),
+    archived: byName(shown.filter(([actor]) => actor.status === 'archived')),
+    cards: new Map(shown.map(([actor, card]) => [addressOf(actor.group ?? TRANSVERSE, 'role', actor.name.normalize('NFC')), card])),
   }
   return rolesCache
 }
@@ -39,9 +45,9 @@ export async function roles($: any): Promise<Role[]> {
   return (await refreshRoles($)).list
 }
 
-// Le document de yah d'une fiche, par son adresse.
-export async function roleDoc($: any, role: Role): Promise<Doc | undefined> {
-  return (await refreshRoles($)).docs.get(role.path)
+// La fiche d'un rôle, par son adresse.
+export async function roleDoc($: any, role: Role): Promise<Text | undefined> {
+  return (await refreshRoles($)).cards.get(role.path)
 }
 
 // Un rôle transverse (sa fiche est dans le groupe « _ » de yah) : la session n'a pas de groupe.
@@ -80,9 +86,8 @@ export async function readFiche($: any, name: string | undefined): Promise<Fiche
 }
 
 // ---------- Rôles archivés ----------
-// Archiver un rôle supprime sa fiche dans yah (son historique la garde) : il sort des rôles, de
-// l'annuaire et de la recherche, sur toutes les machines, et sa session ne s'ouvre plus, ne se
-// réveille plus, ne reçoit plus de messages.
+// Un rôle archivé garde sa fiche dans yah, mais il sort des rôles, de l'annuaire et de la recherche,
+// sur toutes les machines, et sa session ne s'ouvre plus, ne se réveille plus, ne reçoit plus de messages.
 
 export async function archivedRoles($: any): Promise<Role[]> {
   const { list, archived } = await refreshRoles($)

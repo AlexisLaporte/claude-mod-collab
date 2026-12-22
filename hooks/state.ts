@@ -175,16 +175,12 @@ export const T: {
   isBandHidden: boolean
   // La liste au-dessus de l'invite dépliée (Maj+T, ctrl+x t) : les quatre files, titres seuls.
   isUnfolded: boolean
-  // Pour le rappel de la situation (situation.ts) : le dernier outil de travail (autre que ceux du mod)
-  // d'un tour fini de la session, le dernier changement de ses propres tâches, sa dernière situation
-  // écrite d'ici ; 0 : pas depuis le chargement du mod. turnWorkAt : le dernier outil de travail du tour en cours.
-  workedAt: number; mineChangedAt: number; situationAt: number; turnWorkAt: number; mineSig?: string
   // Le dernier changement du texte des tâches envoyé à la session (rappel des tâches) ; 0 : pas depuis le chargement du mod.
   tasksTextAt: number
   // Les minutes depuis lesquelles la session est à l'arrêt (urgency.ts), undefined sinon.
   stalled?: number
 } = { isPersonTurn: false, personTurnAt: 0, liveTurnAt: 0, turnStartAt: 0, turnRequest: undefined, tasksText: '', waiting: { toRead: 0, toYou: 0 }, mine: [], news: [], later: [], awaited: [], band: [], bandAt: 0, reread: [], isBandHidden: false, isUnfolded: false,
-  workedAt: 0, mineChangedAt: 0, situationAt: 0, turnWorkAt: 0, tasksTextAt: 0 }
+  tasksTextAt: 0 }
 
 // La ligne sous l'invite, telle qu'elle est montrée.
 export const L: { status: Status } = { status: {} }

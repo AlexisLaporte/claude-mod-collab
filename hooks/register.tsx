@@ -5,6 +5,7 @@ import { refreshChantier } from './chantier'
 import { askContext } from './context'
 import { refreshDirectory, searchRoles } from './directory'
 import { findDirGroup } from './groups'
+import { readReleve } from './store'
 import { groupOf, loadIdentity } from './identity'
 import { LINE_HEAD } from './fils'
 import { WAKE, defaultMaxOpen, threshold } from './wake'
@@ -1340,12 +1341,6 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  // Un tour de travail : un outil de la session autre que ceux du mod (le rappel de la situation,
-  // situation.ts). Ce qui attend la personne en plein tour, le battement le lit (followState).
-  on('tool.call', async ($, e, next) => {
-    if (e.agentId === undefined && !/^mcp__(collab|session)__/.test(String(e.tool))) T.turnWorkAt = await $.clock.now()
-    return next(e)
-  })
 
   // Les outils du mod, sous son nom. Les sessions ouvertes avant le renommage du 17/12/2026
   // (« session » → « collab ») gardent l'ancien nom jusqu'à leur redémarrage : leurs appels
@@ -1369,7 +1364,9 @@ export const register: Register = (on, options) => {
     const below: readonly any[] = out.instructionFiles ?? e.instructionFiles ?? []
     // Rechargé à chaud, le mod n'a pas encore relu l'identité de la session : sans rôle, il retirerait sa
     // fiche et l'annuaire. Il garde ses consignes du dernier rendu ; le démarrage redemande le contexte.
-    if (!S.isStarted) {
+    // De même tant que la machine n'a pas de relève de yah (la première, ou un yah qui ne sert pas encore
+    // GET /texts) : un cache vide les retirerait. La relève arrivée, la fiche change, et le contexte avec.
+    if (!S.isStarted || !(await readReleve($))) {
       const kept = (await read($, stack)).filter(one => isOwnInstruction(one.path) && !below.some((other: any) => other.path === one.path))
       return kept.length ? { ...out, instructionFiles: [...below, ...kept] } : out
     }
@@ -1395,7 +1392,6 @@ export const register: Register = (on, options) => {
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       S.busy = true
-      T.turnWorkAt = 0
       T.turnStartAt = await $.clock.now()
       await update($, turnOn, () => T.turnStartAt)
       await writeEntry($).catch(() => undefined)
@@ -1429,8 +1425,6 @@ export const register: Register = (on, options) => {
         S.contextCut = isCut
         await showStatus($)
       }
-      if (T.turnWorkAt) T.workedAt = T.turnWorkAt
-      T.turnWorkAt = 0
       await writeEntry($).catch(() => undefined)
       const since = await read($, personTurn)
       T.isPersonTurn = since > 0

@@ -1,12 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import { MACHINE, SHORT, SID, entries, isAlive, isWaiting, readEntry, saneRemote } from './registry'
-import { parseGroup } from './groups'
-import { GROUP, GROUP_KINDS, TRANSVERSE, addressOf, adoptedGroups, docId, idOfDoc, isRoleKind, readTexts, textsPath } from './store'
-import type { Doc, Kind, Texts } from './store'
+import { GROUP, TRANSVERSE, actorRows, adoptedGroups, relevePath } from './store'
+import type { ActorRow, Feed, ProjectRow, Releve, Text } from './store'
 import { S } from './state'
 import type { Entry, Join, MailKind, Place } from './state'
 import { key, plainText, readJson, writeAtomic } from './util'
-import { MOD_VERSION, diskMod, isNewer, loadedMod } from './version'
+import { MOD_VERSION, diskMod, isNewer, isUnderThisName, loadedMod } from './version'
 import { PERSON, isLive } from './threads'
 import type { Header, Thread } from './threads'
 import { LINK } from './link'
@@ -14,11 +13,11 @@ import { LINK } from './link'
 // ---------- yah : le service partagé entre les machines ----------
 // yah (dépôt AlexisLaporte/yah) relie les machines de la personne (un portable et un serveur, par
 // exemple) : la liste des sessions de chaque machine, les fils (messages et demandes, entre
-// sessions et avec la personne), les textes de groupe (description, chantier, fiche) et les fiches de rôle.
+// sessions et avec la personne), les rôles et les groupes, leurs fiches, briefs et en cours.
 //
-// yah tient les fiches de rôle et les textes de groupe : aucun fichier n'en est la source. Le mod les
-// lit dans un cache privé (store.ts), relevé par /sync, et les écrit par l'outil role aux routes des
-// acteurs et des projets (actors.ts).
+// yah tient les rôles, les groupes et leurs textes : aucun fichier n'en est la source. Le mod les lit
+// dans un cache privé (store.ts), relevé par GET /texts, /actors et /projects, et les écrit par l'outil
+// role aux routes des acteurs et des projets (actors.ts).
 //
 // Le client ne tourne que si ~/.config/yah/client.json existe (url, machine, token, workspaceRoot,
 // et accessId avec accessSecret derrière Cloudflare Access ; mode 600, sans ACL) : sans lui, la
@@ -32,7 +31,8 @@ import { LINK } from './link'
 // - publie la liste des sessions de la machine (tout de suite quand elle change, au moins toutes
 //   les PUBLISH_MS : yah tient pour fermée une machine muette depuis 5 min) ;
 // - toutes les SYNC_MS (tout de suite après un geste d'une session d'ici), lit les sessions des autres
-//   machines (yah/sessions.json), la pause, les en-têtes des fils (yah/fils.json) et les textes.
+//   machines (yah/sessions.json), la pause, les en-têtes des fils (yah/fils.json), les textes, les rôles
+//   et les groupes (yah/releve.json).
 // Chaque étape a sa propre erreur : une étape qui échoue n'empêche pas les suivantes.
 //
 // Chaque geste sur un fil (ouvrir, écrire, ranger, passer, clore, rouvrir, lire) part de la session qui
@@ -84,11 +84,9 @@ const PAGE = 100
 const ALERTS_MAX = 1024 * 1024
 // Ce qu'un toast ou le journal montre au plus de ce que dit le serveur.
 const DETAIL_MAX = 200
-// Le dossier de travail que déclare la fiche d'un groupe (« ## Dossier de travail : <chemin> ») :
-// la règle de yah (sous YAH_WORKSPACE_ROOT, le workspaceRoot de client.json), reprise ici, et vraie
-// aussi du chemin réel (pas de lien vers le dossier personnel).
+// Le dossier de travail d'un groupe : la règle de yah (sous YAH_WORKSPACE_ROOT, le workspaceRoot de
+// client.json), reprise ici, et vraie aussi du chemin réel (pas de lien vers le dossier personnel).
 const WORK_SEGMENT = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/
-const WORK_LINE = /^##[ \t]*Dossier de travail[ \t]*:[ \t]*(.*?)[ \t]*$/gm
 // Cloudflare refuse les agents génériques (erreur 1010).
 const USER_AGENT = 'claude-mod-collab'
 // accessId et accessSecret : le jeton de service de Cloudflare Access, les deux ou aucun.
@@ -468,7 +466,7 @@ export async function call($: any, method: string, path: string, options: CallOp
     ...options.headers,
   }
   if (options.body !== undefined) headers['Content-Type'] = 'application/json'
-  // isSession : une lecture faite au nom de la session (GET /mail/{id} : yah dit ce qu'elle peut voir).
+  // isSession : une lecture faite au nom de la session (GET /threads?ids : yah dit ce qu'elle peut voir).
   if (options.isWrite || options.isSession) {
     headers['Yah-Session'] = S.sid
     // Le bandeau parle pour la personne seule ; à l'invite, la personne parle au rôle de la session, que yah lit.
@@ -623,7 +621,7 @@ async function leaderCycle($: any, now: number) {
       [isPull, () => sweepQueue($, now)],
       [isPull, () => pullDelivery($, held, now)],
       [isPull, () => pullThreads($, held, now)],
-      [isPull, () => syncTexts($, held, now)],
+      [isPull, () => pullReleve($, held, now)],
       [isPull, () => pullReservations($, held)],
     ]
     const failures: unknown[] = []
@@ -672,8 +670,6 @@ function sessionOf(entry: Entry, now: number, machine: string) {
     closedAt: time(entry.closedAt) ?? (isOpen ? null : Math.round(entry.at)),
     at: Math.round(entry.at),
     typedAt: time(entry.typedAt),
-    // Affichée chez la personne (onglet tmux attaché, fenêtre kitty) ; absent : inconnu, ou fermée.
-    visible: isOpen && typeof entry.term?.visible === 'boolean' ? entry.term.visible : undefined,
     // Sur quelles machines de rendu ; absent : fermée, ou hors d'un terminal connu.
     renders: isOpen ? rendersOf(entry.term, machine) : undefined,
     // Comment la rejoindre sur sa machine ; null : fermée, ou hors d'un terminal connu.
@@ -715,8 +711,7 @@ async function cwdOf($: any, entry: Entry, isOpen: boolean): Promise<string | un
 
 // La liste de la machine, ouvertes d'abord, MAX_SESSIONS au plus, dont toujours la dernière session
 // fermée de chaque rôle (la page « équipe » de yah propose de la reprendre) ; une inscription sans
-// battement (at) lisible est omise. Chacune avec les lettres qui l'attendent (inbox) ; ses demandes, yah
-// les tire des fils.
+// battement (at) lisible est omise. Ses lettres et ses demandes, yah les tire des fils.
 // sig : ce qui la change, hors du battement des sessions ouvertes, qui bouge sans cesse.
 async function snapshotOf($: any, now: number) {
   const order = (a: { session: { closedAt: number | null; at: number } }, b: typeof a) =>
@@ -756,8 +751,8 @@ function sessionsPath() {
   return `${dir()}/sessions.json`
 }
 
-// La plus haute version du mod tirée sur une autre machine, selon la relève ; undefined si aucune ne
-// la publie (yah absent, ou des mods d'avant la 0.69.0).
+// La plus haute version du mod tirée sur une autre machine, selon la relève, parmi celles d'avant le
+// renommage (isUnderThisName) ; undefined si aucune ne la publie (yah absent, ou des mods d'avant la 0.69.0).
 export async function publishedMod($: any): Promise<{ version: string; machine: string } | undefined> {
   if (!Y.config) return undefined
   const cache = await readJson($, sessionsPath())
@@ -765,6 +760,7 @@ export async function publishedMod($: any): Promise<{ version: string; machine: 
   let best: { version: string; machine: string } | undefined
   for (const one of cache.machines) {
     if (typeof one?.machine !== 'string' || typeof one.mod !== 'string' || !MOD_VERSION.test(one.mod)) continue
+    if (!isUnderThisName(one.mod)) continue
     if (!best || isNewer(one.mod, best.version)) best = { version: one.mod, machine: one.machine }
   }
   return best
@@ -873,20 +869,11 @@ export async function reservedElsewhere($: any, group: string | undefined): Prom
 }
 
 // La machine à laquelle ce rôle est réservé, si ce n'est pas celle-ci. Comme yah : le groupe de sa
-// fiche l'emporte ; sans fiche, le rôle est réservé dès que l'arbre d'un groupe réservé le nomme,
-// que ce groupe soit adopté ici ou non. Un arbre illisible lève une erreur : on ne sait pas trancher.
+// fiche l'emporte ; sans fiche, le groupe que yah donne au rôle actif de ce nom, adopté ici ou non.
 export async function roleReservedElsewhere($: any, name: string, ficheGroup: string | undefined): Promise<string | undefined> {
   if (ficheGroup !== undefined) return reservedElsewhere($, ficheGroup)
-  const away = await reservedAway($)
-  if (!away.size) return undefined
-  const docs = (await readTexts($))?.docs ?? {}
-  for (const [group, machine] of away) {
-    const doc = docs[docId(group, 'description')]
-    if (!doc || doc.deleted) continue
-    const tree = parseGroup(group, addressOf(group, 'description'), doc.body)
-    if (tree.members.some(member => key(member) === key(name))) return machine
-  }
-  return undefined
+  const actor = (await actorRows($)).find(one => one.status === 'active' && key(one.name) === key(name))
+  return actor?.group ? reservedElsewhere($, actor.group) : undefined
 }
 
 // ---------- Courrier ----------
@@ -897,7 +884,7 @@ const SUBJECT_MAX = 120
 // L'adresse de la personne, et l'expéditrice de ce qu'elle écrit (définie avec les fils).
 export { PERSON }
 
-// Le corps de POST /mail (README de yah, « Messages »).
+// Une lettre telle que la session l'écrivait avant les fils (le mod d'attente, 0.77) : drain.ts la vide sur les fils.
 export type Outgoing = { kind: MailKind; subject: string; to?: string; text?: string; options?: string[]; replyTo?: number; choice?: number; about?: string }
 // Une lettre que le mod d'attente a gardée dans la file de la session : sa clé (celle de son envoi), son
 // corps, la session qui l'a écrite ; le lien vers une tâche d'alors ne sert plus.
@@ -1200,120 +1187,121 @@ export async function mailPause($: any): Promise<{ since: number; by: string } |
 
 // ---------- Ce qui attend la personne ----------
 
-// ---------- Textes ----------
-// La session du bail relève /sync dans le cache (store.ts) : chaque document pour lui-même, réduit à
-// du texte brut (plainText), 256 Kio au plus ; tout, de loin en loin (FULL_MS). Puis elle écrit les
-// fichiers du dossier de travail des groupes adoptés (syncFiles).
+// ---------- La relève ----------
+// La session du bail relève dans le cache (store.ts) les textes (GET /texts, par pages), les rôles
+// (GET /actors) et les groupes (GET /projects), chacun depuis son repère ; tout, de loin en loin
+// (FULL_MS) : une relève complète remplace sa part du cache, une fois lue jusqu'au bout. Un texte est
+// réduit à du texte brut (plainText), 256 Kio au plus.
+// Le cache ne s'écrit qu'une fois chaque route lue en entier : jusque-là, les sessions gardent les
+// consignes qu'elles ont (register.tsx). Ensuite, une route qui échoue laisse sa part telle quelle ;
+// l'erreur va au journal, et un 404 (un yah qui ne sert pas encore la route) en alerte. Puis la session
+// écrit le .claude/session.json des dossiers de travail des groupes adoptés (syncWorkFolders).
 
-function readyTexts(raw: any): Texts {
-  if (raw?.source === source() && Number.isSafeInteger(raw.since) && typeof raw.fullAt === 'number' && raw.docs && typeof raw.docs === 'object') {
-    // Les fichiers de dossier (kind file) que le mod gardait avant la 0.73.0 ne sont plus des siens.
-    const docs: Record<string, Doc> = Object.fromEntries(Object.entries(raw.docs as Record<string, Doc>).filter(([, doc]) => (doc?.kind as string) !== 'file'))
-    return { source: raw.source, since: raw.since, fullAt: raw.fullAt, docs }
-  }
-  return { source: source(), since: 0, fullAt: 0, docs: {} }
+type Part = 'texts' | 'actors' | 'projects'
+
+function emptyFeed<T>(): Feed<T> {
+  return { since: 0, fullAt: 0, items: {} }
 }
 
-async function loadTexts($: any): Promise<Texts> {
-  return readyTexts(await readJson($, textsPath()))
-}
-
-async function saveTexts($: any, texts: Texts) {
-  await writeAtomic($, textsPath(), JSON.stringify(texts))
+function readyReleve(raw: any): Releve {
+  const feed = (one: any) => (Number.isSafeInteger(one?.since) && typeof one?.fullAt === 'number' && one?.items && typeof one.items === 'object' ? one : emptyFeed())
+  if (raw?.source === source()) return { source: raw.source, texts: feed(raw.texts), actors: feed(raw.actors), projects: feed(raw.projects) }
+  return { source: source(), texts: emptyFeed(), actors: emptyFeed(), projects: emptyFeed() }
 }
 
 function isCardName(name: unknown): name is string {
   return typeof name === 'string' && SHORT.test(name) && !/^[_.]/.test(name)
 }
 
-// Un document de yah tel que le cache le garde, s'il est de ceux que le mod lit ; undefined sinon.
-// Une suppression garde le texte de la version d'avant (previous), pour désarchiver.
-function docOf(raw: any, previous: Doc | undefined): Doc | undefined {
-  if (!raw || !Number.isSafeInteger(raw.version) || raw.version <= 0 || typeof raw.deleted !== 'boolean') return undefined
-  if (!raw.deleted && typeof raw.body !== 'string') return undefined
-  if (typeof raw.group !== 'string' || !(raw.group === TRANSVERSE ? isRoleKind(raw.kind) : GROUP.test(raw.group))) return undefined
-  let name = ''
-  if (raw.kind === 'role') {
-    if (!isCardName(raw.role)) return undefined
-    name = raw.role.normalize('NFC')
-  } else if (raw.kind === 'situation') {
-    if (!isCardName(raw.name)) return undefined
-    name = raw.name.normalize('NFC')
-  } else if (!(GROUP_KINDS as readonly string[]).includes(raw.kind)) return undefined
+function isGroup(name: unknown): name is string {
+  return typeof name === 'string' && GROUP.test(name)
+}
+
+// Ce que la relève fait d'un élément d'une route : [clé, valeur] à garder ; undefined, ce n'est pas de
+// ceux que le mod lit ; une phrase, laissé, et dit au journal.
+type Taken<T> = [string, T] | string | undefined
+
+// Un texte de yah tel que le cache le garde. Trop long : laissé.
+function takeText(raw: any): Taken<Text> {
+  const kind = raw?.kind
+  const owner = kind === 'card' ? raw.role : raw?.group
+  if (!(kind === 'card' ? isCardName(owner) : (kind === 'brief' || kind === 'current') && isGroup(owner))) return undefined
+  if (!Number.isSafeInteger(raw.version) || raw.version <= 0 || typeof raw.body !== 'string') return undefined
+  if (utf8Length(raw.body) > MAX_TEXT) return `yah : ${kind} « ${owner} » version ${raw.version} dépasse ${MAX_TEXT} octets : pas pris`
   const author = raw.author ?? {}
-  return {
-    group: raw.group, kind: raw.kind, name, version: raw.version, deleted: raw.deleted,
-    body: raw.deleted ? previous?.body ?? '' : plainText(raw.body),
+  const text: Text = {
+    kind, owner: owner.normalize('NFC'), version: raw.version, body: plainText(raw.body),
     ...(typeof author.machine === 'string' && MACHINE.test(author.machine) ? { machine: author.machine } : {}),
     ...(typeof author.role === 'string' && SHORT.test(author.role) ? { role: author.role } : {}),
     ...(typeof raw.at === 'number' ? { at: raw.at } : {}),
   }
+  return [`${kind}/${key(text.owner)}`, text]
 }
 
-// Un document reçu de yah entre dans le cache, s'il est plus récent que ce qu'il tient. Trop long : dit, laissé.
-async function takeDoc($: any, texts: Texts, raw: any): Promise<Doc | undefined> {
-  const id = typeof raw?.group === 'string' && typeof raw?.kind === 'string' ? docId(raw.group, raw.kind, raw.kind === 'role' ? raw.role : raw.name ?? '') : ''
-  const previous = id ? texts.docs[id] : undefined
-  if (previous && raw.version <= previous.version) return previous
-  if (!raw?.deleted && typeof raw?.body === 'string' && utf8Length(raw.body) > MAX_TEXT) {
-    await logOnce($, `yah : ${id} version ${raw.version} dépasse ${MAX_TEXT} octets : pas prise`)
-    return previous
-  }
-  const doc = docOf(raw, previous)
-  if (!doc) return previous
-  texts.docs[idOfDoc(doc)] = doc
-  return doc
+// Un rôle de yah (pas la personne), par sa clé.
+function takeActor(raw: any): Taken<ActorRow> {
+  if (raw?.kind !== 'role' || !isCardName(raw.name) || !(raw.group === null || isGroup(raw.group))) return undefined
+  if (!(raw.manager === null || isCardName(raw.manager)) || (raw.status !== 'active' && raw.status !== 'archived') || typeof raw.manages !== 'boolean') return undefined
+  const name = raw.name.normalize('NFC')
+  return [key(name), { name, group: raw.group, manager: raw.manager === null ? null : raw.manager.normalize('NFC'), status: raw.status, manages: raw.manages }]
 }
 
-async function pullTexts($: any, texts: Texts, held: Held, now: number) {
-  if (now - texts.fullAt >= FULL_MS) {
-    texts.since = 0
-    texts.fullAt = now
-  }
+function takeProject(raw: any): Taken<ProjectRow> {
+  if (!isGroup(raw?.name) || (raw.status !== 'active' && raw.status !== 'archived') || !(raw.folder === null || typeof raw.folder === 'string')) return undefined
+  return [raw.name, { name: raw.name, status: raw.status, folder: raw.folder }]
+}
+
+// Une route, depuis le repère de sa part du cache, ou depuis 0 quand la relève complète est due. Rend
+// la part à jour ; une erreur la laisse telle quelle.
+async function pullFeed<T>($: any, part: Part, feed: Feed<T>, take: (raw: any) => Taken<T>, held: Held, now: number): Promise<Feed<T>> {
+  const isFull = !feed.fullAt || now - feed.fullAt >= FULL_MS
+  const next: Feed<T> = isFull ? { since: 0, fullAt: now, items: {} } : { ...feed, items: { ...feed.items } }
   for (;;) {
-    const reply = await call($, 'GET', `/sync?since=${texts.since}&limit=${PAGE}`, { held })
+    const path = `/${part}?since=${next.since}${part === 'texts' ? `&limit=${PAGE}` : ''}`
+    const reply = await call($, 'GET', path, { held })
     if (reply.status === 304) break
-    const { seq, documents, more } = reply.body ?? {}
-    if (reply.status !== 200 || !Number.isSafeInteger(seq) || !Array.isArray(documents)) {
-      throw new Error(`GET /sync : réponse inattendue (${reply.status}) : ${detailOf(reply)}`)
+    const list = reply.body?.[part]
+    if (reply.status !== 200 || !Number.isSafeInteger(reply.body?.seq) || !Array.isArray(list)) {
+      if (reply.status === 404) await alertOnce($, `yah ne sert pas GET /${part} (404) : ce yah est plus ancien que ce mod. Les sessions gardent les consignes qu'elles ont ; une session neuve n'en a pas.`)
+      throw new Error(`GET /${part} : réponse inattendue (${reply.status}) : ${detailOf(reply)}`)
     }
-    for (const raw of documents) await takeDoc($, texts, raw)
-    texts.since = seq
-    if (more !== true || !documents.length) break
+    for (const raw of list) {
+      const one = take(raw)
+      if (typeof one === 'string') await logOnce($, one)
+      else if (one) next.items[one[0]] = one[1]
+    }
+    next.since = reply.body.seq
+    if (reply.body.more !== true || !list.length) break
   }
+  return next
 }
 
-async function syncTexts($: any, held: Held, now: number) {
-  const texts = await loadTexts($)
-  try {
-    await pullTexts($, texts, held, now)
-  } finally {
-    await saveTexts($, texts)
+async function pullReleve($: any, held: Held, now: number) {
+  const raw = await readJson($, relevePath())
+  const releve = readyReleve(raw)
+  const before = JSON.stringify(releve)
+  let failure: unknown
+  const steps: [Part, () => Promise<void>][] = [
+    ['texts', async () => { releve.texts = await pullFeed($, 'texts', releve.texts, takeText, held, now) }],
+    ['actors', async () => { releve.actors = await pullFeed($, 'actors', releve.actors, takeActor, held, now) }],
+    ['projects', async () => { releve.projects = await pullFeed($, 'projects', releve.projects, takeProject, held, now) }],
+  ]
+  for (const [, step] of steps) {
+    try {
+      await step()
+    } catch (err) {
+      failure ??= err
+      if (err instanceof Stop || (err instanceof Unreachable && err.isNoAnswer)) break
+      if (failure !== err) await logOnce($, `yah : ${clip((err as any)?.message ?? err, DETAIL_MAX)}`)
+    }
   }
-  await syncWorkFolders($, texts)
-  await saveTexts($, texts)
+  const isWhole = releve.texts.fullAt && releve.actors.fullAt && releve.projects.fullAt
+  if (isWhole && JSON.stringify(releve) !== before) await writeAtomic($, relevePath(), JSON.stringify(releve))
+  if (isWhole) await syncWorkFolders($, releve)
+  if (failure) throw failure
 }
 
-// ---------- Écrire dans yah ----------
-// Une session écrit sa situation (situation.ts) aux anciennes routes des textes, sous le verrou de la
-// machine : le cache prend aussitôt la version écrite. Les fiches, les briefs, les en cours et les rôles
-// s'écrivent aux routes des acteurs et des projets (actors.ts). Toujours sous le rôle de la session, s'il en a un.
-
-export type Written = { doc: Doc } | { conflict: Doc | undefined }
-
-const LOCK_TRIES = 75
-const LOCK_POLL_MS = 200
-
-// Le verrou de la machine, attendu LOCK_TRIES × LOCK_POLL_MS au plus : un cycle le tient quelques secondes.
-async function waitLock<T>($: any, work: (held: Held) => Promise<T>): Promise<T> {
-  await needClient($)
-  for (let n = 0; n < LOCK_TRIES; n++) {
-    const done = await withLock($, async held => ({ value: await work(held) }), false)
-    if (done) return done.value
-    await $.clock.sleep(LOCK_POLL_MS)
-  }
-  throw new Error(`la synchro yah de cette machine tient le verrou depuis ${(LOCK_TRIES * LOCK_POLL_MS) / 1000} s : rien n'est écrit, réessaie dans un moment.`)
-}
+// ---------- Le client ----------
 
 // Le client yah prêt, sinon une erreur qui dit pourquoi rien n'est écrit.
 export async function needClient($: any) {
@@ -1324,60 +1312,16 @@ async function readyClient($: any) {
   return (await yahState($)) === 'ready'
 }
 
-function urlOf(group: string, kind: Kind, name: string) {
-  if (kind === 'role') return `/groups/${group}/roles/${encodeURIComponent(name)}`
-  if (kind === 'situation') return `/groups/${group}/situations/${encodeURIComponent(name)}`
-  return `/groups/${group}/${kind}`
-}
-
-// Ce que yah répond à une écriture refusée, en clair.
-function writeRefusal(reply: Reply) {
-  return `yah refuse (${reply.status} : ${detailOf(reply)})`
-}
-
-// La version que yah tient, entrée dans le cache ; undefined s'il n'en a pas (404).
-async function fetchDoc($: any, texts: Texts, group: string, kind: Kind, name: string, held: Held): Promise<Doc | undefined> {
-  const reply = await call($, 'GET', urlOf(group, kind, name), { held })
-  if (reply.status === 404) return undefined
-  if (reply.status !== 200) throw new Error(`GET ${urlOf(group, kind, name)} : ${writeRefusal(reply)}`)
-  return takeDoc($, texts, reply.body)
-}
-
-// Une nouvelle version : sur expected (If-Match), ou un texte que yah n'a pas, ou plus (expected 0 :
-// If-None-Match: *). Une autre version en vigueur (412) : { conflict } avec celle de yah, mise en cache.
-// signAs : voir call.
-export async function yahPut($: any, group: string, kind: Kind, name: string, body: string, expected: number, signAs?: string): Promise<Written> {
-  return waitLock($, async held => {
-    const texts = await loadTexts($)
-    try {
-      const headers: Record<string, string> = expected ? { 'If-Match': `"${expected}"` } : { 'If-None-Match': '*' }
-      const reply = await call($, 'PUT', urlOf(group, kind, name), { body: { body }, headers, isWrite: true, signAs, held, isForbiddenAnswer: true })
-      if (reply.status === 412) return { conflict: await fetchDoc($, texts, group, kind, name, held) }
-      if (reply.status !== 200) throw new Error(writeRefusal(reply))
-      // yah répond sans le corps : c'est celui qui vient d'être écrit.
-      const doc = await takeDoc($, texts, { ...reply.body, body })
-      if (!doc) throw new Error(`PUT ${urlOf(group, kind, name)} : réponse inattendue : ${detailOf(reply)}`)
-      return { doc }
-    } finally {
-      await saveTexts($, texts)
-    }
-  })
-}
-
 // ---------- Dossier de travail ----------
-// La fiche d'un groupe adopté peut déclarer son dossier de travail : le mod y écrit seulement
+// Un groupe adopté peut avoir un dossier de travail (folder dans yah) : le mod y écrit seulement
 // .claude/session.json, qui dit à une session de quel groupe elle est. Les fichiers de Claude Code
 // (CLAUDE.md, .mcp.json) ne sont pas les siens : il ne les lit ni ne les écrit (décision d'Alexis du 21/12).
 
-// Le dossier de travail que déclare la fiche d'un groupe : un seul titre « ## Dossier de travail :
-// <chemin> », un chemin sous le dossier des projets (isWorkDir), tel qu'il s'écrit et là où il mène,
-// comparé au chemin réel du dossier des projets ; il doit exister ici,
-// il n'est jamais créé. undefined : la fiche n'en déclare pas.
-async function workFolder($: any, group: string, fiche: string): Promise<{ folder: string; root: string } | { refusal: string; isAlert: boolean } | undefined> {
-  const declared = [...fiche.matchAll(WORK_LINE)].map(one => one[1]!)
-  if (!declared.length) return undefined
-  if (declared.length > 1) return { refusal: `la fiche du groupe « ${group} » déclare ${declared.length} dossiers de travail`, isAlert: true }
-  const folder = declared[0]!.replace(/\/+$/, '')
+// Le dossier de travail d'un groupe : un chemin sous le dossier des projets (isWorkDir), tel qu'il
+// s'écrit et là où il mène, comparé au chemin réel du dossier des projets ; il doit exister ici, il
+// n'est jamais créé.
+async function workFolder($: any, declared: string): Promise<{ folder: string; root: string } | { refusal: string; isAlert: boolean }> {
+  const folder = declared.replace(/\/+$/, '')
   const base = Y.config?.workspaceRoot
   if (!base) return { refusal: 'le client yah est coupé', isAlert: false }
   if (!isWorkDir(folder, base)) return { refusal: `le dossier de travail ${clip(folder, 80)} n'est pas un chemin sous le dossier des projets ${base} (workspaceRoot de client.json), sans dossier caché ni « .. »`, isAlert: true }
@@ -1412,12 +1356,13 @@ async function sessionFile($: any, group: string, root: string) {
 
 const WORK_MODE = '644'
 
-async function syncWorkFolders($: any, texts: Texts) {
+async function syncWorkFolders($: any, releve: Releve) {
   for (const group of await adoptedGroups($)) {
-    const fiche = texts.docs[docId(group, 'fiche')]
-    const place = fiche && !fiche.deleted ? await workFolder($, group, fiche.body) : undefined
-    if (!place || 'refusal' in place) {
-      if (place?.isAlert) await alertOnce($, `le dossier de travail du groupe « ${group} » : ${place.refusal} ; .claude/session.json n'y est pas écrit.`)
+    const project = releve.projects.items[group]
+    if (project?.status !== 'active' || !project.folder) continue
+    const place = await workFolder($, project.folder)
+    if ('refusal' in place) {
+      if (place.isAlert) await alertOnce($, `le dossier de travail du groupe « ${group} » : ${place.refusal} ; .claude/session.json n'y est pas écrit.`)
       continue
     }
     try {

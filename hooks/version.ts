@@ -44,6 +44,13 @@ export function isNewer(a: string, b: unknown) {
   return false
 }
 
+// À partir de la 0.83.0, le mod s'appelle « yah » et se tire dans un autre dossier : celui-ci ne la
+// reçoit jamais. Une version publiée à partir de celle-là n'est donc jamais à tirer ici.
+const RENAMED_AT = '0.83.0'
+export function isUnderThisName(version: string) {
+  return isNewer(RENAMED_AT, version)
+}
+
 // L'alerte de la ligne sous l'invite, pour la personne (jamais dans le contexte de la session), comme
 // celle de Claude Code quand il faut le mettre à jour ; undefined : à jour. Revue au plus une fois par
 // minute. published : la plus haute version tirée sur une autre machine.

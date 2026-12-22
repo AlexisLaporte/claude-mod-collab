@@ -1,7 +1,7 @@
 import { actorNamed, groupOfActor, liveText, originOfLive, projectNamed, putActor, putProject, putText } from './actors'
 import type { Live, LiveWritten, Part } from './actors'
 import { isManagerOf, loadGroups } from './groups'
-import { GROUP, TRANSVERSE, addressOf, adoptedGroups, readTexts, setAdopted } from './store'
+import { GROUP, TRANSVERSE, actorRows, addressOf, adoptedGroups, projectRow, setAdopted, textOf } from './store'
 import { ROLE_TOOL, S } from './state'
 import { key } from './util'
 import { isWorkDir, workspaceRoot } from './yah'
@@ -195,9 +195,9 @@ export async function adoptGroup($: any, raw: string, isAdopting: boolean): Prom
   if (!GROUP.test(group)) throw new Error(`Groupe « ${raw} » : un nom en minuscules, chiffres, « _ » et « - ».`)
   const adopted = await adoptedGroups($)
   if (isAdopting === adopted.includes(group)) return `Le groupe « ${group} » ${isAdopting ? 'est déjà adopté' : 'n\'est pas adopté'} sur cette machine : rien n'est changé.`
-  const docs = Object.values((await readTexts($))?.docs ?? {}).filter(doc => doc.group === group && !doc.deleted)
-  if (isAdopting && !docs.some(doc => doc.kind === 'description')) throw new Error(`yah n'a pas de groupe « ${group} » (ou cette machine ne l'a pas encore relevé).`)
-  const roleCount = docs.filter(doc => doc.kind === 'role').length
+  if (isAdopting && (await projectRow($, group))?.status !== 'active') throw new Error(`yah n'a pas de groupe actif « ${group} » (ou cette machine ne l'a pas encore relevé).`)
+  let roleCount = 0
+  for (const one of await actorRows($)) if (one.group === group && one.status === 'active' && (await textOf($, 'card', one.name))) roleCount++
   const question = isAdopting
     ? `Adopter le groupe « ${group} » sur cette machine ? Ses ${roleCount} rôle(s) y deviennent disponibles, et son brief et son en cours des consignes pour ses sessions.`
     : `Quitter le groupe « ${group} » sur cette machine ? Ses rôles n'y sont plus disponibles (rien n'est supprimé dans yah).`
@@ -210,7 +210,7 @@ export async function adoptGroup($: any, raw: string, isAdopting: boolean): Prom
 
 // Le dossier de travail d'un groupe (PUT /projects/{g}, folder) : un chemin sous le dossier des projets
 // (workspaceRoot de client.json, le YAH_WORKSPACE_ROOT du serveur), ou « » pour le
-// retirer. Le mod y écrit .claude/session.json dès que yah le rend (fiche du groupe, pendant la bascule).
+// retirer. Le mod y écrit .claude/session.json dès qu'il le relève (GET /projects).
 export async function setFolder($: any, rawGroup: string | undefined, rawFolder: string): Promise<string> {
   const group = (rawGroup ?? S.group ?? '').trim()
   if (!GROUP.test(group)) throw new Error(`folder : il faut group, le groupe en minuscules${S.group ? '' : ' (cette session n\'en a pas)'}.`)

@@ -1,5 +1,5 @@
 import { archivedNamed, titleOf } from './cards'
-import { readTexts } from './store'
+import { readReleve } from './store'
 import { twinLabel, twinOf } from './twins'
 import { L, S } from './state'
 import type { Status } from './state'
@@ -22,7 +22,7 @@ export async function showStatus($: any) {
     else if (twin) next.warn = `aussi tenu par ${twinLabel(twin)}`
   } else if (S.role) {
     next.warn = (await archivedNamed($, S.role)) ? `rôle « ${S.role} » archivé`
-      : (await readTexts($)) ? `rôle « ${S.role} » : fiche introuvable` : 'fiches pas encore relevées de yah sur cette machine'
+      : (await readReleve($)) ? `rôle « ${S.role} » : fiche introuvable` : 'fiches pas encore relevées de yah sur cette machine'
   }
   // Prime sur toute autre alerte : sans prompt.context, la session ne sait rien de son rôle.
   if (S.contextCut) next.warn = `cette session ne reçoit ni sa fiche ni l'annuaire : sur le profil ${S.claudeProfile ?? S.profile}, cc-plugin-sec-default bloque les consignes du mod`

@@ -1,22 +1,24 @@
-import { addressOf, adoptedGroups, groupDoc, textsStamp } from './store'
+import { actorRows, shownGroups, textOf, textsStamp } from './store'
+import type { ActorRow } from './store'
 import { G, S } from './state'
 import type { Group } from './state'
 import { findUp, key, readJson } from './util'
 
 // ---------- Groupes ----------
-// Un groupe est la description que yah en tient (store.ts), pour un groupe que cette machine a adopté :
-// - l'arbre, une liste à puces indentée : chaque rôle sous son superviseur ; une
-//   racine suivie de « (groupe X) » est un superviseur membre d'un autre groupe ;
-//   un rôle suivi de « (manager) » est manager du groupe : il tient son chantier
-//   (chantier.ts) et lit les tâches de ceux qui sont sous lui dans l'arbre ;
-// - sous un titre « ## <rôle> », ce que le groupe ajoute à la fiche de ce rôle ;
-// - le reste du texte avant ces titres (hors titre « # ») : la description du groupe,
-//   donnée à toutes ses sessions en tête de l'annuaire.
-// Le groupe d'un rôle est celui où yah tient sa fiche ; l'arbre dit son superviseur et ses managers.
+// Un groupe, pour un groupe que cette machine a adopté et que yah tient actif (store.ts) :
+// - son arbre, tiré des rôles actifs de yah : chaque rôle sous son manager ; un manager d'un autre
+//   groupe (ou transverse) est une racine de l'arbre. Est manager du groupe un de ses rôles qui a des
+//   rôles actifs sous lui ou qui n'a pas de manager, ou un rôle d'ailleurs qui a un des siens sous lui :
+//   il tient son en cours (chantier.ts) et lit les tâches de ceux qui sont sous lui ;
+// - son brief : le texte avant son premier titre « ## » (hors titre « # »), donné à toutes ses
+//   sessions en tête de l'annuaire ; sous un titre « ## <rôle> », ce que le groupe ajoute à la fiche
+//   de ce rôle.
+// L'ordre est celui que yah donnait à l'arbre de la description, jusqu'à la 0.81.0 : à chaque niveau,
+// l'ordre alphabétique des noms, puis les managers d'ailleurs, chacun avec les siens ; les textes
+// injectés n'en changent pas.
 
 export const DIR_CONFIG = '.claude/session.json'
 
-// Les marques en fin de ligne de l'arbre, dans n'importe quel ordre : « (groupe X) », « (manager) ».
 // « nom » → nom, sans expression régulière.
 function unquote(text: string) {
   let out = text.trim()
@@ -25,83 +27,74 @@ function unquote(text: string) {
   return out
 }
 
-// Sans \s* en tête ni deux quantificateurs qui se chevauchent : rien qui recule en temps
-// quadratique sur une longue suite d'espaces (texte injecté, lu à chaque tour). Appliqué à un texte rogné.
-const MARK = /\((manager|groupe\b[^)]*)\)$/i
+// Le premier titre « ## » du brief, comme yah le cherchait : du texte après le titre.
+const HEADING = /^##[ \t]+\S/
+// Une puce au-dessus de ce titre devient « • » : comme dans la description que yah composait.
+const BULLET = /^(\s*)[-*](?=\s+\S)/
 
-export function parseGroup(name: string, path: string, text: string): Group {
-  const group: Group = { name, path, about: '', members: [], parent: new Map(), extra: new Map(), managers: new Set() }
-  const about: string[] = []
-  const stack: { indent: number; name: string }[] = []
-  let section: string | undefined
+// Le texte du groupe (about) et ce qu'il ajoute à la fiche de chaque rôle (extra, par clé du rôle).
+export function briefParts(brief: string | undefined): { about: string; extra: Map<string, string> } {
+  const lines = (brief ?? '').replace(/^\n+|\n+$/g, '').split('\n')
+  const end = lines.findIndex(raw => HEADING.test(raw))
+  const head = end < 0 ? lines : lines.slice(0, end)
+  const about = head.map(raw => raw.replace(BULLET, '$1•')).filter(raw => !/^#\s/.test(raw))
   const sections = new Map<string, string[]>()
-  for (const raw of text.split('\n')) {
-    const heading = /^##\s/.test(raw) ? [raw, raw.slice(2).trim()] : null
-    if (heading) {
-      section = unquote(heading[1]!)
-      sections.set(key(section), [])
-      continue
-    }
-    if (section !== undefined) {
-      sections.get(key(section))!.push(raw)
-      continue
-    }
-    const node = /^(\s*)[-*]\s+(.+?)\s*$/.exec(raw)
-    if (!node) {
-      if (!/^#\s/.test(raw)) about.push(raw)
-      continue
-    }
-    const indent = node[1]!.replace(/\t/g, '  ').length
-    let body = node[2]!.split(' — ')[0]!.trim()
-    let outside = false
-    let isManager = false
-    for (let mark = MARK.exec(body); mark; mark = MARK.exec(body)) {
-      if (key(mark[1]!) === 'manager') isManager = true
-      else outside = true
-      body = body.slice(0, mark.index).trimEnd()
-    }
-    const role = unquote(body).normalize('NFC')
-    if (isManager) group.managers.add(key(role))
-    while (stack.length && stack.at(-1)!.indent >= indent) stack.pop()
-    const boss = stack.at(-1)
-    if (outside && boss) throw new Error(`${path} : « ${role} (groupe …) » doit être une racine de l'arbre.`)
-    if (!outside) {
-      if (group.members.some(one => key(one) === key(role))) throw new Error(`${path} : « ${role} » figure deux fois dans l'arbre.`)
-      group.members.push(role)
-      if (boss) group.parent.set(key(role), boss.name)
-    }
-    stack.push({ indent, name: role })
+  let section: string[] | undefined
+  for (const raw of end < 0 ? [] : lines.slice(end)) {
+    if (/^##\s/.test(raw)) {
+      section = []
+      sections.set(key(unquote(raw.slice(2).trim())), section)
+    } else section?.push(raw)
   }
-  group.about = about.join('\n').replace(/\n{3,}/g, '\n\n').trim()
-  for (const [role, lines] of sections) {
-    const extra = lines.join('\n').trim()
-    if (extra) group.extra.set(role, extra)
+  const extra = new Map<string, string>()
+  for (const [role, body] of sections) {
+    const text = body.join('\n').trim()
+    if (text) extra.set(role, text)
   }
-  return group
+  return { about: about.join('\n').replace(/\n{3,}/g, '\n\n').trim(), extra }
 }
 
-// Les groupes adoptés ici dont yah tient une description, relus quand le cache change. Une description
-// fautive est écartée et signalée (son erreur dit quoi corriger), jamais lue à moitié.
+const byKey = (a: ActorRow, b: ActorRow) => (key(a.name) < key(b.name) ? -1 : key(a.name) > key(b.name) ? 1 : 0)
+
+// L'arbre d'un groupe : ses rôles actifs dans l'ordre de l'arbre, le manager de chacun, ses managers.
+function treeOf(group: string, actors: ActorRow[]): Pick<Group, 'members' | 'parent' | 'managers'> {
+  const tree: Pick<Group, 'members' | 'parent' | 'managers'> = { members: [], parent: new Map(), managers: new Set() }
+  const active = actors.filter(one => one.status === 'active')
+  const inside = active.filter(one => one.group === group).sort(byKey)
+  const hang = (boss: ActorRow | undefined) => {
+    for (const one of inside) {
+      if ((one.manager === null ? undefined : key(one.manager)) !== (boss && key(boss.name))) continue
+      const name = one.name.normalize('NFC')
+      tree.members.push(name)
+      if (boss) tree.parent.set(key(name), boss.name.normalize('NFC'))
+      if (one.manages) tree.managers.add(key(name))
+      hang(one)
+    }
+  }
+  hang(undefined)
+  const outside = [...new Set(inside.map(one => one.manager).filter((one): one is string => one !== null).map(key))]
+    .filter(boss => !inside.some(one => key(one.name) === boss)).sort()
+  for (const boss of outside) {
+    const row = active.find(one => key(one.name) === boss)
+    if (!row) throw new Error(`le groupe « ${group} » a des rôles sous « ${boss} », que yah ne tient pas pour actif`)
+    tree.managers.add(key(row.name.normalize('NFC')))
+    hang(row)
+  }
+  return tree
+}
+
+// Les groupes lus ici, relus quand le cache change. Un arbre fautif est écarté et signalé, jamais lu à moitié.
 export async function loadGroups($: any): Promise<Group[]> {
   const signature = await textsStamp($)
   if (signature === G.groupCache.signature) return G.groupCache.groups
   const groups: Group[] = []
   const errors: string[] = []
-  for (const name of await adoptedGroups($)) {
-    const doc = await groupDoc($, name, 'description')
-    if (!doc) continue
+  const actors = await actorRows($)
+  for (const name of await shownGroups($)) {
     try {
-      groups.push(parseGroup(name, addressOf(name, 'description'), doc.body))
+      groups.push({ name, path: `yah://${name}/brief`, ...briefParts((await textOf($, 'brief', name))?.body), ...treeOf(name, actors) })
     } catch (err: any) {
       errors.push(err?.message ?? String(err))
-    }
-  }
-  const owner = new Map<string, string>()
-  for (const group of groups) {
-    for (const role of group.members) {
-      const other = owner.get(key(role))
-      if (other) errors.push(`« ${role} » est dans deux arbres, « ${other} » et « ${group.name} » : il reste dans « ${other} ».`)
-      else owner.set(key(role), group.name)
     }
   }
   if (errors.length) $.ui.toast(`collab, groupes : ${errors.join(' ; ')}`)

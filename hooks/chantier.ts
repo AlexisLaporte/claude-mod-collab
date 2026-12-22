@@ -1,6 +1,6 @@
 import { isManagerOf, loadGroups } from './groups'
 import { G, ROLE_TOOL, S } from './state'
-import { addressOf, groupDoc, originOf } from './store'
+import { addressOf, originOf, shownGroups, textOf } from './store'
 import type { Chantier, Group } from './state'
 import { key } from './util'
 import { askContext } from './context'
@@ -9,8 +9,8 @@ import { askContext } from './context'
 // L'en cours facultatif d'un groupe, que yah tient : son cap, ses priorités, ses décisions récentes.
 // Non vide, il est envoyé comme consigne à toutes les sessions du groupe, quel que soit leur dossier,
 // et renvoyé quand il change. Seuls les managers du groupe (un rôle qui a des rôles actifs sous lui, ou
-// qui n'a aucun manager) l'écrivent, par l'outil role : yah refuse les autres. Pendant la bascule de
-// l'étape 2, yah le sert encore sous le nom de chantier (/sync) : c'est ce document qui est lu ici.
+// qui n'a aucun manager) l'écrivent, par l'outil role : yah refuse les autres. Son adresse garde
+// l'ancien nom de chantier, que les sessions lisent en tête de la consigne.
 
 async function groupNamed($: any, name: string): Promise<Group | undefined> {
   return (await loadGroups($)).find(one => key(one.name) === key(name))
@@ -42,7 +42,7 @@ async function readChantier($: any): Promise<Chantier | null> {
   if (!S.group) return null
   const group = await groupNamed($, S.group)
   const name = group?.name ?? S.group
-  const doc = await groupDoc($, name, 'chantier')
+  const doc = (await shownGroups($)).includes(name) ? await textOf($, 'current', name) : undefined
   if (!doc) return null
   const managers = managersOf(group)
   const path = addressOf(name, 'chantier')

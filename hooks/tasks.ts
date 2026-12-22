@@ -141,11 +141,6 @@ export async function refreshTasks($: any) {
   const isListsChanged = JSON.stringify(lists) !== JSON.stringify({ news: T.news, later: T.later, awaited: T.awaited })
   Object.assign(T, lists)
   const isMineChanged = JSON.stringify(nextMine) !== JSON.stringify(T.mine)
-  // Pour le rappel de la situation : ce qui change ses tâches à elle (ouvertes, fermées, renommées) ;
-  // la première lecture après un chargement du mod n'est pas un changement.
-  const mineSig = JSON.stringify(nextMine.map(one => [one.id, one.status, one.subject]))
-  if (T.mineSig !== undefined && mineSig !== T.mineSig) T.mineChangedAt = await $.clock.now()
-  T.mineSig = mineSig
   T.mine = nextMine
   // Le bandeau : les questions, puis ce que la session pousse elle-même (tell). Les demandes de la
   // personne à relire n'y sont qu'une ligne ; elles se lisent dans la vue d'ensemble (T.reread).

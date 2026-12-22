@@ -10,8 +10,8 @@ import type { Reply } from './yah'
 // travail) par PUT /projects/{g}, ses deux textes par /projects/{g}/brief et /projects/{g}/current.
 // Les versions se lisent dans GET /actors/{nom} et GET /projects/{g}.
 // Toujours sur la version lue (If-Match), ou sur rien (If-None-Match: *) pour créer.
-// Les lectures des consignes restent sur /sync : yah y tient la description recomposée (le brief, puis
-// l'arbre tiré des acteurs), la fiche de groupe (son titre de dossier) et le chantier pendant la bascule.
+// Les consignes se lisent dans le cache de la machine (store.ts), relevé par GET /texts, /actors et
+// /projects ; une écriture y entre à la relève suivante.
 
 export type Actor = {
   kind: 'role' | 'person'; name: string; group: string | null; manager: string | null
