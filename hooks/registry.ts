@@ -6,16 +6,21 @@ import { loadedMod } from './version'
 // ---------- Registre ----------
 
 const STALE_MS = 30000
-// Une session fermée (ou perdue) depuis plus longtemps sort du registre vers l'archive :
-// chaque battement de chaque session parcourt le registre.
+// Une session fermée (ou perdue) depuis plus longtemps sort du registre vers l'archive (chaque battement de
+// chaque session parcourt le registre), sauf la dernière session de chaque rôle : le réveil la rouvre, quel que
+// soit son âge.
 const ARCHIVE_MS = 2 * 24 * 60 * 60 * 1000
 
 export function entryPath(sid: string) {
   return `${S.base}/sessions/${sid}.json`
 }
 
+function archiveDir() {
+  return `${S.base}/sessions-archive`
+}
+
 function archivePath(sid: string) {
-  return `${S.base}/sessions-archive/${sid}.json`
+  return `${archiveDir()}/${sid}.json`
 }
 
 // L'inscription d'une session, encore au registre ou déjà archivée (une vieille session reprise).
@@ -81,14 +86,33 @@ export async function writeEntry($: any, closedAt?: number) {
 // battement ne relit que les inscriptions qui ont changé depuis le précédent.
 const registry = new Map<string, { mtimeMs: number; entry?: Entry; hasTranscript: boolean }>()
 
-// Toutes les sessions inscrites, sauf celles qui n'ont jamais reçu de message
-// (pas de transcript : rien à reprendre). Au passage, archive celles fermées
-// depuis plus de ARCHIVE_MS.
-export async function entries($: any): Promise<Entry[]> {
+// Une inscription du registre, avec ou sans transcript (sans : la session n'a jamais reçu de message, ou son
+// transcript a disparu ; rien à reprendre).
+export type Listed = { entry: Entry; hasTranscript: boolean }
+
+// Le dernier signe de vie d'une session : sa fermeture, sinon son dernier battement.
+export function seenAt(entry: Entry): number {
+  return entry.closedAt ?? entry.at
+}
+
+// La dernière session de chaque rôle, la plus récente par seenAt.
+export function lastOfRoles<T extends { entry: Entry }>(list: T[]): Map<string, T> {
+  const last = new Map<string, T>()
+  for (const one of list) {
+    if (!one.entry.role) continue
+    const known = last.get(key(one.entry.role))
+    if (!known || seenAt(one.entry) > seenAt(known.entry)) last.set(key(one.entry.role), one)
+  }
+  return last
+}
+
+// Toutes les inscriptions du registre. Au passage, archive celles fermées (ou perdues) depuis plus de
+// ARCHIVE_MS, sauf la dernière session de chaque rôle.
+export async function registryEntries($: any): Promise<Listed[]> {
   const dir = `${S.base}/sessions`
   if (!(await $.fs.exists(dir))) return []
   const now = await $.clock.now()
-  const all: Entry[] = []
+  const listed: (Listed & { name: string })[] = []
   const seen = new Set<string>()
   for (const one of await $.fs.list(dir)) {
     if (one.kind !== 'file' || !one.name.endsWith('.json')) continue
@@ -100,19 +124,54 @@ export async function entries($: any): Promise<Entry[]> {
       known = { mtimeMs: one.mtimeMs, entry, hasTranscript }
       registry.set(one.name, known)
     }
-    const { entry } = known
-    if (!entry?.sid) continue
-    if (entry.sid !== S.sid && !isAlive(entry, now) && now - (entry.closedAt ?? entry.at) > ARCHIVE_MS) {
+    if (known.entry?.sid) listed.push({ entry: known.entry, hasTranscript: known.hasTranscript, name: one.name })
+  }
+  for (const name of registry.keys()) if (!seen.has(name)) registry.delete(name)
+  const last = new Set(lastOfRoles(listed).values())
+  const kept: Listed[] = []
+  for (const one of listed) {
+    const { entry } = one
+    if (entry.sid !== S.sid && !isAlive(entry, now) && now - seenAt(entry) > ARCHIVE_MS && !last.has(one)) {
       // Une autre session peut l'archiver au même moment : son déplacement suffit.
       await $.fs.rename(`${dir}/${one.name}`, archivePath(entry.sid)).catch(() => undefined)
       registry.delete(one.name)
       continue
     }
-    if (!known.hasTranscript && entry.sid !== S.sid) continue
-    all.push(entry)
+    kept.push({ entry, hasTranscript: one.hasTranscript })
   }
-  for (const name of registry.keys()) if (!seen.has(name)) registry.delete(name)
-  return all
+  return kept
+}
+
+// Les sessions inscrites qu'on peut reprendre : celles qui ont un transcript, et celle-ci.
+export async function entries($: any): Promise<Entry[]> {
+  return (await registryEntries($)).filter(one => one.hasTranscript || one.entry.sid === S.sid).map(one => one.entry)
+}
+
+// Reprise, une fois par machine : avant que le registre garde la dernière session de chaque rôle, l'archive en a
+// pris. Celle d'un rôle plus récente que tout ce que le registre a de lui y revient. Le marqueur n'est posé
+// qu'après un passage qui n'a rien eu à reprendre : une session restée sur une version d'avant peut encore
+// en archiver une, le passage suivant la reprend. Rend le nombre de sessions reprises.
+const RESTORED = '.dernieres-reprises'
+
+export async function restoreLastOfRoles($: any): Promise<number> {
+  const marker = `${archiveDir()}/${RESTORED}`
+  if (!S.base || (await $.fs.exists(marker)) || !(await $.fs.exists(archiveDir()))) return 0
+  const here = lastOfRoles(await registryEntries($))
+  const archived: { entry: Entry; name: string }[] = []
+  for (const one of await $.fs.list(archiveDir())) {
+    if (one.kind !== 'file' || !one.name.endsWith('.json')) continue
+    const entry: Entry | undefined = await readJson($, `${archiveDir()}/${one.name}`)
+    if (entry?.sid && entry.role) archived.push({ entry, name: one.name })
+  }
+  let moved = 0
+  for (const [role, one] of lastOfRoles(archived)) {
+    const local = here.get(role)
+    if (local && seenAt(local.entry) >= seenAt(one.entry)) continue
+    await $.fs.rename(`${archiveDir()}/${one.name}`, entryPath(one.entry.sid))
+    moved++
+  }
+  if (!moved) await $.fs.write(marker, String(await $.clock.now()))
+  return moved
 }
 
 // ---------- L'autre machine ----------

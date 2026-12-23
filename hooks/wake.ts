@@ -1,6 +1,7 @@
 import { archivedOf } from './cards'
 import { reopen } from './open'
-import { entries, isAlive, wakeMarkPath } from './registry'
+import { entries, isAlive, lastOfRoles, registryEntries, restoreLastOfRoles, seenAt, wakeMarkPath } from './registry'
+import type { Listed } from './registry'
 import { S } from './state'
 import type { Entry } from './state'
 import { wakeCause, wakeOrder } from './threads'
@@ -68,30 +69,32 @@ function wokenPath() {
 
 type Candidate = { entry: Entry; cause: Header; mark: string }
 
-// Les rôles à réveiller sur ce poste, le premier à passer en tête : leur dernière session est ici et
-// fermée, aucune n'est ouverte ailleurs, et un fil le demande.
+// Les rôles à réveiller sur ce poste, le premier à passer en tête : leur dernière session, quel que soit son âge,
+// est ici et fermée, aucune n'est ouverte ailleurs, et un fil le demande. La dernière session fait foi : sans
+// transcript, le réveil est dit dans le journal, jamais reporté sur une session plus ancienne du rôle. Le
+// registre retient qu'un transcript existe tant que l'inscription ne change pas, et celle d'une session fermée
+// ne change plus : pour un rôle qu'un fil réveille, le fichier est cherché à l'instant.
 async function candidates($: any, now: number, woken: Record<string, string>): Promise<{ list: Candidate[]; causes: Record<string, string> }> {
   const headers = await threadHeaders($)
-  const local = await entries($)
-  const remote = await yahRemoteEntries($)
-  const open = new Set([...local, ...remote].filter(one => one.role && isAlive(one, now)).map(one => key(one.role!)))
+  const local = await registryEntries($)
+  // Une session de l'autre machine : son transcript n'est pas ici, sa machine seule la rouvre.
+  const remote: Listed[] = (await yahRemoteEntries($)).map(entry => ({ entry, hasTranscript: true }))
+  const open = new Set([...local, ...remote].filter(one => one.entry.role && isAlive(one.entry, now)).map(one => key(one.entry.role!)))
   // La dernière session fermée de chaque rôle, sur les deux machines : seule la sienne la rouvre.
-  const seenAt = (one: Entry) => one.closedAt ?? one.at
-  const last = new Map<string, { entry: Entry; isHere: boolean }>()
-  for (const [list, isHere] of [[local, true], [remote, false]] as const) {
-    for (const one of list) {
-      if (!one.role || isAlive(one, now) || open.has(key(one.role))) continue
-      const known = last.get(key(one.role))
-      if (!known || seenAt(one) > seenAt(known.entry)) last.set(key(one.role), { entry: one, isHere })
-    }
-  }
+  const closed = (list: Listed[], isHere: boolean) =>
+    list.filter(one => one.entry.role && !isAlive(one.entry, now) && !open.has(key(one.entry.role))).map(one => ({ ...one, isHere }))
+  const last = lastOfRoles([...closed(local, true), ...closed(remote, false)])
   const list: Candidate[] = []
   const causes: Record<string, string> = {}
-  for (const [role, { entry, isHere }] of last) {
+  for (const [role, { entry, hasTranscript, isHere }] of last) {
     if (!isHere || now - seenAt(entry) < WAKE_SETTLE_MS) continue
     if (await archivedOf($, entry)) continue
     const cause = wakeCause(entry.role!, headers)
     if (!cause) continue
+    if (!hasTranscript || !entry.transcript || !(await $.fs.exists(entry.transcript))) {
+      await logOnce($, `réveil de « ${entry.role} » impossible : sa dernière session (${entry.sid}) n'a plus de transcript (${entry.transcript ?? 'aucun'})`)
+      continue
+    }
     const mark = `${cause.id}:${cause.last?.id ?? 0}`
     causes[role] = mark
     if (woken[role] !== mark) list.push({ entry, cause, mark })
@@ -111,6 +114,7 @@ export async function wakeForThreads($: any, now: number) {
     return
   }
   try {
+    await restoreLastOfRoles($)
     const woken: Record<string, string> = (await readJson($, wokenPath())) ?? {}
     const { list, causes } = await candidates($, now, woken)
     // Ce qui n'est plus une cause sort de la mémoire des réveils.
