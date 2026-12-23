@@ -73,7 +73,7 @@ const OUTAGE_MS = 10 * 60_000
 // yah tient pour fermées les sessions d'une machine qui n'a pas publié depuis ce délai.
 const MACHINE_STALE_MS = 5 * 60_000
 // Les sessions d'une machine que yah prend au plus.
-const MAX_SESSIONS = 200
+const MAX_SESSIONS = 1000
 // Les machines de rendu d'une session : quelques clients tmux au plus.
 const MAX_RENDERS = 8
 // Le dossier de travail d'une session, publié dans yah.
