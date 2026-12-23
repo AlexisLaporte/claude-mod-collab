@@ -150,6 +150,10 @@ claude plugin install yah --marketplace AlexisLaporte/yah-client
 
 Or from a clone: `claude --plugin-dir /path/to/yah-client`, or set `CLAUDE_CODE_PLUGIN_DIRS` to that path.
 
+## Bench
+
+`bench/` runs the mod outside Claude Code, on a stand-in for its API (`bench/claude-code`), each run in an empty home folder of its own. `classement.mts` needs no server: which threads reopen a closed session, what the screen, the line and the reminder show. `outils.mts` runs the tools, the band, the collection of threads and the history against a real yah: `test_bench.py` starts it with the server's own test fixtures, so it needs a checkout of the server (the command is at its head). A session never loads this folder.
+
 ## License
 
 MIT.
