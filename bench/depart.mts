@@ -11,7 +11,7 @@ import { actors, addRole, demand, departures, next, now, serve, sim, texts, thre
 const here = poste(process.env.BENCH_HOME! + '/ici', 'ici', serve), there = poste(process.env.BENCH_HOME! + '/ailleurs', 'ailleurs', serve)
 const has = (at: Poste, sid: string) => at.opened().some(line => line.includes(sid))
 const said = (at: Poste, role: string) => at.errors().split('\n').filter(line => line.includes(`« ${role} » n'est pas rouvert`)).length
-const close = async (one: Session) => one.registry.writeEntry(one.$, now())
+const close = (one: Session) => here.close(one)
 const start = async (at: Poste, role: string) => {
   const sid = randomUUID(), transcript = `${at.B}/transcripts/${sid}.jsonl`
   fs.writeFileSync(transcript, '{}\n')

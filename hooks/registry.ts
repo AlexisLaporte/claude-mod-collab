@@ -66,10 +66,12 @@ export function noteTurnStart(at: number) {
 // Ce que l'inscription de la conversation disait avant ce processus (ou ce rechargement du mod).
 let before: { sid: string; profile?: string; turnAt?: number } | undefined
 
+type LastTurn = { profile: string; turnAt?: number }
+
 // Le profil du dernier tour, et son heure : tant que ce processus n'a lancé aucun tour dans cette conversation,
 // ce que l'inscription en disait. Rouverte sous un autre compte et arrêtée à une question de Claude Code, une
 // session ne perd pas le sien : le réveil suivant le retrouve.
-async function lastTurn($: any, sid: string): Promise<{ profile: string; turnAt?: number }> {
+async function lastTurn($: any, sid: string): Promise<LastTurn> {
   if (turn?.sid === sid) return { profile: S.profile, turnAt: turn.at }
   if (before?.sid !== sid) {
     const known = await readEntry($, sid)
@@ -86,32 +88,70 @@ export function forgetRegistrySnapshot() {
   snapshot = undefined
 }
 
-export async function writeEntry($: any, closedAt?: number) {
-  if (!S.sid || S.isOneShot || !S.isStarted) return
-  const now = await $.clock.now()
-  if (!busyMark) {
-    const known: Entry | undefined = await readJson($, entryPath(S.sid)).catch(() => undefined)
-    busyMark = { busy: S.busy, at: known?.busy === S.busy && typeof known.busyAt === 'number' ? known.busyAt : now }
-  }
-  if (busyMark.busy !== S.busy) busyMark = { busy: S.busy, at: now }
-  const mod = await loadedMod($)
-  const sid = S.sid
-  const { profile, turnAt } = await lastTurn($, sid)
-  // Passée à une autre conversation pendant cette lecture : le battement suivant l'écrit.
-  if (S.sid !== sid) return
-  const entry: Omit<Entry, 'at'> = {
+// La fermeture que ce processus vient de noter : ses battements ne la réécrivent plus. Après CLOSING_MS, un
+// battement dit que la session vit encore (la même conversation reprise ici, un terminal qui n'a pas fermé).
+const CLOSING_MS = 10000
+let closing: { sid: string; at: number } | undefined
+
+function isClosing(sid: string, now: number) {
+  return closing?.sid === sid && now - closing.at < CLOSING_MS
+}
+
+function entryNow(now: number, mod: string, last: LastTurn): Omit<Entry, 'at'> {
+  if (busyMark?.busy !== S.busy) busyMark = { busy: S.busy, at: now }
+  return {
     sid: S.sid, name: S.name, role: S.role, group: S.group, cwd: S.cwd,
-    profile, transcript: S.transcript, term: S.term, busy: S.busy, closedAt,
+    profile: last.profile, transcript: S.transcript, term: S.term, busy: S.busy,
     ...waitingOf(),
     isBackground: S.isBackground || undefined,
     pid: S.pid,
     link: S.link,
     typedAt: T.personTurnAt || undefined,
     busyAt: busyMark.at,
-    turnAt,
+    turnAt: last.turnAt,
     mod,
     plugin: PLUGIN,
   }
+}
+
+// Le moteur coupe toute la fin de session à 1,5 s, processus en cours compris : l'inscription part donc en un
+// seul geste, dans un processus détaché qui finit sans la session.
+// $1 le fichier, $2 l'inscription, $3 ce processus, $4 « extinction » : ne rien noter si la machine s'éteint, ou
+// si on ne peut pas le savoir. Un autre claude vivant qui tient cet identifiant garde son inscription.
+const CLOSE_SCRIPT = `
+if [ "$4" = extinction ]; then case "$(systemctl is-system-running 2>/dev/null)" in stopping|"") exit 0;; esac; fi
+held=$(sed -n 's/.*"pid":\\([0-9]*\\).*/\\1/p' "$1" 2>/dev/null)
+if [ -n "$held" ] && [ "$held" != "$3" ] && ! grep -q '"closedAt":' "$1" && grep -aq claude "/proc/$held/cmdline" 2>/dev/null; then exit 0; fi
+umask 077
+temp="$1.tmp-$3-$$"
+printf %s "$2" > "$temp" && mv -f "$temp" "$1"
+`
+
+// La session se ferme. mayStop : la fin peut venir d'une extinction de la machine ; la session reste alors
+// « perdue » : ouverte à l'arrêt, à rouvrir.
+export async function closeEntry($: any, now: number, mayStop = false) {
+  if (!S.sid || S.isOneShot || !S.isStarted) return
+  closing = { sid: S.sid, at: now }
+  lastWritten = { text: '', at: 0 }
+  const entry: Entry = { ...entryNow(now, await loadedMod($), await lastTurn($, S.sid)), closedAt: now, at: now }
+  const out = await $.process.run(['setsid', '-f', 'sh', '-c', `exec >/dev/null 2>&1 </dev/null${CLOSE_SCRIPT}`, 'sh', entryPath(entry.sid), JSON.stringify(entry), String(S.pid), mayStop ? 'extinction' : ''])
+  if (out.exitCode !== 0) throw new Error(`${entryPath(entry.sid)} : fermeture non notée (${out.stderr.trim()})`)
+}
+
+export async function writeEntry($: any) {
+  if (!S.sid || S.isOneShot || !S.isStarted) return
+  const now = await $.clock.now()
+  if (isClosing(S.sid, now)) return
+  if (!busyMark) {
+    const before: Entry | undefined = await readJson($, entryPath(S.sid)).catch(() => undefined)
+    busyMark = { busy: S.busy, at: before?.busy === S.busy && typeof before.busyAt === 'number' ? before.busyAt : now }
+  }
+  const mod = await loadedMod($)
+  const sid = S.sid
+  const last = await lastTurn($, sid)
+  // Passée à une autre conversation pendant cette lecture : le battement suivant l'écrit.
+  if (S.sid !== sid) return
+  const entry = entryNow(now, mod, last)
   const text = JSON.stringify(entry)
   if (text === lastWritten.text && now - lastWritten.at < REFRESH_MS) return
   // Un autre processus vivant tient cet identifiant : son inscription reste la sienne.
@@ -123,7 +163,9 @@ export async function writeEntry($: any, closedAt?: number) {
   }
   if (holder) return
   const written: Entry = { ...entry, at: now }
-  await writeAtomic($, entryPath(S.sid), JSON.stringify(written))
+  // Fermée, ou passée à une autre conversation pendant ces lectures : cette inscription n'est plus la bonne.
+  const isWanted = () => S.sid === entry.sid && !isClosing(entry.sid, now)
+  if (!isWanted() || !(await writeAtomic($, entryPath(entry.sid), JSON.stringify(written), undefined, isWanted))) return
   lastWritten = { text, at: now }
   // La photo du battement en cours voit cette inscription telle qu'elle vient d'être écrite.
   if (snapshot) {

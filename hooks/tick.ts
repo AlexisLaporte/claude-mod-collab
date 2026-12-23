@@ -2,7 +2,7 @@ import { measureMemory } from './memory'
 import { refreshDirectory } from './directory'
 import { adoptSession, nameAfterRole, retryForkRole, syncGroup } from './identity'
 import { chime } from './chime'
-import { followState, wakeMarkPath, writeEntry } from './registry'
+import { closeEntry, followState, wakeMarkPath, writeEntry } from './registry'
 import { refreshLink } from './link'
 import { screensBeat } from './screens'
 import { refreshFiche } from './roles'
@@ -152,6 +152,6 @@ async function sleepIfWokenIdle($: any, now: number) {
   if (!S.wokenAt || S.busy || S.askingSince || !S.term) return
   if (now - Math.max(S.wokenAt, S.lastTurnAt ?? 0) < WOKEN_IDLE_MS) return
   S.wokenAt = undefined
-  await writeEntry($, now)
+  await closeEntry($, now)
   await terminal($, 'close', S.term.place)
 }

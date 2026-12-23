@@ -113,6 +113,11 @@ export function poste(B: string, MACHINE: string, serve: Serve) {
     fs.writeFileSync(`${base}/sessions/${sid}.json`, JSON.stringify({ sid, role, name: role, group: 'essai', cwd: B + '/projet', profile: 'claude', transcript, busy: false, closedAt: at, at, pid: 999999, plugin: 'yah' }))
     return sid
   }
+  // Une session se ferme : son inscription part dans un processus à part.
+  async function close(one: Awaited<ReturnType<typeof session>>) {
+    await one.registry.closeEntry(one.$, Date.now() + clock.late)
+    for (let i = 0; i < 100 && !readJson(`${one.S.base}/sessions/${one.S.sid}.json`).closedAt; i++) await new Promise(r => setTimeout(r, 20))
+  }
   // Des passages du réveil, chacun une minute après l'autre ; les sessions ouvertes du poste battent.
   async function wake(one: Awaited<ReturnType<typeof session>>, passes: number, others: Awaited<ReturnType<typeof session>>[] = []) {
     Object.assign(one.wake.WAKE, { maxOpen: 100, minFreeGb: 0.001 })
@@ -122,7 +127,7 @@ export function poste(B: string, MACHINE: string, serve: Serve) {
       await one.wake.wakeForThreads(one.$, Date.now() + clock.late)
     }
   }
-  return { B, base, seen, signed, toasts, asked, session, pull, opened, errors, closed, wake }
+  return { B, base, seen, signed, toasts, asked, session, pull, opened, errors, closed, close, wake }
 }
 export type Poste = ReturnType<typeof poste>
 export type Session = Awaited<ReturnType<Poste['session']>>

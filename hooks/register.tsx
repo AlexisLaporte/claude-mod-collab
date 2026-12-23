@@ -13,8 +13,7 @@ import { hasTools, refreshTools, startTools, toolCall } from './outils'
 import { NO_ANSWER, bandAct, commentThread, noteCompacted, noteStart, noteTurnEnd, shortNumber, takeReminder } from './vues'
 import { goPrompt } from './go'
 import { H, HISTORY_COMMAND, closeHistory, historyLines, moveHistory, openHistory, searchHistory, toggleExchange } from './historique'
-import { isStopping } from './open'
-import { machineName, noteTurnStart, writeEntry } from './registry'
+import { closeEntry, machineName, noteTurnStart, writeEntry } from './registry'
 import { chooseRole, currentRoleText, ficheText, refreshFiche, rolesText } from './roles'
 import { G, S, T, type Task } from './state'
 import { statusRow, showStatus } from './status'
@@ -1342,8 +1341,7 @@ export const register: Register = (on, options) => {
   // la machine. Pendant une extinction (ou si on ne peut pas le savoir), elle
   // reste « perdue » : ouverte à l'arrêt, à rouvrir.
   on('session.end', async ($, e, next) => {
-    const isShutdown = e.reason === 'other' && (await isStopping($))
-    await writeEntry($, isShutdown ? undefined : await $.clock.now()).catch(() => undefined)
+    await closeEntry($, await $.clock.now(), e.reason === 'other').catch(() => undefined)
     return next(e)
   })
 

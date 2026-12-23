@@ -113,7 +113,7 @@ await run(async () => {
   const again = await start(there, 'essai chiffres')
   await there.pull(far)
   clock.late += 5_000
-  await again.registry.writeEntry(again.$, Date.now() + clock.late)
+  await here.close(again)
   clock.late += 125_000
   for (const one of [far, woken]) await one.registry.writeEntry(one.$)
   for (const one of [boss, dev, calc, doc]) await one.registry.writeEntry(one.$)

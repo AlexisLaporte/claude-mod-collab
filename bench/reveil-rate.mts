@@ -65,7 +65,7 @@ await run(async () => {
   check('réveillée : pas une seconde fois', opened(held) === 1, at.opened())
   const back = await start('essai tenu', held)
   await at.wake(boss, 1, [back])
-  await back.registry.writeEntry(back.$, Date.now() + clock.late)
+  await at.close(back)
   fs.utimesSync(back.S.transcript, 1, 1)
   await at.wake(boss, 6)
   check('refermée sans avoir lu : pas rouverte pour la même cause', opened(held) === 1, at.opened())

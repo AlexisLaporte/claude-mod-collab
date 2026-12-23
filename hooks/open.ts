@@ -175,12 +175,3 @@ async function freshFolder($: any, last: Entry): Promise<string> {
   if ('refusal' in place) throw new Error(`session neuve pour « ${last.role} » impossible : son dossier ${last.cwd} n'existe plus, et ${place.refusal}`)
   return place.folder
 }
-
-export async function isStopping($: any): Promise<boolean> {
-  try {
-    const out = await $.process.run(['systemctl', 'is-system-running'], { timeoutMs: 2000 })
-    return out.stdout.trim() === 'stopping'
-  } catch {
-    return true
-  }
-}
