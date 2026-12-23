@@ -190,8 +190,8 @@ export const T: {
   isUnfolded: boolean
   // Le dernier changement du texte des tâches envoyé à la session (rappel des tâches) ; 0 : pas depuis le chargement du mod.
   tasksTextAt: number
-  // Les minutes depuis lesquelles la session est à l'arrêt (urgency.ts), undefined sinon.
-  stalled?: number
+  // La ligne d'une session au repos (tasks.ts), undefined : aucune.
+  idle?: string
 } = { isPersonTurn: false, personTurnAt: 0, liveTurnAt: 0, turnStartAt: 0, turnRequest: undefined, tasksText: '', waiting: { toRead: 0, toYou: 0 }, mine: [], news: [], later: [], awaited: [], band: [], bandAt: 0, reread: [], isBandHidden: false, isUnfolded: false,
   tasksTextAt: 0 }
 

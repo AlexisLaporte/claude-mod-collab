@@ -23,7 +23,7 @@ import { checkMemory, memoryDir, memoryReport, type MemoryReport } from './memor
 import { restart } from './restart'
 import { setChime } from './chime'
 import { clip, hhmm, key, launchArgs, plain } from './util'
-import { URGENCY_COLOR, dayOf, marksText, shortDay, stalledText } from './urgency'
+import { URGENCY_COLOR, dayOf, marksText, shortDay } from './urgency'
 import type { ToolName, Tools } from './yah'
 
 // Le bandeau est compact : la phrase qui compte, sur deux lignes au plus ;
@@ -658,11 +658,11 @@ function unfoldedHelp($: any, e: any) {
   return <Text key="unfold:help" dimColor>{H.isShown ? '← → changer de vue · ↑ ↓ choisir · Entrée : ouvrir · / chercher' : '→ : l\'historique'}</Text>
 }
 
-// La ligne « à l'arrêt » : la session au repos, sa tâche en cours ouverte, sans rien attendre.
-function stalledLine($: any, e: any) {
+// La session au repos, sa tâche en cours ouverte : depuis quand, et qui elle attend.
+function idleLine($: any, e: any) {
   const { Text } = $.ui.resolve(e)
-  if (T.stalled === undefined) return null
-  return <Text key="stalled" color="warning">{stalledText(T.stalled)} · la tâche en cours n'est pas close</Text>
+  if (T.idle === undefined) return null
+  return <Text key="idle" dimColor wrap="truncate-end">{T.idle}</Text>
 }
 
 function paneRow($: any, e: any, item: PaneItem, isOn: boolean, today: string) {
@@ -804,7 +804,7 @@ async function bandPane($: any, e: any) {
         if (!rows.length) return []
         return [
           <Box key={`pane:part:${part.kind}`} marginTop={1}><Text bold>{part.title} ({rows.length})</Text></Box>,
-          part.kind === 'mine' && stalledLine($, e),
+          part.kind === 'mine' && idleLine($, e),
           ...paneRows($, e, rows, items, current, today),
         ]
       })}
@@ -1391,7 +1391,7 @@ export const register: Register = (on, options) => {
       <Box flexDirection="column">
         {(hasTasks() || T.isUnfolded) && <Text dimColor>Ce que la session fait · {TASKS_KEY} : {T.isUnfolded ? 'replier' : 'tout voir'} · {OVERVIEW_KEY} : ouvrir</Text>}
         {T.isUnfolded && viewsLine($, e)}
-        {stalledLine($, e)}
+        {idleLine($, e)}
         {isLaterShown && <Text dimColor>Rien en cours · plus tard ({T.later.length})</Text>}
         {T.isUnfolded ? (H.isShown ? historyLines($, e, now) : unfoldedLines($, e, today)) : shown.slice(0, MINE_SHOWN).map(one => (
           <Text key={`folded:${one.id}`} wrap="truncate-end"><Text dimColor>{isLaterShown ? ' ' : one.id === currentTask()?.id ? '◐' : '○'} </Text>{numberOf($, e, one.id)} {taskMarks($, e, one, today)}<Text dimColor>{clip(one.subject, 150)}</Text></Text>

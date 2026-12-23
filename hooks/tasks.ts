@@ -7,9 +7,9 @@ import type { Queue } from './queues'
 import { clip, cut, hhmm, key, plain, stableUuid, textBeforeTool, writeAtomic } from './util'
 import { openThread } from './yah'
 import { idleSince } from './registry'
-import { stalledMinutes } from './urgency'
+import { idleMinutes, idleText } from './urgency'
 import { forPerson } from './fils'
-import { viewsOf } from './threads'
+import { awaitedNames, viewsOf } from './threads'
 import { threadHeaders } from './yah'
 
 // La réponse gardée pour le bandeau, qui la montre en entier ou réduite.
@@ -184,20 +184,22 @@ export async function refreshTasks($: any) {
     T.waiting = count
     $.ui.invalidate('ui.render')
   }
-  // À l'arrêt (urgency.ts) : au repos depuis 10 minutes, la tâche en cours encore ouverte, sans
-  // attendre la personne ni une demande bloquante ; redessiné quand la minute change.
-  const stalled = stalledMinutes(await $.clock.now(), idleSince(), !!currentTask(), await isWaiting($))
-  if (stalled !== T.stalled) {
-    T.stalled = stalled
+  const idle = await idleLineText($)
+  if (idle !== T.idle) {
+    T.idle = idle
     $.ui.invalidate('ui.render')
   }
 }
 
-// Le rôle attend : une de ses demandes ouverte à la personne, ou une demande bloquante ouverte chez un autre.
-async function isWaiting($: any): Promise<boolean> {
-  if (!S.role) return false
-  if ((await forPerson($)).some(one => one.kind === 'demande')) return true
-  return viewsOf(S.role, await threadHeaders($)).waiting.some(one => one.blocking && one.owner === null)
+// La session au repos (urgency.ts), sa tâche en cours encore ouverte : depuis quand, et qui son rôle attend ;
+// undefined : rien à dire, ou c'est la personne qu'il attend.
+async function idleLineText($: any): Promise<string | undefined> {
+  const minutes = idleMinutes(await $.clock.now(), idleSince(), !!currentTask())
+  if (minutes === undefined) return undefined
+  if (!S.role) return idleText(minutes, [], false)
+  if ((await forPerson($)).some(one => one.kind === 'demande')) return undefined
+  const { waiting } = viewsOf(S.role, await threadHeaders($))
+  return idleText(minutes, awaitedNames(S.role, waiting), waiting.some(one => one.blocking && one.owner === null))
 }
 
 // Les tâches d'une session sans rôle passent à son rôle quand elle en prend un, et celles gardées sous l'ancien

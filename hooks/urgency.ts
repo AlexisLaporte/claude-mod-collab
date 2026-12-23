@@ -1,17 +1,16 @@
-// ---------- L'urgence d'une tâche, et la session à l'arrêt ----------
+// ---------- L'urgence d'une tâche, et la session au repos ----------
 // La couleur dit l'urgence : rouge (high), orange (medium), sinon gris.
 // yah la calcule (urgency de chaque en-tête, yah/agenda.py) et le mod la montre telle quelle, sans la
 // recalculer : la règle vit dans yah seul. La couleur n'est
 // jamais seule à le dire : la priorité, « bloque », l'échéance et le jour où elle revient sont écrits.
-// Une session au repos depuis 10 minutes au moins, dont la tâche en cours n'est pas close, est « à
-// l'arrêt » : elle l'a peut-être oubliée. Pas quand elle attend : une demande de son rôle ouverte à la
-// personne, ou une demande bloquante ouverte chez un autre (la règle de yah, GET /team).
+// Une session au repos depuis 10 minutes au moins, dont la tâche en cours n'est pas close, le dit, avec
+// ceux qu'elle attend. Rien quand son rôle a une demande ouverte à la personne : le bandeau la montre.
 
 export type Urgency = 'high' | 'medium' | 'low'
 type Marked = { priority?: string | null; due?: string | null; blocking?: boolean; starred?: boolean; isToRead?: boolean; reminders?: string[]; returnsOn?: string | null }
 
 const DAY_MS = 24 * 60 * 60 * 1000
-export const STALL_MS = 10 * 60 * 1000
+export const IDLE_MS = 10 * 60 * 1000
 
 // Les couleurs du thème du terminal ; le gris est dimColor.
 export const URGENCY_COLOR: Record<Urgency, string | undefined> = { high: 'error', medium: 'warning', low: undefined }
@@ -55,15 +54,24 @@ export function marksText(task: Marked, today: string): string {
   return [task.starred ? '★' : '', marks].filter(Boolean).join(' ')
 }
 
-// Les minutes d'arrêt de la session, ou undefined : au repos depuis 10 minutes au moins (idleSince,
-// le début du repos), avec une tâche en cours ouverte, sans rien attendre (isWaiting).
-export function stalledMinutes(now: number, idleSince: number | undefined, hasCurrent: boolean, isWaiting = false): number | undefined {
-  if (idleSince === undefined || !hasCurrent || isWaiting || now - idleSince < STALL_MS) return undefined
+// Les minutes de repos de la session, ou undefined : au moins 10 depuis idleSince, avec une tâche en cours ouverte.
+export function idleMinutes(now: number, idleSince: number | undefined, hasCurrent: boolean): number | undefined {
+  if (idleSince === undefined || !hasCurrent || now - idleSince < IDLE_MS) return undefined
   return Math.floor((now - idleSince) / 60000)
 }
 
-export function stalledText(minutes: number): string {
-  if (minutes < 60) return `À l'arrêt depuis ${minutes} min`
-  const hours = Math.floor(minutes / 60)
-  return `À l'arrêt depuis ${hours} h${minutes % 60 ? ` ${String(minutes % 60).padStart(2, '0')}` : ''}`
+// « Au repos depuis 1 h 05 · attend ops et relecture » ; isBlocked (une de ses demandes la bloque) : « Attend ops » seul.
+export function idleText(minutes: number, awaited: string[], isBlocked: boolean): string {
+  const names = namesText(awaited)
+  if (isBlocked) return `Attend ${names}`
+  const hours = Math.floor(minutes / 60), rest = minutes % 60
+  const since = hours ? `${hours} h${rest ? ` ${String(rest).padStart(2, '0')}` : ''}` : `${minutes} min`
+  return `Au repos depuis ${since}${names ? ` · attend ${names}` : ''}`
+}
+
+// Deux noms au plus, puis le nombre des autres : « ops », « ops et relecture », « ops, relecture et 2 autres ».
+function namesText(names: string[]): string {
+  const more = names.length - 2
+  if (more > 0) return `${names.slice(0, 2).join(', ')} et ${more} autre${more > 1 ? 's' : ''}`
+  return names.join(' et ')
 }

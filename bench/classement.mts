@@ -31,7 +31,7 @@ const $: any = {
     rename: async (a: string, b: string) => fs.renameSync(a, b),
     mkdir: async (p: string) => fs.mkdirSync(p, { recursive: true }),
   },
-  process: { run: async (argv: string[], o: any = {}) => { const r = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', input: o.stdin }); return { exitCode: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' } } },
+  process: { run: async (argv: string[], o: any = {}) => { const r = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', input: o.stdin }); return { exitCode: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' } }, hookEnv: async () => ({ CLAUDE_PLUGIN_ROOT: process.env.BENCH_MOD! }) },
   clock: { now: async () => Date.now(), after: (ms: number, fn: () => void) => setTimeout(fn, ms) },
   env: { get: async (k: string) => envOver[k] },
   state,
@@ -131,7 +131,7 @@ check('P1 neuve : marques en rouge', nodes(out.folded).some(n => n.type === 'Tex
 check('P1 neuve : ni « nouvelle » ni « Rien en cours »', !/nouvelle|Rien en cours/.test(out.line), out.line)
 check('dépliée : dans Maintenant seul', out.full.includes('Maintenant (1)') && !out.full.includes('Nouvelles (') && out.full.includes('Nouvelles 0'), out.full)
 check('vue d\'ensemble : « À lire »', out.pane.includes('À lire') && !out.pane.includes('En cours'), out.pane)
-check('pas de tâche en cours : pas d\'alerte d\'arrêt', tasks.currentTask() === undefined && T.stalled === undefined)
+check('pas de tâche en cours : pas d\'alerte d\'arrêt', tasks.currentTask() === undefined && T.idle === undefined)
 const readOne = demand('moi', { subject: 'Déjà lue' }, 'lue')
 out = await show([p1, readOne])
 check('neuve en tête, lue ensuite : ◐ sur la lue', out.line.includes(`○ ${short(p1)}`) && out.line.includes(`◐ ${short(readOne)}`), out.line)
@@ -146,7 +146,23 @@ out = await show([later])
 check('neuve reportée par un manager : dans Plus tard seul', T.later.length === 1 && T.news.length === 0, T.news)
 // L'arrêt : au repos depuis 25 minutes.
 S.busy = false
-check('arrêt : une demande lue le déclenche, une jamais lue non', urgency.stalledMinutes(now, now - 25 * 60_000, true) === 25 && urgency.stalledMinutes(now, now - 25 * 60_000, false) === undefined)
+check('au repos : une demande lue le dit, une jamais lue non', urgency.idleMinutes(now, now - 25 * 60_000, true) === 25 && urgency.idleMinutes(now, now - 25 * 60_000, false) === undefined)
+S.isStarted = true
+fs.writeFileSync(`${base}/sessions/${S.sid}.json`, JSON.stringify({ sid: S.sid, busy: false, busyAt: now - 41 * 60_000 - 5000, at: now, pid: S.pid }))
+await registry.writeEntry($)
+const asks = (assignee: string, more: H = {}) => demand(assignee, { author: 'moi', ...more })
+const idleNode = (tree: any) => nodes(tree).find(n => n.type === 'Text' && n.props.key === 'idle')
+const idle = async (...threads: H[]) => { const { folded, pane } = await show([readOne, ...threads]), node = idleNode(folded); return node && { said: text(node), isNeutral: node.props.dimColor === true && !node.props.color, isInPane: pane.includes(text(node)) } }
+const lines: [string, string | undefined, H[]][] = [
+  ['seule', 'Au repos depuis 41 min', []],
+  ['attend un rôle', 'Au repos depuis 41 min · attend ops', [asks('ops')]],
+  ['deux noms, chacun une fois', 'Au repos depuis 41 min · attend ops et relecture', [asks('ops'), asks('relecture'), asks('ops')]],
+  ['au-delà, leur nombre', 'Au repos depuis 41 min · attend ops, relecture et 2 autres', [asks('ops'), asks('relecture'), asks('essai a'), asks('essai b')]],
+  ['une personne extérieure', 'Au repos depuis 41 min · attend Camille', [demand('moi', { queue: null, owner: 'Camille' }, 'lue')]],
+  ['une bloquante : sans durée, elle d\'abord', 'Attend relecture et ops', [asks('ops'), asks('relecture', { blocking: true })]],
+  ['une question à la personne : rien', undefined, [asks('ops'), asks('personne')]],
+]
+for (const [label, wanted, threads] of lines) { const got = await idle(...threads); check(`au repos, ${label} : ${wanted ?? 'aucune ligne'}`, got?.said === wanted && (!got || (got.isNeutral && got.isInPane)), got ?? 'aucune ligne') }
 
 // L'annonce d'arrivée et le rappel.
 putThreads([p1, readOne]); T.isUnfolded = false

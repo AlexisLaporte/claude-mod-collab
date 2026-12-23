@@ -1,5 +1,5 @@
 import type { Urgency } from './urgency'
-import { key } from './util'
+import { NAME_MAX, key, oneLine } from './util'
 
 // L'acteur de la personne dans yah.
 export const PERSON = 'personne'
@@ -130,6 +130,17 @@ export function viewsOf(actor: string, headers: Iterable<Header>): Views {
   views.later.sort(laterOrder)
   views.waiting.sort((a, b) => a.id - b.id)
   return views
+}
+
+// Ceux que cet acteur attend, la personne à part : le porteur de chacune de ses demandes ouvertes, ou la personne
+// extérieure de celles qu'il porte pour elle. Les bloquantes d'abord, puis par numéro ; chaque nom une fois.
+export function awaitedNames(actor: string, waiting: Header[]): string[] {
+  const names = new Map<string, string>()
+  for (const one of [...waiting].sort((a, b) => Number(b.blocking) - Number(a.blocking) || a.id - b.id)) {
+    const name = same(one.assignee, key(actor)) ? one.owner : one.assignee
+    if (name && name !== PERSON && !names.has(key(name))) names.set(key(name), oneLine(name, NAME_MAX))
+  }
+  return [...names.values()]
 }
 
 // Ce que la relève garde sur le poste : ce qui vit encore (demande ouverte, ou un participant qui n'a
