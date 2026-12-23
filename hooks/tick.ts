@@ -43,9 +43,15 @@ async function step($: any, name: string) {
 export async function tick($: any) {
   steps = []
   S.tickStep = undefined
+  S.beat = (S.beat ?? 0) + 1
+  S.isInBeat = true
   await step($, 'start')
   const startedAt = stepAt
-  await tickSteps($)
+  try {
+    await tickSteps($)
+  } finally {
+    S.isInBeat = false
+  }
   await step($, 'end')
   const total = stepAt - startedAt
   if (total > SLOW_MS) {

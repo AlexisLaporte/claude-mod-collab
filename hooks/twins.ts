@@ -16,7 +16,7 @@ let cached = { at: 0, list: [] as Entry[] }
 
 export async function twinOf($: any, role: string, isFresh = false): Promise<Entry | undefined> {
   const now = await $.clock.now()
-  if (isFresh || now - cached.at > TWIN_CACHE_MS) cached = { at: now, list: [...(await entries($)), ...(await yahRemoteEntries($, isFresh))] }
+  if (isFresh || now - cached.at > TWIN_CACHE_MS) cached = { at: now, list: [...(await entries($, isFresh)), ...(await yahRemoteEntries($, isFresh))] }
   return cached.list.find(one => one.sid !== S.sid && isAlive(one, now) && one.role && key(one.role) === key(role))
 }
 

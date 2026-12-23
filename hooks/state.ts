@@ -132,6 +132,9 @@ export const S: {
   configDir?: string; link?: string
   // L'étape du battement en cours, dite si le battement reste suspendu.
   tickStep?: string
+  // Le numéro du battement en cours, et s'il tourne : le registre n'y est lu qu'une fois.
+  beat?: number
+  isInBeat?: boolean
   // La mémoire trop lourde, telle que la ligne sous l'invite la signale (memory.ts).
   memoryWarn?: string
   // Le dossier de la mémoire automatique de la session (memory.ts).

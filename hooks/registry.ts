@@ -48,6 +48,14 @@ export function idleSince(): number | undefined {
   return busyMark && !busyMark.busy ? busyMark.at : undefined
 }
 
+// Le registre lu pendant le battement en cours : ses étapes le partagent ; une lecture fraîche (prise de rôle)
+// le relit et renouvelle la photo.
+let snapshot: { beat: number; listed: Listed[] } | undefined
+
+export function forgetRegistrySnapshot() {
+  snapshot = undefined
+}
+
 export async function writeEntry($: any, closedAt?: number) {
   if (!S.sid || S.isOneShot || !S.isStarted) return
   const now = await $.clock.now()
@@ -78,12 +86,20 @@ export async function writeEntry($: any, closedAt?: number) {
     $.ui.invalidate('ui.render')
   }
   if (holder) return
-  await writeAtomic($, entryPath(S.sid), JSON.stringify({ ...entry, at: now }))
+  const written: Entry = { ...entry, at: now }
+  await writeAtomic($, entryPath(S.sid), JSON.stringify(written))
   lastWritten = { text, at: now }
+  // La photo du battement en cours voit cette inscription telle qu'elle vient d'être écrite.
+  if (snapshot) {
+    const hasTranscript = snapshot.listed.find(one => one.entry.sid === S.sid)?.hasTranscript ?? false
+    snapshot.listed = [...snapshot.listed.filter(one => one.entry.sid !== S.sid), { entry: written, hasTranscript }]
+  }
 }
 
 // Ce qu'on a lu de chaque fichier du registre, à sa date de modification : un
-// battement ne relit que les inscriptions qui ont changé depuis le précédent.
+// battement ne relit que les inscriptions qui ont changé depuis le précédent. Un transcript vu une fois
+// n'est plus cherché tant que l'inscription garde le même chemin : chaque session vivante réécrit la sienne
+// à chaque battement.
 const registry = new Map<string, { mtimeMs: number; entry?: Entry; hasTranscript: boolean }>()
 
 // Une inscription du registre, avec ou sans transcript (sans : la session n'a jamais reçu de message, ou son
@@ -108,7 +124,24 @@ export function lastOfRoles<T extends { entry: Entry }>(list: T[]): Map<string, 
 
 // Toutes les inscriptions du registre. Au passage, archive celles fermées (ou perdues) depuis plus de
 // ARCHIVE_MS, sauf la dernière session de chaque rôle.
-export async function registryEntries($: any): Promise<Listed[]> {
+export async function registryEntries($: any, isFresh = false): Promise<Listed[]> {
+  if (!isFresh && S.isInBeat && snapshot && snapshot.beat === S.beat) return snapshot.listed
+  const listed = await readRegistry($)
+  snapshot = S.isInBeat && S.beat !== undefined ? { beat: S.beat, listed } : undefined
+  return listed
+}
+
+// Une inscription que la liste du dossier vient de rendre : lue sans exists. Déplacée entre-temps par une
+// autre session, ou en cours d'écriture : comme readJson, rien.
+async function readListed($: any, path: string): Promise<Entry | undefined> {
+  try {
+    return JSON.parse(await $.fs.read(path))
+  } catch {
+    return undefined
+  }
+}
+
+async function readRegistry($: any): Promise<Listed[]> {
   const dir = `${S.base}/sessions`
   if (!(await $.fs.exists(dir))) return []
   const now = await $.clock.now()
@@ -119,8 +152,9 @@ export async function registryEntries($: any): Promise<Listed[]> {
     seen.add(one.name)
     let known = registry.get(one.name)
     if (!known || known.mtimeMs !== one.mtimeMs) {
-      const entry: Entry | undefined = await readJson($, `${dir}/${one.name}`)
-      const hasTranscript = !!entry?.transcript && (await $.fs.exists(entry.transcript))
+      const entry = await readListed($, `${dir}/${one.name}`)
+      const isSeen = !!known?.hasTranscript && !!entry?.transcript && known.entry?.transcript === entry.transcript
+      const hasTranscript = isSeen || (!!entry?.transcript && (await $.fs.exists(entry.transcript)))
       known = { mtimeMs: one.mtimeMs, entry, hasTranscript }
       registry.set(one.name, known)
     }
@@ -143,8 +177,8 @@ export async function registryEntries($: any): Promise<Listed[]> {
 }
 
 // Les sessions inscrites qu'on peut reprendre : celles qui ont un transcript, et celle-ci.
-export async function entries($: any): Promise<Entry[]> {
-  return (await registryEntries($)).filter(one => one.hasTranscript || one.entry.sid === S.sid).map(one => one.entry)
+export async function entries($: any, isFresh = false): Promise<Entry[]> {
+  return (await registryEntries($, isFresh)).filter(one => one.hasTranscript || one.entry.sid === S.sid).map(one => one.entry)
 }
 
 // Reprise, une fois par machine : avant que le registre garde la dernière session de chaque rôle, l'archive en a
@@ -170,6 +204,7 @@ export async function restoreLastOfRoles($: any): Promise<number> {
     await $.fs.rename(`${archiveDir()}/${one.name}`, entryPath(one.entry.sid))
     moved++
   }
+  if (moved) forgetRegistrySnapshot()
   if (!moved) await $.fs.write(marker, String(await $.clock.now()))
   return moved
 }
