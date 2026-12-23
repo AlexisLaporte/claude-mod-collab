@@ -51,6 +51,10 @@ def test_reveil_rate(tmp_path):
     run("reveil-rate.mts", tmp_path)
 
 
+def test_rappel(tmp_path):
+    run("rappel.mts", tmp_path)
+
+
 def test_outils(app_database, machines, tmp_path):
     here, other = machines.values()
     seat(here, "essai", "essai dev", "essai cto")

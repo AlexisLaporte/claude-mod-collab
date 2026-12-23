@@ -416,7 +416,17 @@ try {
   submitted.length = 0
   vues.noteTurnEnd(); await vues.noteStart($); await vues.deliverLine($)
   await sleep(100)
-  check('rappel : à l\'ouverture, Maintenant et trois comptes', submitted.length === 1 && submitted[0].includes('Rappel de tes tâches (« essai dev »)') && /Nouvelles : \d+ · Plus tard : \d+ · J'attends : \d+/.test(submitted[0]), submitted)
+  check('rappel : « maintenant » vide, seuls les fils nouveaux sont annoncés', submitted.length === 1 && !submitted[0].includes('Rappel de tes tâches'), submitted)
+  await outils.taskTool($, { action: 'create', subject: 'Tâche du rappel' })
+  await pull()
+  const recalled = threadsMod.viewsOf(ROLE, await yah.threadHeaders($)).now[0]
+  submitted.length = 0
+  vues.noteCompacted(); vues.noteTurnEnd(); await vues.deliverLine($)
+  await sleep(100)
+  check('rappel : avec une tâche, aucun tour', !submitted.length, submitted)
+  const reminder = await vues.takeReminder($)
+  check('rappel : joint au tour suivant, Maintenant et trois comptes, une seule fois', !!reminder && reminder.includes('Rappel de tes tâches (« essai dev »)') && reminder.includes('Tâche du rappel') && /Nouvelles : \d+ · Plus tard : \d+ · J'attends : \d+/.test(reminder) && !(await vues.takeReminder($)), reminder)
+  await outils.taskTool($, { action: 'update', id: recalled?.id, status: 'dropped', result: 'essai fini' })
 
   // ---------- etat ----------
   const said = await etat.etatText($, ROLE)
