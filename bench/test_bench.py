@@ -4,6 +4,7 @@
 
 Chaque essai a son dossier personnel vide, sa copie du mod et sa base.
 """
+import importlib.util
 import os
 import shutil
 import socket
@@ -12,12 +13,14 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
 import uvicorn
-from conftest import seat
+from conftest import actor, seat, text
 from yah.app import create_app
 from yah.entry import ByPassword, new_hash
 
 HERE = Path(__file__).resolve().parent
+ROLES = ("essai dev", "essai ops", "essai nuit", "essai règles", "essai calculs", "essai pages", "essai doc")
 
 
 def run(name: str, tmp_path: Path, **env: str) -> None:
@@ -47,6 +50,21 @@ def test_depart(tmp_path):
 def test_outils(app_database, machines, tmp_path):
     here, other = machines.values()
     seat(here, "essai", "essai dev", "essai cto")
+    run_with_yah("outils.mts", app_database, machines, tmp_path)
+
+
+@pytest.mark.skipif(importlib.util.find_spec("yah.departures") is None, reason="ce yah ne sait ni renommer ni dater un départ")
+def test_suivi(app_database, machines, tmp_path):
+    here, _ = machines.values()
+    seat(here, "essai", *ROLES)
+    assert actor(here, "essai ops", manager="essai dev").status_code == 200
+    for role in ("chief alpha", *ROLES):
+        assert text(here, f"/actors/{role.replace(' ', '%20')}/card", f"# {role}\nRôle : tu tiens {role}.\n").status_code == 200
+    run_with_yah("suivi.mts", app_database, machines, tmp_path)
+
+
+def run_with_yah(name, app_database, machines, tmp_path):
+    here, other = machines.values()
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -56,7 +74,7 @@ def test_outils(app_database, machines, tmp_path):
     while not server.started:
         time.sleep(0.05)
     try:
-        run("outils.mts", tmp_path, YAH_URL=f"http://127.0.0.1:{port}", MACHINE_HERE=here.name, TOKEN_HERE=here.token,
+        run(name, tmp_path, YAH_URL=f"http://127.0.0.1:{port}", MACHINE_HERE=here.name, TOKEN_HERE=here.token,
             MACHINE_OTHER=other.name, TOKEN_OTHER=other.token)
     finally:
         server.should_exit = True

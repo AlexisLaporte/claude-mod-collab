@@ -1,13 +1,16 @@
 // Un poste d'essai : un dossier personnel, une machine, et des sessions qui sont chacune le mod en modules neufs,
-// comme des processus à part. serve répond à la place de yah. Commun à renommage.mts et depart.mts.
+// comme des processus à part. serve répond à la place de yah, ou lui passe l'appel. Commun à renommage.mts, depart.mts et suivi.mts.
 import fs from 'node:fs'
 import { spawnSync } from 'node:child_process'
 
 const URL_HERE = 'http://127.0.0.1:9'
-export const clock = { late: 0 }
+// L'heure du poste avance d'elle-même entre deux relèves et deux réveils. Un vrai yah refuse une heure de plus de
+// cinq minutes dans le futur : isReal la fait à peine avancer, et rend chaque passage dû autrement.
+export const clock = { late: 0, isReal: false }
 export const key = (name: string) => name.normalize('NFC').toLowerCase()
 export const readJson = (path: string) => JSON.parse(fs.readFileSync(path, 'utf8'))
-type Serve = (method: string, path: string, body: any) => { status: number; body?: unknown }
+type Reply = { status: number; body?: unknown }
+type Serve = (method: string, path: string, body: any, headers: Record<string, string>) => Reply | Promise<Reply>
 
 let ok = 0, bad = 0
 export function check(label: string, cond: boolean, detail: unknown = '') {
@@ -61,7 +64,7 @@ export function poste(B: string, MACHINE: string, serve: Serve) {
     env: { get: async (name: string) => (name === 'SESSION_TERMINAL' ? adapter : undefined) },
     http: { fetch: async (url: string, o: any) => {
       if (o.headers['Yah-Role']) signed.push(decodeURIComponent(o.headers['Yah-Role']))
-      const { status, body } = serve(o.method, url.slice(URL_HERE.length), o.body && JSON.parse(o.body))
+      const { status, body } = await serve(o.method, url.slice(URL_HERE.length), o.body && JSON.parse(o.body), o.headers)
       return { status, text: JSON.stringify(body) }
     } },
     session: { info: async () => ({ transcriptPath: '' }) },
@@ -85,7 +88,8 @@ export function poste(B: string, MACHINE: string, serve: Serve) {
   }
   // Un tour de la relève : le vrai battement réseau, 31 s plus tard.
   async function pull(one: Awaited<ReturnType<typeof session>>) {
-    clock.late += 31_000
+    clock.late += clock.isReal ? 11_000 : 31_000
+    if (clock.isReal) await one.yah.yahSoon(one.$)
     const now = Date.now() + clock.late
     await one.yah.yahBeat(one.$, now)
     for (let i = 0; i < 100; i++) {
@@ -101,7 +105,10 @@ export function poste(B: string, MACHINE: string, serve: Serve) {
   // Une session fermée depuis des jours, avec ou sans sa conversation sur le disque.
   function closed(role: string, days: number, hasTranscript = true) {
     const sid = crypto.randomUUID(), at = Date.now() - days * 24 * 3600_000, transcript = `${B}/transcripts/${sid}.jsonl`
-    if (hasTranscript) fs.writeFileSync(transcript, `${JSON.stringify({ type: 'custom-title', customTitle: role })}\n`)
+    if (hasTranscript) {
+      fs.writeFileSync(transcript, `${JSON.stringify({ type: 'custom-title', customTitle: role })}\n`)
+      fs.utimesSync(transcript, at / 1000, at / 1000)
+    }
     fs.writeFileSync(`${base}/sessions/${sid}.json`, JSON.stringify({ sid, role, name: role, group: 'essai', cwd: B + '/projet', profile: 'claude', transcript, busy: false, closedAt: at, at, pid: 999999, plugin: 'yah' }))
     return sid
   }
@@ -109,7 +116,7 @@ export function poste(B: string, MACHINE: string, serve: Serve) {
   async function wake(one: Awaited<ReturnType<typeof session>>, passes: number, others: Awaited<ReturnType<typeof session>>[] = []) {
     Object.assign(one.wake.WAKE, { maxOpen: 100, minFreeGb: 0.001 })
     for (let i = 0; i < passes; i++) {
-      clock.late += 61_000
+      if (clock.isReal) { one.S.wakeScanAt = 0; fs.rmSync(base + '/wake-at', { force: true }) } else clock.late += 61_000
       for (const open of [one, ...others]) await open.registry.writeEntry(open.$)
       await one.wake.wakeForThreads(one.$, Date.now() + clock.late)
     }
