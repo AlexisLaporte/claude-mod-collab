@@ -55,6 +55,10 @@ def test_fermeture(tmp_path):
     run("fermeture.mts", tmp_path)
 
 
+def test_masque(tmp_path):
+    run("masque.mts", tmp_path)
+
+
 def test_rappel(tmp_path):
     run("rappel.mts", tmp_path)
 

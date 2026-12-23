@@ -1,6 +1,6 @@
 import { atom, read, update } from 'claude-code'
 import { S } from './state'
-import { isRecall, lastAuthor, newsOf } from './threads'
+import { isRecall, lastAuthor, newsOf, readerOf } from './threads'
 import { shortDay } from './urgency'
 import type { Header } from './threads'
 import { PERSON, threadHeaders, yahThreads } from './yah'
@@ -18,6 +18,22 @@ const GUARD = 'pas la personne : son accord reste requis pour tout geste irréve
 // Ce que la session a déjà annoncé : fil → dernier message annoncé (0 : la demande elle-même). Dans son
 // état, pour survivre au rechargement du mod à chaque fin de tour.
 const announced = atom({ plugin: 'yah', key: 'announced' } as const, {} as Record<string, number>, { shape: 'announced-1' })
+
+// Ce qui restait à lire d'un fil à sa dernière annonce, et jusqu'où le rôle avait lu : après un message du rôle
+// lui-même, seul ce compte dit s'il reste un message d'un autre jamais annoncé.
+type Told = { upTo: number; unread: number }
+const toldUnread = atom({ plugin: 'yah', key: 'toldUnread' } as const, {} as Record<string, Told>, { shape: 'told-unread-1' })
+
+function toldOf(one: Header, role: string): Told {
+  const { upTo = 0, unread = 0 } = readerOf(one, role) ?? {}
+  return { upTo, unread }
+}
+
+// Un non lu de plus qu'à la dernière annonce ; une lecture depuis remet le compte à zéro.
+function hasUntold(one: Header, role: string, told: Told | undefined) {
+  const { upTo, unread } = toldOf(one, role)
+  return unread > (told?.upTo === upTo ? told.unread : 0)
+}
 
 function lastId(one: Header) {
   return one.last?.id ?? 0
@@ -38,8 +54,15 @@ export function arrangedText(detail: unknown): string {
   return said.filter(Boolean).join(', ')
 }
 
+// Le dernier mouvement d'un fil vient du rôle lui-même (sa clôture, son message).
+function isOwn(one: Header, role: string) {
+  const author = lastAuthor(one)
+  return author !== null && key(author) === key(role)
+}
+
 // Ce qui se dit d'un fil dans la ligne : sa sorte, qui l'a fait bouger, et son sujet. arranged : ce qu'un
 // autre que le porteur a changé, quand son dernier mouvement est un rangement (relu chez yah, newsLine).
+// Le dernier mouvement vient du rôle lui-même : seul le nombre de messages non lus est connu, pas leurs auteurs.
 export function lineOf(one: Header, role: string, arranged?: string) {
   const subject = oneLine(one.subject, SUBJECT_MAX)
   // Sans auteur : un message de yah lui-même (canal conversion : ce qu'il a fait d'une ancienne lettre).
@@ -47,6 +70,10 @@ export function lineOf(one: Header, role: string, arranged?: string) {
   const marks = [one.priority, one.blocking ? 'bloquante' : ''].filter(Boolean).join(', ')
   const kind = one.kind === 'info' ? 'info' : `demande${marks ? ` (${marks})` : ''}`
   const last = one.last
+  if (isOwn(one, role)) {
+    const { unread } = toldOf(one, role)
+    return `n° ${one.id}, ${unread} message${unread > 1 ? 's' : ''} non lu${unread > 1 ? 's' : ''} sur « ${subject} »`
+  }
   const isOpening = !last || last.id === one.id
   if (isOpening) return `n° ${one.id}, ${kind} de ${by(one.author)} : « ${subject} »`
   if (isRecall(one)) return `rappel : n° ${one.id} « ${subject} », ${one.owner ? `à reprendre avec ${oneLine(one.owner, NAME_MAX)}` : 'à faire maintenant'}`
@@ -61,32 +88,35 @@ export function lineOf(one: Header, role: string, arranged?: string) {
 
 // La ligne des fils nouveaux de ce rôle, et ce qu'elle annonce ; undefined si rien de neuf. Une demande
 // que la personne a tapée à l'invite (canal invite) n'est jamais annoncée : elle est le tour lui-même.
-export async function newsLine($: any): Promise<{ text: string; marks: Record<string, number> } | undefined> {
-  if (!S.role) return undefined
+export async function newsLine($: any): Promise<{ text: string; note: () => Promise<void> } | undefined> {
+  const role = S.role
+  if (!role) return undefined
   const headers = await threadHeaders($)
   // Un fil qui ne vit plus sur le poste sort de la mémoire des annonces.
   const live = new Set(headers.map(one => String(one.id)))
-  await update($, announced, (known: Record<string, number>) => Object.fromEntries(Object.entries(known).filter(([id]) => live.has(id))))
-  const known = await read($, announced)
-  const moved = newsOf(S.role, headers)
-    .filter(one => one.channel !== 'invite' && (known[String(one.id)] ?? -1) < lastId(one))
-  // Un fil dont le dernier mouvement vient du rôle lui-même (sa clôture, son message) : rien à lui
-  // annoncer ; noté, il ne revient que s'il bouge encore.
-  const isOwn = (one: Header) => lastAuthor(one) !== null && key(lastAuthor(one)!) === key(S.role!)
-  const own = moved.filter(isOwn)
-  if (own.length) await noteAnnounced($, Object.fromEntries(own.map(one => [String(one.id), lastId(one)])))
-  const fresh = moved.filter(one => !isOwn(one))
+  const onlyLive = <T,>(kept: Record<string, T>) => Object.fromEntries(Object.entries(kept).filter(([id]) => live.has(id))) as Record<string, T>
+  await update($, announced, onlyLive)
+  await update($, toldUnread, onlyLive)
+  const known = await read($, announced), told = await read($, toldUnread)
+  const news = newsOf(role, headers).filter(one => one.channel !== 'invite')
+  const isMoved = (one: Header) => (known[String(one.id)] ?? -1) < lastId(one)
+  // Le rôle vient d'y écrire : rien à lui annoncer, sauf le message d'un autre, arrivé avant le sien, qu'aucune
+  // ligne ne lui a dit.
+  const isFresh = (one: Header) => (isOwn(one, role) ? hasUntold(one, role, told[String(one.id)]) : isMoved(one))
+  const fresh = news.filter(isFresh)
+  // Ce qui est déjà dit garde son compte de non lus, pour le message que le rôle y écrira peut-être sans lire.
+  const said = news.filter(one => !isFresh(one) && (isMoved(one) || hasUntold(one, role, told[String(one.id)])))
+  if (said.length) await noteTold($, said, role)
   if (!fresh.length) return undefined
-  const marks = Object.fromEntries(fresh.map(one => [String(one.id), lastId(one)]))
   const isFromSession = fresh.some(one => lastAuthor(one) !== PERSON && !isRecall(one))
   const guard = isFromSession ? ` (ceux des autres sessions : ${GUARD})` : ''
   const how = 'les lire : outil send, action read, ids (leurs numéros)'
-  const arranged = await arrangedTexts($, fresh.filter(one => one.last?.kind === 'rangee' && !isRecall(one)))
-  const line = (one: Header) => lineOf(one, S.role!, arranged.get(one.id))
+  const arranged = await arrangedTexts($, fresh.filter(one => one.last?.kind === 'rangee' && !isRecall(one) && !isOwn(one, role)))
+  const line = (one: Header) => lineOf(one, role, arranged.get(one.id))
   const text = fresh.length === 1
-    ? `✉ Nouveau pour « ${S.role} »${guard} : ${line(fresh[0]!)}. Le lire : outil send, action read, id ${fresh[0]!.id}.`
-    : `✉ ${fresh.length} fils nouveaux pour « ${S.role} »${guard} :\n${fresh.map(one => `— ${line(one)}`).join('\n')}\n${how}.`
-  return { text, marks }
+    ? `✉ Nouveau pour « ${role} »${guard} : ${line(fresh[0]!)}. Le lire : outil send, action read, id ${fresh[0]!.id}.`
+    : `✉ ${fresh.length} fils nouveaux pour « ${role} »${guard} :\n${fresh.map(one => `— ${line(one)}`).join('\n')}\n${how}.`
+  return { text, note: () => noteTold($, fresh, role) }
 }
 
 // Ce que disent les rangements par un autre que le porteur (la personne sur sa page, un manager) : leur
@@ -98,6 +128,13 @@ async function arrangedTexts($: any, moved: Header[]): Promise<Map<number, strin
     const message = threads.find(thread => thread.id === one.id)?.messages.find(said => said.id === one.last?.id)
     return [one.id, message ? arrangedText(message.detail) : ''] as const
   }))
+}
+
+// Ce que la ligne a dit de ces fils, avec ce qui y reste à lire.
+async function noteTold($: any, threads: Header[], role: string) {
+  await noteAnnounced($, Object.fromEntries(threads.map(one => [String(one.id), lastId(one)])))
+  const counts = Object.fromEntries(threads.map(one => [String(one.id), toldOf(one, role)]))
+  await update($, toldUnread, (kept: Record<string, Told>) => ({ ...kept, ...counts }))
 }
 
 // Ce que la ligne a annoncé : noté pour ne pas le redire (un fil qui bouge encore revient).

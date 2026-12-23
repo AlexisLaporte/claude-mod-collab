@@ -59,7 +59,7 @@ export function unreadBy(header: Header, actor: string): number {
   return readerOf(header, actor)?.unread ?? 0
 }
 
-function readerOf(header: Header, actor: string): Reader | undefined {
+export function readerOf(header: Header, actor: string): Reader | undefined {
   const wanted = key(actor)
   return header.readers.find(one => same(one.actor, wanted))
 }

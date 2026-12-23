@@ -306,7 +306,7 @@ export async function deliverLine($: any) {
   if (!news) return
   const remind = await takeReminder($)
   R.isLineOut = true
-  await noteAnnounced($, news.marks)
+  await news.note()
   // Sans attendre : la remise attend que la session soit libre, et le battement ne doit jamais rester
   // suspendu à un tour. La ligne n'est pas une lecture : perdue, le fil reste en Nouvelles.
   void $.prompt.submit({ text: remind ? `${news.text}\n\n${remind}` : news.text }).catch((err: any) => {

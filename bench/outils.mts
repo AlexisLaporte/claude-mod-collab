@@ -447,7 +447,7 @@ try {
   const forMe = Number((await as(CTO, 'POST', '/threads', { kind: 'demande', to: { actor: ROLE }, subject: 'À clore par moi', text: 'x' })).body?.id)
   await pull()
   const firstLine = await fils.newsLine($)
-  if (firstLine) await fils.noteAnnounced($, firstLine.marks)
+  await firstLine?.note()
   await outils.taskTool($, { action: 'update', id: forMe, status: 'completed', result: 'fait' })
   await pull()
   const lineAfterClose = await fils.newsLine($)
@@ -457,6 +457,16 @@ try {
   await pull()
   const lineAfterReply = await fils.newsLine($)
   check('ligne : le fil revient s\'il bouge encore, par un autre', !!lineAfterReply && lineAfterReply.text.includes(`n° ${forMe}`), lineAfterReply)
+
+  // ---------- Un message d'un autre, pas lu, puis le sien ----------
+  await lineAfterReply?.note()
+  await as(CTO, 'POST', `/threads/${forMe}/messages`, { text: 'Une précision.' })
+  await outils.sendTool($, { reply_to: forMe, message: 'Je m\'en occupe.' })
+  await pull()
+  const masked = await fils.newsLine($)
+  check('ligne : le message d\'un autre, caché par le sien, est annoncé', !!masked && new RegExp(`n° ${forMe}, \\d messages? non lus? sur`).test(masked.text), masked?.text)
+  await masked?.note()
+  check('ligne : une seule fois', !(await fils.newsLine($))?.text.includes(`n° ${forMe}`))
 
   // ---------- Un numéro que le cache du poste n'a pas encore ----------
   const notCached = Number((await as(CTO, 'POST', '/threads', { kind: 'demande', to: { actor: ROLE }, subject: 'Pas encore relevée', text: 'x' })).body?.id)

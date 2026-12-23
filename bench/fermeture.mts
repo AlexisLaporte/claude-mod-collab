@@ -67,6 +67,7 @@ await run(async () => {
 
   const later = await start(5)
   await later.end()
+  for (let i = 0; i < 50 && !entry(later.sid).closedAt; i++) await pause(20)
   later.S.busy = true
   await later.registry.writeEntry(later.live)
   check('un battement après la fermeture ne l\'efface pas', !!entry(later.sid).closedAt)
