@@ -71,7 +71,7 @@ async function resumeCommand($: any, entry: Entry): Promise<string> {
 // la dit fermée (battement arrêté) : la rouvrir en ferait un doublon.
 const RECENT_WRITE_MS = 120000
 
-async function isHeld($: any, entry: Entry): Promise<boolean> {
+export async function isHeld($: any, entry: Entry): Promise<boolean> {
   // Une inscription fermée par la session elle-même (session.end) : son processus est fini, son pid a pu resservir.
   if (entry.pid && !entry.closedAt) {
     const proc = await $.process.run(['sh', '-c', 'tr "\\0" " " < /proc/$1/cmdline', 'sh', String(entry.pid)])
@@ -93,7 +93,7 @@ export async function reopen($: any, asked: Entry[]): Promise<string> {
     else list.push(one)
   }
   const note = (refused.length ? ` Non rouvertes, rôle archivé : ${refused.join(', ')}.` : '') +
-    (held.length ? ` Non rouvertes, encore tenues par un processus Claude Code (le mod de cette session ne bat plus : elle lira son courrier quand il reprendra) : ${held.join(', ')}.` : '')
+    (held.length ? ` Non rouvertes, encore tenues par un processus Claude Code (le mod de cette session ne bat plus, souvent parce qu'une question attend à son écran : elle lira son courrier quand il reprendra) : ${held.join(', ')}.` : '')
   if (!list.length) throw new Error(`rien à rouvrir.${note}`)
   return (await reopenTabs($, list)) + note
 }
@@ -145,7 +145,11 @@ export async function openFresh($: any, last: Entry, now: number): Promise<strin
   }
   const profile = await profileFor($, last).catch(refuse)
   const account = await accountEnv($, profile).catch(refuse)
-  const sid = crypto.randomUUID()
+  // Une ouverture ratée laisse son inscription : l'essai suivant reprend le même identifiant, et une session
+  // partie en retard y trouve son rôle. Jamais deux sessions neuves pour un rôle.
+  const isRetry = !last.pid && !last.transcript
+  if (isRetry && (await isHeld($, last))) throw new Error(`session neuve de « ${last.role} » déjà lancée, pas encore démarrée`)
+  const sid = isRetry ? last.sid : crypto.randomUUID()
   const command = [...account, 'claude', '--session-id', sid].map(quoted).join(' ')
   const entry: Entry = { sid, name: undefined, role: last.role, group: last.group, cwd, profile, transcript: '', busy: false, at: now, mod: last.mod, plugin: last.plugin }
   const { host, group } = await hostOf($, last)
@@ -154,8 +158,6 @@ export async function openFresh($: any, last: Entry, now: number): Promise<strin
   try {
     await terminal($, 'open', { near: host?.term?.place ?? null, title: group ?? null, tabs: [{ cwd, command, name: last.role ?? who(last) }] })
   } catch (err: any) {
-    await $.fs.remove(entryPath(sid))
-    await $.fs.remove(wakeMarkPath(sid))
     throw new Error(`échec de l'ouverture d'une session neuve pour « ${last.role} » (${err?.message ?? err})`)
   }
   return sid

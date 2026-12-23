@@ -1,5 +1,5 @@
 // Un poste d'essai : un dossier personnel, une machine, et des sessions qui sont chacune le mod en modules neufs,
-// comme des processus à part. serve répond à la place de yah, ou lui passe l'appel. Commun à renommage.mts, depart.mts et suivi.mts.
+// comme des processus à part. serve répond à la place de yah, ou lui passe l'appel. Commun aux bancs qui en ont besoin.
 import fs from 'node:fs'
 import { spawnSync } from 'node:child_process'
 
@@ -30,12 +30,13 @@ export function poste(B: string, MACHINE: string, serve: Serve) {
   for (const d of [B + '/.config/yah', B + '/.claude', base + '/yah', base + '/sessions', base + '/sessions-archive', base + '/tasks', B + '/projet', B + '/transcripts']) fs.mkdirSync(d, { recursive: true })
   fs.writeFileSync(B + '/.config/yah/client.json', JSON.stringify({ url: URL_HERE, machine: MACHINE, token: 'essai', workspaceRoot: B }), { mode: 0o600 })
   fs.writeFileSync(base + '/yah/adopted.json', JSON.stringify({ groups: ['essai'] }))
+  // L'adaptateur de terminal note ce qu'il ouvre ; le fichier « panne » le fait échouer, « tard » échouer après avoir ouvert.
   const adapter = B + '/adaptateur'
   // Un « claude » connecté, celui de claude-helper : avant d'ouvrir une session, le mod demande la connexion de son profil.
   fs.mkdirSync(B + '/bin', { recursive: true })
   fs.writeFileSync(B + '/bin/claude', `#!/bin/sh\necho '{"loggedIn": true}'\n`, { mode: 0o755 }); fs.writeFileSync(B + '/bin/claude-helper', '#!/bin/sh\n', { mode: 0o755 })
   process.env.PATH = `${B}/bin:${process.env.PATH}`
-  fs.writeFileSync(adapter, `#!/bin/sh\n[ "$1" = open ] || exit 1\ncat >> ${B}/ouvertures.jsonl\necho >> ${B}/ouvertures.jsonl\necho "dans essai"\n`, { mode: 0o755 })
+  fs.writeFileSync(adapter, `#!/bin/sh\n[ "$1" = open ] || exit 1\n[ -e ${B}/panne ] && { echo "pas de terminal" >&2; exit 1; }\ncat >> ${B}/ouvertures.jsonl\necho >> ${B}/ouvertures.jsonl\n[ -e ${B}/tard ] && { echo "délai dépassé" >&2; exit 1; }\necho "dans essai"\n`, { mode: 0o755 })
 
   const seen = { contexts: 0 }
   let version = 0

@@ -9,7 +9,7 @@ import { renamer } from './store'
 import { wakeCause, wakeOrder } from './threads'
 import type { Header } from './threads'
 import { key, readJson, writeAtomic } from './util'
-import { logOnce, threadHeaders, yahRemoteEntries } from './yah'
+import { logLine, logOnce, threadHeaders, yahRemoteEntries } from './yah'
 
 // ---------- Réveil (yah, docs/modele.md, « Remise et réveil ») ----------
 // Une session arrêtée est rouverte par sa machine, jamais par l'expéditeur : pour du non-lu
@@ -96,6 +96,24 @@ async function checkWoken($: any, now: number, current: (role: string) => string
   if (Object.keys(left).length !== Object.keys(awaited).length) await writeAtomic($, awaitedPath(), JSON.stringify(left))
 }
 
+// Les réveils ratés (rôle → l'essai suivant) : une ouverture qui échoue ne compte pas comme un réveil. Le poste
+// réessaie après 2 minutes, puis 5, puis toutes les 15, ou dès que le fil bouge, tant que la demande l'exige ;
+// les autres rôles n'attendent pas. Le journal dit le premier échec, puis la réussite.
+type Failure = { mark: string; tries: number; nextAt: number }
+const RETRY_MS = [2, 5, 15].map(minutes => minutes * 60 * 1000)
+
+function failuresPath() {
+  return `${S.base}/yah/reveils-rates.json`
+}
+
+async function noteFailure($: any, failures: Record<string, Failure>, first: Candidate, now: number, err: any) {
+  const role = key(first.entry.role!)
+  const tries = (failures[role]?.tries ?? 0) + 1
+  const nextAt = now + RETRY_MS[Math.min(tries, RETRY_MS.length) - 1]!
+  await writeAtomic($, failuresPath(), JSON.stringify({ ...failures, [role]: { mark: first.mark, tries, nextAt } }))
+  if (tries === 1) await logLine($, `réveil de « ${first.entry.role} » raté, le poste réessaiera : ${err?.message ?? err}`)
+}
+
 // isFresh : la dernière session n'a plus de transcript, une session neuve prend le rôle (openFresh).
 type Candidate = { entry: Entry; cause: Header; mark: string; isFresh: boolean }
 
@@ -104,7 +122,7 @@ type Candidate = { entry: Entry; cause: Header; mark: string; isFresh: boolean }
 // transcript, une session neuve prend le rôle, jamais une session plus ancienne du rôle. Le registre retient
 // qu'un transcript existe tant que l'inscription ne change pas, et celle d'une session fermée ne change plus :
 // pour un rôle qu'un fil réveille, le fichier est cherché à l'instant.
-async function candidates($: any, now: number, woken: Record<string, string>): Promise<{ list: Candidate[]; causes: Record<string, string>; open: Set<string> }> {
+async function candidates($: any, now: number, woken: Record<string, string>, failures: Record<string, Failure>): Promise<{ list: Candidate[]; causes: Record<string, string>; open: Set<string> }> {
   const headers = await threadHeaders($)
   const local = await registryEntries($)
   // Une session de l'autre machine : son transcript n'est pas ici, sa machine seule la rouvre.
@@ -118,20 +136,24 @@ async function candidates($: any, now: number, woken: Record<string, string>): P
   const causes: Record<string, string> = {}
   let departures: Awaited<ReturnType<typeof lastDepartures>> | undefined
   for (const [role, { entry, hasTranscript, isHere }] of last) {
-    if (!isHere || now - seenAt(entry) < WAKE_SETTLE_MS) continue
+    if (!isHere) continue
     if (await archivedOf($, entry)) continue
     const cause = wakeCause(entry.role!, headers)
     if (!cause) continue
-    const isFresh = !hasTranscript || !entry.transcript || !(await $.fs.exists(entry.transcript))
     const mark = `${cause.id}:${cause.last?.id ?? 0}`
     causes[role] = mark
+    // Après la cause : une session qui vient de se fermer sans avoir lu garde la marque de son réveil.
+    if (now - seenAt(entry) < WAKE_SETTLE_MS) continue
     if (woken[role] === mark) continue
+    const failed = failures[role]
+    if (failed && failed.mark === mark && now < failed.nextAt) continue
     // Quitté par une session depuis : rien de plus ancien ne reprend le rôle, pas même une session neuve.
     const left = (departures ??= await lastDepartures($)).get(role)
     if (left && seenAt(entry) <= left.at) {
       await tellKeptClosed($, entry.role!, left)
       continue
     }
+    const isFresh = !hasTranscript || !entry.transcript || !(await $.fs.exists(entry.transcript))
     list.push({ entry, cause, mark, isFresh })
   }
   return { list: list.sort((a, b) => wakeOrder(a.cause, b.cause)), causes, open }
@@ -161,10 +183,16 @@ export async function wakeForThreads($: any, now: number) {
     await checkWoken($, now, current)
     const saved: Record<string, string> = (await readJson($, wokenPath())) ?? {}
     const woken = Object.fromEntries(Object.entries(saved).map(([role, mark]) => [key(current(role)), mark]))
-    const { list, causes, open } = await candidates($, now, woken)
+    const saidFailures: Record<string, Failure> = Object.fromEntries(Object.entries((await readJson($, failuresPath())) ?? {}).map(([role, one]) => [key(current(role)), one as Failure]))
+    const { list, causes, open } = await candidates($, now, woken, saidFailures)
     // Ce qui n'est plus une cause sort de la mémoire des réveils ; un rôle ouvert garde la sienne : la session
     // rouverte (ou neuve, bloquée au démarrage) qui se ferme sans avoir lu n'est pas rouverte pour la même cause.
     const kept = Object.fromEntries(Object.entries(woken).filter(([role]) => role in causes || open.has(role)))
+    // Un réveil raté s'oublie quand le rôle est ouvert (la session partie en retard, ou reprise par la personne),
+    // ou quand plus rien ne le demande.
+    const failures = Object.fromEntries(Object.entries(saidFailures).filter(([role]) => role in causes && !open.has(role)))
+    if (Object.keys(failures).length !== Object.keys(saidFailures).length) await writeAtomic($, failuresPath(), JSON.stringify(failures))
+    for (const [role, one] of Object.entries(saidFailures)) if (open.has(role)) await logLine($, `réveil de « ${role} » : une session le tient de nouveau, après ${one.tries} essai(s) raté(s)`)
     const first = list[0]
     if (!first || (await wakeRefusal($))) {
       if (Object.keys(kept).length !== Object.keys(woken).length) await writeAtomic($, wokenPath(), JSON.stringify(kept))
@@ -175,23 +203,40 @@ export async function wakeForThreads($: any, now: number) {
     if (now - at < WAKE_GAP_MS) return
     await writeAtomic($, lastPath, String(now))
     await writeAtomic($, wokenPath(), JSON.stringify({ ...kept, [key(first.entry.role!)]: first.mark }))
-    // Une session neuve : son inscription et son marqueur sont écrits avant son lancement (openFresh). La
-    // marque ci-dessus est posée : bloquée au démarrage, elle n'est pas relancée tant que la cause ne change pas.
-    if (first.isFresh) {
-      await expectTurn($, first, await openFresh($, first.entry, now), now)
+    try {
+      await openFirst($, first, now)
+    } catch (err: any) {
+      // Rien ne s'est ouvert : ni la demande ni le délai du poste ne sont consommés.
+      await writeAtomic($, wokenPath(), JSON.stringify(kept))
+      await writeAtomic($, lastPath, String(at))
+      await noteFailure($, failures, first, now, err)
       return
     }
-    // Le marqueur dit à la session rouverte qu'elle l'a été par un réveil : elle se refermera seule
-    // après 30 minutes si personne ne la reprend.
-    await writeAtomic($, wakeMarkPath(first.entry.sid), String(now))
-    await reopen($, [first.entry]).catch(async (err: any) => {
-      await $.fs.remove(wakeMarkPath(first.entry.sid))
-      throw err
-    })
-    await expectTurn($, first, first.entry.sid, now)
+    const role = key(first.entry.role!)
+    if (!failures[role]) return
+    await logLine($, `réveil de « ${first.entry.role} » réussi, après ${failures[role].tries} essai(s) raté(s)`)
+    delete failures[role]
+    await writeAtomic($, failuresPath(), JSON.stringify(failures))
   } catch (err: any) {
     await logOnce($, `réveil pour les fils : ${err?.message ?? err}`)
   } finally {
     await $.process.run(['rmdir', lock])
   }
+}
+
+async function openFirst($: any, first: Candidate, now: number) {
+  // Une session neuve : son inscription et son marqueur sont écrits avant son lancement (openFresh). La
+  // marque ci-dessus est posée : bloquée au démarrage, elle n'est pas relancée tant que la cause ne change pas.
+  if (first.isFresh) {
+    await expectTurn($, first, await openFresh($, first.entry, now), now)
+    return
+  }
+  // Le marqueur dit à la session rouverte qu'elle l'a été par un réveil : elle se refermera seule
+  // après 30 minutes si personne ne la reprend.
+  await writeAtomic($, wakeMarkPath(first.entry.sid), String(now))
+  await reopen($, [first.entry]).catch(async (err: any) => {
+    await $.fs.remove(wakeMarkPath(first.entry.sid))
+    throw err
+  })
+  await expectTurn($, first, first.entry.sid, now)
 }

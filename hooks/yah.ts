@@ -327,7 +327,7 @@ function useConfig(config: Config | null) {
 
 // ---------- Journal et alertes ----------
 
-async function logLine($: any, text: string) {
+export async function logLine($: any, text: string) {
   const line = JSON.stringify({ t: await $.clock.now(), sid: S.sid, error: text })
   await $.process.run(['sh', '-c', 'printf "%s\\n" "$1" >> "$2"', 'sh', line, `${S.base}/errors.log`])
 }
