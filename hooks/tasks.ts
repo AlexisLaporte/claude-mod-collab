@@ -140,6 +140,11 @@ function markFields(e: any, task: Task) {
   }
 }
 
+// La tâche en cours : la première de « maintenant » que la session a lue.
+export function currentTask(): Task | undefined {
+  return T.mine.find(one => !one.isToRead)
+}
+
 export async function refreshTasks($: any) {
   if (!S.isStarted) return
   const list = await readTasks($).catch(() => emptyList())
@@ -176,7 +181,7 @@ export async function refreshTasks($: any) {
   }
   // À l'arrêt (urgency.ts) : au repos depuis 10 minutes, la tâche en cours encore ouverte, sans
   // attendre la personne ni une demande bloquante ; redessiné quand la minute change.
-  const stalled = stalledMinutes(await $.clock.now(), idleSince(), T.mine.length > 0, await isWaiting($))
+  const stalled = stalledMinutes(await $.clock.now(), idleSince(), !!currentTask(), await isWaiting($))
   if (stalled !== T.stalled) {
     T.stalled = stalled
     $.ui.invalidate('ui.render')

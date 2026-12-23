@@ -8,7 +8,7 @@
 // personne, ou une demande bloquante ouverte chez un autre (la règle de yah, GET /team).
 
 export type Urgency = 'high' | 'medium' | 'low'
-type Marked = { priority?: string | null; due?: string | null; blocking?: boolean; starred?: boolean; reminders?: string[]; returnsOn?: string | null }
+type Marked = { priority?: string | null; due?: string | null; blocking?: boolean; starred?: boolean; isToRead?: boolean; reminders?: string[]; returnsOn?: string | null }
 
 const DAY_MS = 24 * 60 * 60 * 1000
 export const STALL_MS = 10 * 60 * 1000
@@ -49,9 +49,9 @@ export function returnsText(task: Marked): string {
   return task.reminders?.length ? `rappel ${shortDay(task.returnsOn)}` : `revient le ${shortDay(task.returnsOn)}`
 }
 
-// Ce qui la rend urgente, écrit : « ★ P1 · bloque · échéance demain · rappel 27/12 » ; vide pour une tâche sans marque.
+// Ce qui la rend urgente, et « à lire », écrits : « ★ P1 · à lire · bloque · échéance demain · rappel 27/12 » ; vide pour une tâche sans marque.
 export function marksText(task: Marked, today: string): string {
-  const marks = [task.priority, task.blocking ? 'bloque' : '', task.due ? dueText(task.due, today) : '', returnsText(task)].filter(Boolean).join(' · ')
+  const marks = [task.priority, task.isToRead ? 'à lire' : '', task.blocking ? 'bloque' : '', task.due ? dueText(task.due, today) : '', returnsText(task)].filter(Boolean).join(' · ')
   return [task.starred ? '★' : '', marks].filter(Boolean).join(' ')
 }
 

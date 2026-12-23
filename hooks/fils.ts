@@ -1,6 +1,6 @@
 import { atom, read, update } from 'claude-code'
 import { S } from './state'
-import { isRecall, lastAuthor, viewsOf } from './threads'
+import { isRecall, lastAuthor, newsOf } from './threads'
 import { shortDay } from './urgency'
 import type { Header } from './threads'
 import { PERSON, threadHeaders, yahThreads } from './yah'
@@ -68,7 +68,7 @@ export async function newsLine($: any): Promise<{ text: string; marks: Record<st
   const live = new Set(headers.map(one => String(one.id)))
   await update($, announced, (known: Record<string, number>) => Object.fromEntries(Object.entries(known).filter(([id]) => live.has(id))))
   const known = await read($, announced)
-  const moved = viewsOf(S.role, headers).news
+  const moved = newsOf(S.role, headers)
     .filter(one => one.channel !== 'invite' && (known[String(one.id)] ?? -1) < lastId(one))
   // Un fil dont le dernier mouvement vient du rôle lui-même (sa clôture, son message) : rien à lui
   // annoncer ; noté, il ne revient que s'il bouge encore.

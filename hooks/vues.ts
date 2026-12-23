@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import { forPerson, noteAnnounced, newsLine } from './fils'
 import { S, T } from './state'
 import type { Task, TaskStatus } from './state'
-import { bandPlace, viewsOf } from './threads'
+import { bandPlace, isToRead, viewsOf } from './threads'
 import type { BandPlace, Header, Message, Thread } from './threads'
 import { NAME_MAX, SUBJECT_MAX, clip, oneLine } from './util'
 import { PERSON, ThreadRefused, alert, boitePage, closeThread, isUnanswered, reflect, unreflect, logOnce, mailPause, threadHeaders, writeThread, yahThreadRead, yahThreads } from './yah'
@@ -56,7 +56,7 @@ function asTask(one: Header, status: TaskStatus): Task {
     ...(one.channel === 'invite' ? { isRequest: true } : {}),
     ...(one.priority ? { priority: one.priority } : {}), ...(one.due ? { due: one.due } : {}),
     ...(one.ref ? { ref: one.ref } : {}), ...(one.owner ? { owner: oneLine(one.owner, NAME_MAX) } : {}),
-    ...(one.blocking ? { blocking: true } : {}), ...(one.starred ? { starred: true } : {}),
+    ...(one.blocking ? { blocking: true } : {}), ...(S.role && isToRead(one, S.role) ? { isToRead: true } : {}), ...(one.starred ? { starred: true } : {}),
     ...(one.urgency ? { urgency: one.urgency } : {}), ...(one.returnsOn ? { returnsOn: one.returnsOn } : {}),
     ...(one.reminders?.length ? { reminders: one.reminders } : {}),
   }
@@ -292,7 +292,7 @@ export async function takeReminder($: any): Promise<string | undefined> {
   const views = viewsOf(S.role, await threadHeaders($))
   R.isDue = false
   if (!views.now.length) return undefined
-  const now = views.now.map((one, i) => `${i + 1}. ${one.starred ? '★ ' : ''}n° ${one.id}${one.priority ? ` (${one.priority})` : ''} ${oneLine(one.subject, SUBJECT_MAX)}`)
+  const now = views.now.map((one, i) => `${i + 1}. ${one.starred ? '★ ' : ''}${isToRead(one, S.role!) ? 'à lire : ' : ''}n° ${one.id}${one.priority ? ` (${one.priority})` : ''} ${oneLine(one.subject, SUBJECT_MAX)}`)
   return `Rappel de tes tâches (« ${S.role} »), pour mémoire :\nMaintenant :\n${now.join('\n')}\n`
     + `Nouvelles : ${views.news.length} · Plus tard : ${views.later.length} · J'attends : ${views.waiting.length} (outil task, action list).`
 }

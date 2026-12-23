@@ -56,11 +56,23 @@ function same(name: string | null | undefined, actor: string) {
 
 // Ce qui reste à lire de ce fil pour cet acteur (yah le compte : messages d'un autre après son dernier lu).
 export function unreadBy(header: Header, actor: string): number {
-  const wanted = key(actor)
-  return header.readers.find(one => same(one.actor, wanted))?.unread ?? 0
+  return readerOf(header, actor)?.unread ?? 0
 }
 
-// Une demande que son porteur n'a pas encore rangée.
+function readerOf(header: Header, actor: string): Reader | undefined {
+  const wanted = key(actor)
+  return header.readers.find(one => same(one.actor, wanted))
+}
+
+// Une demande ouverte que cet acteur porte et n'a jamais lue, pas même son premier message (son numéro est
+// celui du fil) : elle est à lire, jamais « en cours ». Un message arrivé après sa lecture ne la rend pas telle.
+export function isToRead(header: Header, actor: string): boolean {
+  const reader = readerOf(header, actor)
+  return header.status === 'ouverte' && same(header.assignee, key(actor)) && !!reader && reader.unread > 0 && reader.upTo < header.id
+}
+
+// Une demande sans file : yah la met en « maintenant » dès l'arrivée ; un yah plus ancien attend que son
+// porteur la range.
 function isUnsorted(header: Header) {
   return header.status === 'ouverte' && header.queue === null && header.owner === null
 }
@@ -92,21 +104,28 @@ export function lastAuthor(one: Header): string | null {
   return one.last ? one.last.author : one.author
 }
 
-// Les quatre vues d'un acteur. Nouvelles : les demandes qu'il porte sans les avoir rangées, et les
-// fils où un message d'un autre n'est pas lu (une demande rangée y paraît aussi, sans quitter sa file).
-// Maintenant, Plus tard : ses demandes rangées, dans leur ordre. J'attends : ses demandes ouvertes chez
+// Ce qui est nouveau pour un acteur, à lui annoncer (fils.ts) : les fils où un message d'un autre n'est pas
+// lu, et les demandes qu'il porte sans file.
+export function newsOf(actor: string, headers: Iterable<Header>): Header[] {
+  const wanted = key(actor)
+  return [...headers].filter(one => (same(one.assignee, wanted) && isUnsorted(one)) || unreadBy(one, wanted) > 0).sort((a, b) => a.id - b.id)
+}
+
+// Les quatre vues d'un acteur, pour l'écran et le rappel. Nouvelles : ce qui est nouveau (newsOf), sauf une
+// demande jamais lue qui a sa file : elle n'est montrée et comptée que là, « à lire ». Un message non lu sur
+// une demande déjà lue y paraît, sans la changer de file.
+// Maintenant, Plus tard : ses demandes, dans leur ordre. J'attends : ses demandes ouvertes chez
 // un autre, et celles qu'il porte pour une personne extérieure (owner).
 export function viewsOf(actor: string, headers: Iterable<Header>): Views {
   const wanted = key(actor)
-  const views: Views = { news: [], now: [], later: [], waiting: [] }
-  for (const one of headers) {
+  const all = [...headers]
+  const views: Views = { news: newsOf(actor, all).filter(one => one.queue === null || !isToRead(one, wanted)), now: [], later: [], waiting: [] }
+  for (const one of all) {
     const isCarrier = same(one.assignee, wanted)
-    if ((isCarrier && isUnsorted(one)) || unreadBy(one, wanted) > 0) views.news.push(one)
     if (isCarrier && one.queue === 'now') views.now.push(one)
     if (isCarrier && one.queue === 'later') views.later.push(one)
     if (one.status === 'ouverte' && ((same(one.author, wanted) && !isCarrier) || (isCarrier && one.owner !== null))) views.waiting.push(one)
   }
-  views.news.sort((a, b) => a.id - b.id)
   views.now.sort(nowOrder)
   views.later.sort(laterOrder)
   views.waiting.sort((a, b) => a.id - b.id)
@@ -126,17 +145,18 @@ export function wakeOrder(a: Header, b: Header): number {
   return Number(b.blocking) - Number(a.blocking) || (RANK[a.priority ?? ''] ?? 4) - (RANK[b.priority ?? ''] ?? 4) || a.at - b.at || a.id - b.id
 }
 
-// Ce qui rouvre une session arrêtée de cet acteur : une demande qu'il porte et n'a pas rangée, ou dont le
-// rappel vient d'arriver, ou un message (ou une clôture) non lu sur l'une de ses demandes ouvertes chez un
-// autre (J'attends) ; jamais une info. Rend le fil qui passe en tête, ou undefined.
+// Ce qui rouvre une session arrêtée de cet acteur : du non-lu sur une demande ouverte qu'il porte, hors de
+// « plus tard » (elle vient d'arriver, est passée, rouverte, précisée, ou son rappel est venu à son jour), une
+// demande sans file (un yah plus ancien), ou un message (ou une clôture) non lu sur l'une de ses demandes
+// chez un autre (J'attends) ; jamais une info. Rend le fil qui passe en tête, ou undefined.
 export function wakeCause(actor: string, headers: Iterable<Header>): Header | undefined {
   const wanted = key(actor)
   const causes: Header[] = []
   for (const one of headers) {
     if (one.kind !== 'demande') continue
     const isCarrier = same(one.assignee, wanted)
-    // Un rappel venu à son jour, pas encore lu, réveille son porteur comme une demande nouvelle.
-    if (isCarrier && (isUnsorted(one) || (isRecall(one) && unreadBy(one, wanted) > 0))) causes.push(one)
+    const isUnreadHere = one.status === 'ouverte' && one.queue !== 'later' && unreadBy(one, wanted) > 0
+    if (isCarrier && (isUnsorted(one) || isUnreadHere)) causes.push(one)
     else if (same(one.author, wanted) && !isCarrier && unreadBy(one, wanted) > 0) causes.push(one)
   }
   return causes.sort(wakeOrder)[0]

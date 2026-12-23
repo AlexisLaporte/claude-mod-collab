@@ -85,6 +85,8 @@ export type Task = {
   priority?: TaskPriority; due?: string; ref?: string; owner?: string; closedAt?: number
   // Une demande qui bloque son auteur (blocking) ; une priorité de la personne (starred, l'étoile ★).
   blocking?: boolean; starred?: boolean
+  // Une demande que la session n'a jamais lue (threads.ts, isToRead) : « à lire », jamais « en cours ».
+  isToRead?: boolean
   // Ce que yah en dit (threads.ts, Header) : ce qui presse, le jour où elle revient seule, ses rappels.
   urgency?: Urgency; returnsOn?: string; reminders?: string[]
   // Une question ou une information du bandeau à laquelle la personne ne peut pas répondre d'ici (sa

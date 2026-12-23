@@ -5,7 +5,7 @@
 
 const GO_SAID = [
   'Avance sur tes tâches, sans attendre qu\'on te relance :',
-  '1. Lis ta liste (outil task, action list) et range tes Nouvelles.',
+  '1. Lis ta liste (outil task, action list) et ce qui est nouveau, puis reporte ce qui peut attendre.',
   '2. Prends « Maintenant » dans l\'ordre : fais chaque tâche jusqu\'au bout, clos-la avec son résultat (le commit ou le lien), puis passe à la suivante.',
   '3. Une décision qui revient à la personne : pose-la une fois dans le bandeau (outil ask), puis continue sur le reste.',
   '4. Bloqué par un autre rôle : écris-lui (outil send), puis continue sur le reste.',

@@ -18,7 +18,7 @@ import { machineName, noteTurnStart, writeEntry } from './registry'
 import { chooseRole, currentRoleText, ficheText, refreshFiche, rolesText } from './roles'
 import { G, S, T, type Task } from './state'
 import { statusRow, showStatus } from './status'
-import { MINE_SHOWN, commentTask, personSays, rereadDone, signalWaiting, turnEnds, turnTakes } from './tasks'
+import { MINE_SHOWN, commentTask, currentTask, personSays, rereadDone, signalWaiting, turnEnds, turnTakes } from './tasks'
 import { tick } from './tick'
 import { checkMemory, memoryDir, memoryReport, type MemoryReport } from './memory'
 import { restart } from './restart'
@@ -180,7 +180,7 @@ function answerKey(id: number) {
 }
 
 // Les éléments de la vue : ce qui attend la personne, les réponses à relire, puis les quatre files.
-// Une demande vue dans deux files (une Nouvelle déjà rangée) n'y est qu'une fois, à la première.
+// Une demande vue dans deux files (un message non lu sur une demande qui a sa file) n'y est qu'une fois, à la première.
 function paneItems(_pane: PaneId): PaneItem[] {
   const seen = new Set<number>()
   const tasks = TASK_PARTS.flatMap(part => part.list()
@@ -626,9 +626,9 @@ function unfoldedLines($: any, e: any, today: string) {
     if (!list.length) return []
     return [
       <Text key={`unfold:${part.kind}`} bold>{part.title} ({list.length})</Text>,
-      ...list.slice(0, UNFOLDED_SHOWN).map((one, at) => (
+      ...list.slice(0, UNFOLDED_SHOWN).map(one => (
         <Text key={`unfold:${part.kind}:${one.id}`} wrap="truncate-end">
-          <Text dimColor>{part.kind === 'mine' ? (at ? '○ ' : '◐ ') : '  '}</Text>{numberOf($, e, one.id)} {taskMarks($, e, one, today)}<Text dimColor>{clip(one.subject, 150)}</Text>
+          <Text dimColor>{part.kind === 'mine' ? (one.id === currentTask()?.id ? '◐ ' : '○ ') : '  '}</Text>{numberOf($, e, one.id)} {taskMarks($, e, one, today)}<Text dimColor>{clip(one.subject, 150)}</Text>
           {part.kind === 'awaited' && one.carrier ? <Text dimColor> · chez {one.carrier}</Text> : null}
         </Text>
       )),
@@ -669,7 +669,7 @@ function stalledLine($: any, e: any) {
 function paneRow($: any, e: any, item: PaneItem, isOn: boolean, today: string) {
   const { Box, Text, Button } = $.ui.resolve(e)
   const { task } = item
-  const mark = item.kind === 'band' ? (task.status === 'to_you' ? '?' : '✎') : item.kind === 'reread' ? '↩' : T.mine[0]?.id === task.id ? '◐' : '○'
+  const mark = item.kind === 'band' ? (task.status === 'to_you' ? '?' : '✎') : item.kind === 'reread' ? '↩' : currentTask()?.id === task.id ? '◐' : '○'
   const carrier = item.kind === 'awaited' && task.carrier ? ` · chez ${task.carrier}` : ''
   const said = item.kind === 'reread' ? bandText(task).said : ''
   const subject = item.kind === 'reread' ? `(${hhmm(task.createdAt)}) ${task.subject}${said ? ` → ${bandGist(task, said)}` : ''}` : task.subject
@@ -761,7 +761,7 @@ function paneDetail($: any, e: any, item: PaneItem, items: PaneItem[]) {
 
 // Où en est une tâche de la vue, sous sa ligne de repère.
 function taskState(kind: TaskKind, task: Task) {
-  if (kind === 'mine') return T.mine[0]?.id === task.id ? 'En cours' : 'À faire'
+  if (kind === 'mine') return task.isToRead ? 'À lire' : currentTask()?.id === task.id ? 'En cours' : 'À faire'
   if (kind === 'news') return `Nouvelle, de « ${task.by} »`
   if (kind === 'later') return task.returnsOn ? `Plus tard : revient seule en maintenant le ${shortDay(task.returnsOn)}` : 'Plus tard : attend qu\'on la passe en maintenant'
   return `Portée par « ${task.carrier ?? '?'} »${task.owner ? `, pour ${task.owner}` : ''}`
@@ -1395,8 +1395,8 @@ export const register: Register = (on, options) => {
         {T.isUnfolded && viewsLine($, e)}
         {stalledLine($, e)}
         {isLaterShown && <Text dimColor>Rien en cours · plus tard ({T.later.length})</Text>}
-        {T.isUnfolded ? (H.isShown ? historyLines($, e, now) : unfoldedLines($, e, today)) : shown.slice(0, MINE_SHOWN).map((one, at) => (
-          <Text key={`folded:${one.id}`} wrap="truncate-end"><Text dimColor>{isLaterShown ? ' ' : at ? '○' : '◐'} </Text>{numberOf($, e, one.id)} {taskMarks($, e, one, today)}<Text dimColor>{clip(one.subject, 150)}</Text></Text>
+        {T.isUnfolded ? (H.isShown ? historyLines($, e, now) : unfoldedLines($, e, today)) : shown.slice(0, MINE_SHOWN).map(one => (
+          <Text key={`folded:${one.id}`} wrap="truncate-end"><Text dimColor>{isLaterShown ? ' ' : one.id === currentTask()?.id ? '◐' : '○'} </Text>{numberOf($, e, one.id)} {taskMarks($, e, one, today)}<Text dimColor>{clip(one.subject, 150)}</Text></Text>
         ))}
         {T.isUnfolded && unfoldedHelp($, e)}
         {others.length > 0 && (
