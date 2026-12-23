@@ -20,8 +20,9 @@ import { key, kindOf, readJson, writeAtomic } from './util'
 export type TextKind = 'card' | 'brief' | 'current'
 export type Text = { kind: TextKind; owner: string; version: number; body: string; machine?: string; role?: string; at?: number }
 // Un rôle de yah, actif ou archivé ; group null : transverse. manages : un rôle qui a des rôles actifs
-// sous lui, ou qui n'a pas de manager (yah le calcule).
-export type ActorRow = { name: string; group: string | null; manager: string | null; status: 'active' | 'archived'; manages: boolean }
+// sous lui, ou qui n'a pas de manager (yah le calcule). formerNames : ses anciens noms, qu'aucun autre rôle ne reprend ;
+// absent d'un cache écrit par un mod qui ne les lisait pas.
+export type ActorRow = { name: string; group: string | null; manager: string | null; status: 'active' | 'archived'; manages: boolean; formerNames?: string[] }
 export type ProjectRow = { name: string; status: 'active' | 'archived'; folder: string | null }
 // Une relève : le repère de yah (since), la dernière relève complète (fullAt), et ce qu'elle tient, par clé.
 export type Feed<T> = { since: number; fullAt: number; items: Record<string, T> }
@@ -58,7 +59,7 @@ export function originOf(text: Text) {
   return `version ${text.version} de yah${where ? `, écrite sur ${where}${who ? ` par « ${who} »` : ''}` : ''}`
 }
 
-let cache = { mtimeMs: -1, releve: null as Releve | null }
+let cache = { mtimeMs: -1, releve: null as Releve | null, renamed: new Map<string, string>() }
 
 // Le cache tel que la session du bail l'a écrit en dernier ; null avant la première relève complète
 // (ou sans client).
@@ -69,9 +70,48 @@ export async function readReleve($: any): Promise<Releve | null> {
   if (stat.mtimeMs !== cache.mtimeMs) {
     const raw = await readJson($, relevePath())
     const isReady = (feed: any) => feed && typeof feed.items === 'object' && feed.items
-    cache = { mtimeMs: stat.mtimeMs, releve: raw && isReady(raw.texts) && isReady(raw.actors) && isReady(raw.projects) ? raw : null }
+    const releve: Releve | null = raw && isReady(raw.texts) && isReady(raw.actors) && isReady(raw.projects) ? raw : null
+    cache = { mtimeMs: stat.mtimeMs, releve, renamed: releve ? renamedOf(releve.actors.items) : new Map() }
   }
   return cache.releve
+}
+
+// ---------- Un rôle renommé ----------
+// yah garde les anciens noms d'un rôle (formerNames). Ce que cette machine a écrit sous l'un d'eux (les
+// inscriptions des sessions, la mémoire des réveils, une liste de tâches) se lit sous le nom actuel.
+
+// Ancien nom (key) → nom actuel. Le nom d'un rôle en place n'en désigne jamais un autre.
+function renamedOf(actors: Record<string, ActorRow>): Map<string, string> {
+  const renamed = new Map<string, string>()
+  for (const one of Object.values(actors)) {
+    for (const former of one.formerNames ?? []) if (key(former) === key(one.name) || !actors[key(former)]) renamed.set(key(former), one.name)
+  }
+  return renamed
+}
+
+// Le nom actuel d'un rôle, d'après la relève ; tel quel s'il n'a pas changé.
+export async function renamer($: any): Promise<<T extends string | null | undefined>(name: T) => T> {
+  const { renamed } = (await readReleve($)) ? cache : { renamed: new Map<string, string>() }
+  return <T extends string | null | undefined>(name: T) => ((name && renamed.get(key(name))) ?? name) as T
+}
+
+// Une relève reçue par morceaux, remise d'accord avec elle-même : la fiche d'un rôle renommé passe sous son nom
+// actuel si yah ne l'a pas encore redonnée, et un manager ou un auteur renommé prend le sien.
+export function followRenames(releve: Releve) {
+  const { actors, texts } = releve
+  const renamed = renamedOf(actors.items)
+  if (!renamed.size) return
+  for (const one of Object.values(actors.items)) {
+    for (const former of one.formerNames ?? []) {
+      if (key(former) === key(one.name)) continue
+      const old = texts.items[textId('card', former)]
+      if (old) texts.items[textId('card', one.name)] ??= { ...old, owner: one.name }
+      delete texts.items[textId('card', former)]
+    }
+  }
+  const current = (name: string) => renamed.get(key(name)) ?? name
+  for (const [id, one] of Object.entries(actors.items)) if (one.manager !== null) actors.items[id] = { ...one, manager: current(one.manager) }
+  for (const [id, one] of Object.entries(texts.items)) if (one.role) texts.items[id] = { ...one, role: current(one.role) }
 }
 
 // Change quand le cache ou la liste des groupes adoptés change : pour qui garde ce qu'il en a tiré.
@@ -113,7 +153,8 @@ async function formerGroups($: any): Promise<string[]> {
 
 // Un texte du cache : la fiche d'un rôle, le brief ou l'en cours d'un groupe ; undefined s'il n'y est pas.
 export async function textOf($: any, kind: TextKind, owner: string): Promise<Text | undefined> {
-  return (await readReleve($))?.texts.items[textId(kind, owner)]
+  const wanted = kind === 'card' ? (await renamer($))(owner) : owner
+  return (await readReleve($))?.texts.items[textId(kind, wanted)]
 }
 
 // Les rôles du cache, actifs et archivés, de tous les groupes.

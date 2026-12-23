@@ -4,6 +4,7 @@ import { entries, isAlive, lastOfRoles, registryEntries, restoreLastOfRoles, see
 import type { Listed } from './registry'
 import { S } from './state'
 import type { Entry } from './state'
+import { renamer } from './store'
 import { wakeCause, wakeOrder } from './threads'
 import type { Header } from './threads'
 import { key, readJson, writeAtomic } from './util'
@@ -81,15 +82,15 @@ function awaitedPath() {
 
 // Un réveil sans aucun tour après WAKE_TURN_MS est dit au journal, une fois. Un tour de toute session du rôle
 // compte : la personne a pu reprendre la conversation sous un autre identifiant.
-async function checkWoken($: any, now: number) {
+async function checkWoken($: any, now: number, current: (role: string) => string) {
   const awaited: Record<string, ExpectedTurn> = (await readJson($, awaitedPath())) ?? {}
   if (!Object.keys(awaited).length) return
   const listed = await registryEntries($)
   const left: Record<string, ExpectedTurn> = {}
   for (const [role, one] of Object.entries(awaited)) {
-    if (listed.some(({ entry }) => entry.role && key(entry.role) === role && (entry.turnAt ?? 0) >= one.at)) continue
+    if (listed.some(({ entry }) => entry.role && key(entry.role) === key(current(role)) && (entry.turnAt ?? 0) >= one.at)) continue
     if (now - one.at < WAKE_TURN_MS) left[role] = one
-    else await logOnce($, `réveil de « ${role} » sans effet : ouverte pour n° ${one.thread} « ${one.subject} », sa session (${one.sid}) n'a lancé aucun tour en ${WAKE_TURN_MS / 60_000} minutes. Son onglet attend peut-être une réponse de la personne (compte, dossier à approuver)`)
+    else await logOnce($, `réveil de « ${current(role)} » sans effet : ouverte pour n° ${one.thread} « ${one.subject} », sa session (${one.sid}) n'a lancé aucun tour en ${WAKE_TURN_MS / 60_000} minutes. Son onglet attend peut-être une réponse de la personne (compte, dossier à approuver)`)
   }
   if (Object.keys(left).length !== Object.keys(awaited).length) await writeAtomic($, awaitedPath(), JSON.stringify(left))
 }
@@ -146,8 +147,11 @@ export async function wakeForThreads($: any, now: number) {
   }
   try {
     await restoreLastOfRoles($)
-    await checkWoken($, now)
-    const woken: Record<string, string> = (await readJson($, wokenPath())) ?? {}
+    // Un rôle renommé garde ce pour quoi il a déjà été réveillé, et le tour qu'on attend de lui.
+    const current = await renamer($)
+    await checkWoken($, now, current)
+    const saved: Record<string, string> = (await readJson($, wokenPath())) ?? {}
+    const woken = Object.fromEntries(Object.entries(saved).map(([role, mark]) => [key(current(role)), mark]))
     const { list, causes, open } = await candidates($, now, woken)
     // Ce qui n'est plus une cause sort de la mémoire des réveils ; un rôle ouvert garde la sienne : la session
     // rouverte (ou neuve, bloquée au démarrage) qui se ferme sans avoir lu n'est pas rouverte pour la même cause.

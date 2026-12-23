@@ -1,15 +1,16 @@
 import { archivedNamed, findRole, focusGroup, isTransverse, readFiche, roleLabel, roles, rolesOf } from './cards'
 import { writeEntry } from './registry'
 import { G, ROLE_TOOL, S } from './state'
-import type { Role } from './state'
+import type { Fiche, Role } from './state'
 import { showStatus } from './status'
-import { GROUP, TRANSVERSE, actorRows, adoptedGroups, projectRow, setAdopted, textOf } from './store'
+import { GROUP, TRANSVERSE, actorRows, adoptedGroups, projectRow, renamer, setAdopted, textOf } from './store'
 import { stopBlocker, stopTwin, twinLabel, twinOf, twinPlace } from './twins'
-import { moveTasksToRole, refreshTasks } from './tasks'
+import { followHistory } from './historique'
+import { followTasks, moveTasksToRole, refreshTasks } from './tasks'
 import { key } from './util'
-import { call, roleReservedElsewhere } from './yah'
+import { call, logOnce, roleReservedElsewhere } from './yah'
 import { askContext } from './context'
-import { nameAfterRoleChange } from './identity'
+import { nameAfterRename, nameAfterRoleChange } from './identity'
 
 // ---------- Rôles ----------
 // Ce que l'outil role fait sur la machine de la session (les paramètres here de yah) : prendre un rôle, ou
@@ -31,7 +32,13 @@ export function ficheText() {
   const fiche = S.fiche!
   return `# Fiche de ton rôle « ${fiche.name} »\n` +
     `(${fiche.origin} ; elle vit dans yah, pas dans un fichier : tu la changes par l'outil ${ROLE_TOOL}, edit ou write « ${fiche.name} » ; ` +
-    `« ${fiche.name} » est l'identifiant par lequel les autres sessions t'écrivent ; garde ce rôle, même après un résumé de contexte)\n\n${fiche.text}${extraText(fiche.group, fiche.extra)}${G.team}`
+    `« ${fiche.name} » est l'identifiant par lequel les autres sessions t'écrivent ; garde ce rôle, même après un résumé de contexte)${formerText(fiche)}\n\n${fiche.text}${extraText(fiche.group, fiche.extra)}${G.team}`
+}
+
+// Les anciens noms du rôle : la session en a signé des messages, et ils se lisent encore dans sa conversation.
+function formerText(fiche: Fiche) {
+  if (!fiche.formerNames.length) return ''
+  return `\n(Ce rôle a été renommé, il s'appelait ${fiche.formerNames.map(one => `« ${one} »`).join(', puis ')} : tu es la même session, avec les mêmes tâches, et tu signes désormais « ${fiche.name} ».)`
 }
 
 // Ce que la description du groupe ajoute à la fiche.
@@ -47,14 +54,40 @@ export async function refreshFiche($: any) {
     await setRole($, made)
     $.ui.toast(`Fiche « ${made} » créée : rôle pris.`)
   }
+  await followRoleName($)
   const next = await readFiche($, S.role)
   const isChanged = next?.path !== S.fiche?.path || next?.version !== S.fiche?.version ||
-    next?.extra !== S.fiche?.extra || next?.group !== S.fiche?.group || next?.origin !== S.fiche?.origin
+    next?.extra !== S.fiche?.extra || next?.group !== S.fiche?.group || next?.origin !== S.fiche?.origin ||
+    String(next?.formerNames) !== String(S.fiche?.formerNames)
   S.fiche = next
+  nameAfterRename()
   // Un rôle rangé dans un groupe (ou qui en sort) change de groupe sans attendre une reprise
   // de la session : même règle que groupOf (identity.ts), sans quoi l'annuaire reste vide.
   if (isChanged) S.group = isTransverse() ? undefined : (S.fiche?.group || undefined) ?? S.dirGroup
   if (isChanged) await askContext($)
+}
+
+// Le rôle de la session renommé dans yah : elle le garde, sous son nom actuel, sans que la personne fasse rien.
+// Sa liste du poste suit ; refusée (yah injoignable), elle est reprise au battement suivant.
+let followed = ''
+async function followRoleName($: any) {
+  if (!S.role || !S.isStarted) return
+  const before = S.role
+  const name = (await renamer($))(before)
+  const role = await findRole($, name)
+  // Une session fermée pendant le renommage a déjà le nom actuel (registry.ts), pas encore sa liste.
+  if (name === before && (!role?.formerNames.length || followed === name)) return
+  S.role = name
+  try {
+    if (role) await followTasks($, role.formerNames)
+    followed = name
+  } catch (err: any) {
+    await logOnce($, `tâches du rôle renommé « ${name} » : ${err?.message ?? err}`)
+  }
+  if (name === before) return
+  await writeEntry($)
+  await followHistory($)
+  $.ui.toast(`Le rôle « ${before} » s'appelle maintenant « ${name} » : cette session le garde.`)
 }
 
 // Donne le rôle (déjà vérifié) à la session ; son nom ne change pas.

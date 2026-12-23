@@ -1,5 +1,6 @@
 import { PLUGIN, S, T } from './state'
 import type { Entry, Place } from './state'
+import { renamer } from './store'
 import { key, readJson, since, writeAtomic } from './util'
 import { loadedMod } from './version'
 
@@ -25,7 +26,14 @@ function archivePath(sid: string) {
 
 // L'inscription d'une session, encore au registre ou déjà archivée (une vieille session reprise).
 export async function readEntry($: any, sid: string): Promise<Entry | undefined> {
-  return (await readJson($, entryPath(sid))) ?? (await readJson($, archivePath(sid)))
+  const entry: Entry | undefined = (await readJson($, entryPath(sid))) ?? (await readJson($, archivePath(sid)))
+  return entry && underCurrentRole(entry, await renamer($))
+}
+
+// Une inscription, sous le nom actuel de son rôle : le fichier d'une session fermée garde celui qu'elle avait.
+function underCurrentRole(entry: Entry, current: Awaited<ReturnType<typeof renamer>>): Entry {
+  const role = current(entry.role)
+  return role === entry.role ? entry : { ...entry, role }
 }
 
 export function claimPath(term: Place) {
@@ -173,6 +181,7 @@ async function readRegistry($: any): Promise<Listed[]> {
   const dir = `${S.base}/sessions`
   if (!(await $.fs.exists(dir))) return []
   const now = await $.clock.now()
+  const current = await renamer($)
   const listed: (Listed & { name: string })[] = []
   const seen = new Set<string>()
   for (const one of await $.fs.list(dir)) {
@@ -186,7 +195,7 @@ async function readRegistry($: any): Promise<Listed[]> {
       known = { mtimeMs: one.mtimeMs, entry, hasTranscript }
       registry.set(one.name, known)
     }
-    if (known.entry?.sid) listed.push({ entry: known.entry, hasTranscript: known.hasTranscript, name: one.name })
+    if (known.entry?.sid) listed.push({ entry: underCurrentRole(known.entry, current), hasTranscript: known.hasTranscript, name: one.name })
   }
   for (const name of registry.keys()) if (!seen.has(name)) registry.delete(name)
   const last = new Set(lastOfRoles(listed).values())
@@ -219,11 +228,12 @@ export async function restoreLastOfRoles($: any): Promise<number> {
   const marker = `${archiveDir()}/${RESTORED}`
   if (!S.base || (await $.fs.exists(marker)) || !(await $.fs.exists(archiveDir()))) return 0
   const here = lastOfRoles(await registryEntries($))
+  const current = await renamer($)
   const archived: { entry: Entry; name: string }[] = []
   for (const one of await $.fs.list(archiveDir())) {
     if (one.kind !== 'file' || !one.name.endsWith('.json')) continue
     const entry: Entry | undefined = await readJson($, `${archiveDir()}/${one.name}`)
-    if (entry?.sid && entry.role) archived.push({ entry, name: one.name })
+    if (entry?.sid && entry.role) archived.push({ entry: underCurrentRole(entry, current), name: one.name })
   }
   let moved = 0
   for (const [role, one] of lastOfRoles(archived)) {

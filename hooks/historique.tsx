@@ -110,6 +110,11 @@ export function closeHistory($: any) {
   $.ui.invalidate('ui.render')
 }
 
+// Le rôle a changé de nom : la vue ouverte se relit sous le nouveau.
+export async function followHistory($: any) {
+  if (H.isShown) await loadHistory($)
+}
+
 // La première page (la vue repart du haut), ou la suivante (before, le repère de la page d'avant).
 async function loadHistory($: any, before?: string) {
   if (before && H.isLoading) return

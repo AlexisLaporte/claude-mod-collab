@@ -1,5 +1,5 @@
 import { MACHINE, SHORT, SID, entries, isAlive, isWaiting, readEntry, registryEntries, saneRemote } from './registry'
-import { GROUP, TRANSVERSE, actorRows, adoptedGroups, projectRow, relevePath } from './store'
+import { GROUP, TRANSVERSE, actorRows, adoptedGroups, followRenames, projectRow, relevePath, renamer } from './store'
 import type { ActorRow, Feed, ProjectRow, Releve, Text } from './store'
 import { S } from './state'
 import type { Entry, Join, Place } from './state'
@@ -805,6 +805,7 @@ export async function yahRemoteEntries($: any, isLive = false): Promise<Entry[]>
     machines = cache.machines
   }
   const now = await $.clock.now()
+  const current = await renamer($)
   const found: { machine: string; entry: any }[] = []
   for (const snap of machines!) {
     if (typeof snap?.machine !== 'string' || !Array.isArray(snap.sessions)) continue
@@ -815,7 +816,7 @@ export async function yahRemoteEntries($: any, isLive = false): Promise<Entry[]>
       found.push({
         machine: snap.machine,
         entry: {
-          sid: one.sid, role: one.role ?? undefined, name: one.name ?? undefined,
+          sid: one.sid, role: typeof one.role === 'string' ? current(one.role) : undefined, name: one.name ?? undefined,
           group: typeof one.group === 'string' && GROUP.test(one.group) ? one.group : undefined,
           cwd: '', profile: '', transcript: '', busy: one.state === 'working',
           waiting: one.waiting === 'question' || one.waiting === 'reply' ? one.waiting : undefined,
@@ -1002,7 +1003,13 @@ export async function noteHeader($: any, header: Header) {
 export async function threadHeaders($: any): Promise<Header[]> {
   if (!Y.config) return []
   const saved: ThreadsCache | undefined = await readJson($, threadsPath())
-  return saved?.source === source() ? saved.threads : []
+  if (saved?.source !== source()) return []
+  // Un en-tête relevé juste avant un renommage porte encore l'ancien nom.
+  const current = await renamer($)
+  return saved.threads.map(one => ({
+    ...one, author: current(one.author), assignee: current(one.assignee), to: one.to && 'actor' in one.to ? { actor: current(one.to.actor) } : one.to,
+    last: one.last && { ...one.last, author: current(one.last.author) }, readers: one.readers.map(reader => ({ ...reader, actor: current(reader.actor) })),
+  }))
 }
 
 // Des fils avec leurs messages, ceux que cette session peut lire (les autres manquent) ; yah injoignable
@@ -1283,8 +1290,10 @@ function takeText(raw: any): Taken<Text> {
 function takeActor(raw: any): Taken<ActorRow> {
   if (raw?.kind !== 'role' || !isCardName(raw.name) || !(raw.group === null || isGroup(raw.group))) return undefined
   if (!(raw.manager === null || isCardName(raw.manager)) || (raw.status !== 'active' && raw.status !== 'archived') || typeof raw.manages !== 'boolean') return undefined
+  // Absent : un yah qui ne sait pas renommer.
+  if (raw.formerNames !== undefined && !(Array.isArray(raw.formerNames) && raw.formerNames.every(isCardName))) return `yah : anciens noms du rôle « ${raw.name} » hors forme : pas pris`
   const name = raw.name.normalize('NFC')
-  return [key(name), { name, group: raw.group, manager: raw.manager === null ? null : raw.manager.normalize('NFC'), status: raw.status, manages: raw.manages }]
+  return [key(name), { name, group: raw.group, manager: raw.manager === null ? null : raw.manager.normalize('NFC'), status: raw.status, manages: raw.manages, formerNames: raw.formerNames === undefined ? [] : raw.formerNames.map((one: string) => one.normalize('NFC')) }]
 }
 
 function takeProject(raw: any): Taken<ProjectRow> {
@@ -1292,9 +1301,10 @@ function takeProject(raw: any): Taken<ProjectRow> {
   return [raw.name, { name: raw.name, status: raw.status, folder: raw.folder }]
 }
 
-// Une route, depuis le repère de sa part du cache, ou depuis 0 quand la relève complète est due. Rend
+// Une route, depuis le repère de sa part du cache, ou depuis 0 quand la relève complète est due. replaces : les
+// clés que l'élément reçu remplace (un rôle renommé, ses anciens noms). Rend
 // la part à jour ; une erreur la laisse telle quelle.
-async function pullFeed<T>($: any, part: Part, feed: Feed<T>, take: (raw: any) => Taken<T>, held: Held, now: number): Promise<Feed<T>> {
+async function pullFeed<T>($: any, part: Part, feed: Feed<T>, take: (raw: any) => Taken<T>, held: Held, now: number, replaces: (one: T) => string[] = () => []): Promise<Feed<T>> {
   const isFull = !feed.fullAt || now - feed.fullAt >= FULL_MS
   const next: Feed<T> = isFull ? { since: 0, fullAt: now, items: {} } : { ...feed, items: { ...feed.items } }
   for (;;) {
@@ -1309,7 +1319,10 @@ async function pullFeed<T>($: any, part: Part, feed: Feed<T>, take: (raw: any) =
     for (const raw of list) {
       const one = take(raw)
       if (typeof one === 'string') await logOnce($, one)
-      else if (one) next.items[one[0]] = one[1]
+      else if (one) {
+        for (const gone of replaces(one[1])) delete next.items[gone]
+        next.items[one[0]] = one[1]
+      }
     }
     next.since = reply.body.seq
     if (reply.body.more !== true || !list.length) break
@@ -1324,7 +1337,7 @@ async function pullReleve($: any, held: Held, now: number) {
   let failure: unknown
   const steps: [Part, () => Promise<void>][] = [
     ['texts', async () => { releve.texts = await pullFeed($, 'texts', releve.texts, takeText, held, now) }],
-    ['actors', async () => { releve.actors = await pullFeed($, 'actors', releve.actors, takeActor, held, now) }],
+    ['actors', async () => { releve.actors = await pullFeed($, 'actors', releve.actors, takeActor, held, now, one => (one.formerNames ?? []).map(key)) }],
     ['projects', async () => { releve.projects = await pullFeed($, 'projects', releve.projects, takeProject, held, now) }],
   ]
   for (const [, step] of steps) {
@@ -1336,6 +1349,7 @@ async function pullReleve($: any, held: Held, now: number) {
       if (failure !== err) await logOnce($, `yah : ${clip((err as any)?.message ?? err, DETAIL_MAX)}`)
     }
   }
+  followRenames(releve)
   const isWhole = releve.texts.fullAt && releve.actors.fullAt && releve.projects.fullAt
   if (isWhole && JSON.stringify(releve) !== before) await writeAtomic($, relevePath(), JSON.stringify(releve))
   if (isWhole) await syncWorkFolders($, releve)

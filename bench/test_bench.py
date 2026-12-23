@@ -36,6 +36,10 @@ def test_classement(tmp_path):
     run("classement.mts", tmp_path)
 
 
+def test_renommage(tmp_path):
+    run("renommage.mts", tmp_path)
+
+
 def test_outils(app_database, machines, tmp_path):
     here, other = machines.values()
     seat(here, "essai", "essai dev", "essai cto")

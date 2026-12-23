@@ -174,6 +174,14 @@ export async function nameAfterRole($: any, now: number) {
   S.renameAt = undefined
 }
 
+// Le rôle a été renommé dans yah : une session qui portait un de ses anciens noms prend l'actuel, même fermée
+// pendant ce temps. Un nom libre, donné par la personne, reste.
+export function nameAfterRename() {
+  const fiche = S.fiche
+  if (!fiche || S.pendingName || S.isOneShot || key(S.name ?? '') === key(fiche.name)) return
+  if (fiche.formerNames.some(one => key(one) === key(S.name ?? ''))) S.pendingName = fiche.name
+}
+
 // La session change de rôle : un nom qui était celui de l'ancien rôle, même donné par la personne,
 // devient celui du nouveau.
 export function nameAfterRoleChange(before: string | undefined) {

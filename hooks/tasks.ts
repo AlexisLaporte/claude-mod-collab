@@ -50,6 +50,11 @@ const QUEUE_NAME: Record<Queue, string> = { now: 'maintenant', later: 'plus tard
 // Ce qui attend la personne dans une liste du poste (une session sans rôle n'en pose plus) : hors de l'outil task.
 const PERSON_HAS_IT: TaskStatus[] = ['to_you', 'to_read']
 
+// La liste gardée sur ce poste sous un ancien nom du rôle.
+export async function followTasks($: any, formerNames: string[]) {
+  for (const former of formerNames) if (ownerOf(former, S.sid) !== taskOwner()) await moveTasksToRole($, ownerOf(former, S.sid))
+}
+
 export function taskOwner(role: string | undefined = S.role): string {
   if (!S.base || !S.sid || !S.isStarted) throw new Error('Le mod yah redémarre : réessaie dans quelques secondes.')
   return ownerOf(role, S.sid)
@@ -195,12 +200,12 @@ async function isWaiting($: any): Promise<boolean> {
   return viewsOf(S.role, await threadHeaders($)).waiting.some(one => one.blocking && one.owner === null)
 }
 
-// Les tâches d'une session sans rôle passent à son rôle quand elle en prend un.
+// Les tâches d'une session sans rôle passent à son rôle quand elle en prend un, et celles gardées sous l'ancien
+// nom d'un rôle à son nom actuel (from).
 // Ses tâches ouvertes deviennent des demandes du rôle à lui-même, dans leur file (une clé stable : une
 // reprise ne double rien) ; les demandes tapées par la personne restent sur le poste, pour l'écran. Une
 // ouverture refusée ou yah injoignable : la liste d'avant reste, et le prochain passage reprend.
-export async function moveTasksToRole($: any) {
-  const from = `sid-${S.sid}`
+export async function moveTasksToRole($: any, from = `sid-${S.sid}`) {
   if (!S.role || !(await $.fs.exists(tasksPath(from)))) return
   const mine = await readTasks($, from)
   const list = await readTasks($)

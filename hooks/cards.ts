@@ -1,5 +1,5 @@
 import { groupOfRole, isManagerOf, loadGroups } from './groups'
-import { TRANSVERSE, actorRows, addressOf, adoptedGroups, originOf, textOf, textsStamp } from './store'
+import { TRANSVERSE, actorRows, addressOf, adoptedGroups, originOf, renamer, textOf, textsStamp } from './store'
 import type { ActorRow, Text } from './store'
 import { S } from './state'
 import type { Entry, Fiche, Role } from './state'
@@ -14,7 +14,7 @@ function roleOf(actor: ActorRow, groups: Awaited<ReturnType<typeof loadGroups>>)
   const name = actor.name.normalize('NFC')
   const own = groups.find(one => one.name === group)
   const isInTree = !!own?.members.some(member => key(member) === key(name))
-  return { name, group, path: addressOf(actor.group ?? TRANSVERSE, 'role', name), isManager: isManagerOf(own, name), ...(group && !isInTree ? { isOutOfTree: true } : {}) }
+  return { name, group, path: addressOf(actor.group ?? TRANSVERSE, 'role', name), formerNames: actor.formerNames ?? [], isManager: isManagerOf(own, name), ...(group && !isInTree ? { isOutOfTree: true } : {}) }
 }
 
 // Les rôles qui ont une fiche, actifs ou archivés (isArchived), par nom ; relus quand le cache change.
@@ -71,17 +71,20 @@ export function rolesOf(all: Role[], focus: string | undefined): Role[] {
   return focus ? all.filter(one => !one.group || one.group === focus) : all
 }
 
-// Un rôle par son nom ; yah ne tient qu'une fiche par nom, tous groupes confondus.
+// Un rôle par son nom, actuel ou ancien ; yah ne tient qu'une fiche par nom, tous groupes confondus.
 export async function findRole($: any, name: string | undefined): Promise<Role | undefined> {
   if (!name) return undefined
-  return (await roles($)).find(one => key(one.name) === key(name))
+  const wanted = key((await renamer($))(name))
+  return (await roles($)).find(one => key(one.name) === wanted)
 }
 
 export async function readFiche($: any, name: string | undefined): Promise<Fiche | null> {
   const role = await findRole($, name)
   const doc = role && (await roleDoc($, role))
   if (!role || !doc) return null
-  const extra = (await groupOfRole($, role.name))?.extra.get(key(role.name)) ?? ''
+  // Le brief du groupe peut encore nommer sa section d'un ancien nom du rôle.
+  const sections = (await groupOfRole($, role.name))?.extra
+  const extra = [role.name, ...role.formerNames].map(one => sections?.get(key(one))).find(Boolean) ?? ''
   return { ...role, text: doc.body, version: doc.version, extra, origin: originOf(doc) }
 }
 
@@ -96,7 +99,8 @@ export async function archivedRoles($: any): Promise<Role[]> {
 
 export async function archivedNamed($: any, name: string | undefined): Promise<Role | undefined> {
   if (!name) return undefined
-  return (await archivedRoles($)).find(one => key(one.name) === key(name))
+  const wanted = key((await renamer($))(name))
+  return (await archivedRoles($)).find(one => key(one.name) === wanted)
 }
 
 // Une session dont le rôle est archivé.
