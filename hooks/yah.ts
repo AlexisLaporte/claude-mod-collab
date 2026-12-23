@@ -1,5 +1,5 @@
-import { MACHINE, SHORT, SID, entries, isAlive, isWaiting, readEntry, saneRemote } from './registry'
-import { GROUP, TRANSVERSE, actorRows, adoptedGroups, relevePath } from './store'
+import { MACHINE, SHORT, SID, entries, isAlive, isWaiting, readEntry, registryEntries, saneRemote } from './registry'
+import { GROUP, TRANSVERSE, actorRows, adoptedGroups, projectRow, relevePath } from './store'
 import type { ActorRow, Feed, ProjectRow, Releve, Text } from './store'
 import { S } from './state'
 import type { Entry, Join, Place } from './state'
@@ -709,15 +709,17 @@ async function cwdOf($: any, entry: Entry, isOpen: boolean): Promise<string | un
 }
 
 // La liste de la machine, ouvertes d'abord, MAX_SESSIONS au plus, dont toujours la dernière session
-// fermée de chaque rôle (la page « équipe » de yah propose de la reprendre) ; une inscription sans
-// battement (at) lisible est omise. Ses lettres et ses demandes, yah les tire des fils.
+// fermée de chaque rôle (la page « équipe » de yah propose de la reprendre ; le réveil de l'autre machine la
+// compare à la sienne) ; une inscription sans battement (at) lisible est omise. Une session ouverte y est même
+// avant son premier message ; la dernière fermée d'un rôle, même sans transcript, avec resumable: false ; les
+// autres fermées, seulement avec leur transcript. Ses lettres et ses demandes, yah les tire des fils.
 // sig : ce qui la change, hors du battement des sessions ouvertes, qui bouge sans cesse.
-async function snapshotOf($: any, now: number) {
+export async function snapshotOf($: any, now: number) {
   const order = (a: { session: { closedAt: number | null; at: number } }, b: typeof a) =>
     (Number(a.session.closedAt !== null) - Number(b.session.closedAt !== null)) || b.session.at - a.session.at
-  const sorted = (await entries($))
-    .filter(one => typeof one.sid === 'string' && SID.test(one.sid) && time(one.at) !== null)
-    .map(entry => ({ entry, session: sessionOf(entry, now, Y.config!.machine) }))
+  const sorted = (await registryEntries($))
+    .filter(({ entry }) => typeof entry.sid === 'string' && SID.test(entry.sid) && time(entry.at) !== null)
+    .map(({ entry, hasTranscript }) => ({ entry, hasTranscript, session: sessionOf(entry, now, Y.config!.machine) }))
     .sort(order)
   const lastClosed = new Map<string, (typeof sorted)[number]>()
   for (const one of sorted) {
@@ -726,13 +728,13 @@ async function snapshotOf($: any, now: number) {
     if (!known || one.session.closedAt > known.session.closedAt!) lastClosed.set(key(one.entry.role), one)
   }
   const kept = new Set(lastClosed.values())
-  const listed = [...sorted.filter(one => one.session.closedAt === null), ...kept, ...sorted.filter(one => one.session.closedAt !== null && !kept.has(one))]
+  const listed = [...sorted.filter(one => one.session.closedAt === null), ...kept, ...sorted.filter(one => one.session.closedAt !== null && !kept.has(one) && one.hasTranscript)]
     .slice(0, MAX_SESSIONS)
     .sort(order)
   const sessions = []
-  for (const { entry, session } of listed) {
+  for (const { entry, hasTranscript, session } of listed) {
     const cwd = await cwdOf($, entry, session.closedAt === null)
-    sessions.push({ ...session, ...(cwd ? { cwd } : {}) })
+    sessions.push({ ...session, ...(cwd ? { cwd } : {}), ...(session.closedAt !== null && !hasTranscript ? { resumable: false } : {}) })
   }
   // La version tirée sur la machine : celle de son disque.
   const { version: mod } = await diskMod($)
@@ -1362,6 +1364,17 @@ async function workFolder($: any, declared: string): Promise<{ folder: string; r
   if (!realBase) return { refusal: `le dossier des projets ${base} (workspaceRoot de client.json) n'existe pas ici`, isAlert: false }
   if (!isWorkDir(root, realBase)) return { refusal: `le dossier de travail ${folder} mène à ${root}, hors du dossier des projets ${realBase}`, isAlert: true }
   return { folder, root }
+}
+
+// Le dossier de travail d'un groupe sur cette machine, d'après le cache de yah : le groupe actif, son dossier
+// déclaré et présent ici ; sinon pourquoi il n'y en a pas.
+export async function groupFolder($: any, group: string): Promise<{ folder: string } | { refusal: string }> {
+  const project = await projectRow($, group)
+  if (!project) return { refusal: `le groupe « ${group} » n'est pas dans le cache de yah` }
+  if (project.status !== 'active') return { refusal: `le groupe « ${group} » est archivé` }
+  if (!project.folder) return { refusal: `le groupe « ${group} » n'a pas de dossier de travail dans yah` }
+  const place = await workFolder($, project.folder)
+  return 'refusal' in place ? { refusal: place.refusal } : { folder: place.folder }
 }
 
 async function realOf($: any, path: string): Promise<string | undefined> {

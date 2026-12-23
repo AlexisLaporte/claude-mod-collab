@@ -1,10 +1,12 @@
 import { archivedOf } from './cards'
 import { findDirGroup, groupOfRole } from './groups'
-import { entries, isAlive, who } from './registry'
+import { entries, entryPath, isAlive, wakeMarkPath, who } from './registry'
 import { S } from './state'
 import type { Entry } from './state'
+import { actorRows } from './store'
 import { terminal } from './terminal'
-import { PROFILE, quoted } from './util'
+import { PROFILE, key, quoted, writeAtomic } from './util'
+import { groupFolder } from './yah'
 
 // ---------- Ouvrir, aller, fermer ----------
 
@@ -80,12 +82,17 @@ async function groupOf($: any, entry: Entry): Promise<string | undefined> {
   return byRole ?? (await findDirGroup($, entry.cwd)) ?? entry.group
 }
 
-async function reopenTabs($: any, list: Entry[]): Promise<string> {
+// L'onglet s'ouvre près de la fenêtre où tournait la première session, sinon d'une session vivante de son groupe.
+async function hostOf($: any, first: Entry): Promise<{ host?: Entry; group?: string }> {
   const now = await $.clock.now()
-  const group = await groupOf($, list[0]!)
+  const group = await groupOf($, first)
   const alive = (await entries($)).filter(one => isAlive(one, now) && one.term)
-  const window = list[0]!.term?.window
-  const host = (window ? alive.find(one => one.term!.window === window) : undefined) ?? (group ? alive.find(one => one.group === group) : undefined)
+  const window = first.term?.window
+  return { host: (window ? alive.find(one => one.term!.window === window) : undefined) ?? (group ? alive.find(one => one.group === group) : undefined), group }
+}
+
+async function reopenTabs($: any, list: Entry[]): Promise<string> {
+  const { host, group } = await hostOf($, list[0]!)
   const tabs: { cwd: string; command: string; name: string }[] = []
   for (const one of list) tabs.push({ cwd: one.cwd, command: await resumeCommand($, one), name: one.role ?? who(one) })
   let where: string
@@ -96,6 +103,48 @@ async function reopenTabs($: any, list: Entry[]): Promise<string> {
   }
   if (where) return `Rouvert ${where} : ${list.map(who).join(', ')}.`
   return host ? `Rouvert dans la fenêtre de « ${who(host)} » : ${list.map(who).join(', ')}.` : `Rouvert dans une nouvelle fenêtre : ${list.map(who).join(', ')}.`
+}
+
+// ---------- Session neuve d'un rôle ----------
+// Le réveil d'un rôle dont la dernière conversation n'est plus sur le disque (Claude Code efface celles inactives
+// depuis 30 jours) : une session neuve, sous un identifiant tiré ici, prend le rôle dès le départ, car son
+// inscription est écrite avant son lancement et la session lit son rôle au registre (identity.ts). Seul le
+// réveil le fait ; aucune autre session ne prend un rôle par ce chemin.
+// Même profil (accountEnv, avec les mêmes refus) et même dossier que la dernière session ; ce dossier disparu,
+// celui du groupe du rôle dans yah, s'il existe ici ; sinon rien ne s'ouvre, jamais dans le dossier personnel.
+// Rend l'identifiant lancé.
+export async function openFresh($: any, last: Entry, now: number): Promise<string> {
+  const cwd = await freshFolder($, last)
+  const account = await accountEnv($, last.profile).catch((err: any) => {
+    throw new Error(`session neuve pour « ${last.role} » impossible : ${err?.message ?? err}. Aucun autre profil n'est pris à la place`)
+  })
+  const sid = crypto.randomUUID()
+  const command = [...account, 'claude', '--session-id', sid].map(quoted).join(' ')
+  const entry: Entry = { sid, name: undefined, role: last.role, group: last.group, cwd, profile: last.profile, transcript: '', busy: false, at: now, mod: last.mod, plugin: last.plugin }
+  const { host, group } = await hostOf($, last)
+  await writeAtomic($, entryPath(sid), JSON.stringify(entry))
+  await writeAtomic($, wakeMarkPath(sid), String(now))
+  try {
+    await terminal($, 'open', { near: host?.term?.place ?? null, title: group ?? null, tabs: [{ cwd, command, name: last.role ?? who(last) }] })
+  } catch (err: any) {
+    await $.fs.remove(entryPath(sid))
+    await $.fs.remove(wakeMarkPath(sid))
+    throw new Error(`échec de l'ouverture d'une session neuve pour « ${last.role} » (${err?.message ?? err})`)
+  }
+  return sid
+}
+
+async function isDir($: any, path: string | undefined): Promise<boolean> {
+  return !!path && (await $.fs.stat(path).catch(() => undefined))?.kind === 'dir'
+}
+
+async function freshFolder($: any, last: Entry): Promise<string> {
+  if (await isDir($, last.cwd)) return last.cwd
+  const group = last.role ? (await actorRows($)).find(one => key(one.name) === key(last.role!))?.group : undefined
+  if (!group) throw new Error(`session neuve pour « ${last.role} » impossible : son dossier ${last.cwd} n'existe plus, et le rôle n'a pas de groupe dans yah`)
+  const place = await groupFolder($, group)
+  if ('refusal' in place) throw new Error(`session neuve pour « ${last.role} » impossible : son dossier ${last.cwd} n'existe plus, et ${place.refusal}`)
+  return place.folder
 }
 
 export async function isStopping($: any): Promise<boolean> {
