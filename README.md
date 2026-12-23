@@ -152,7 +152,7 @@ Or from a clone: `claude --plugin-dir /path/to/yah-client`, or set `CLAUDE_CODE_
 
 ## Bench
 
-`bench/` runs the mod outside Claude Code, on a stand-in for its API (`bench/claude-code`), each run in an empty home folder of its own. `classement.mts` needs no server: which threads reopen a closed session, what the screen, the line and the reminder show. `renommage.mts` needs none either: a role renamed in yah, with its session open or closed, on a simulated yah. `outils.mts` runs the tools, the band, the collection of threads and the history against a real yah: `test_bench.py` starts it with the server's own test fixtures, so it needs a checkout of the server (the command is at its head). A session never loads this folder.
+`bench/` runs the mod outside Claude Code, on a stand-in for its API (`bench/claude-code`), each run in an empty home folder of its own. `classement.mts` needs no server: which threads reopen a closed session, what the screen, the line and the reminder show. `renommage.mts` needs none either: a role renamed in yah, with its session open or closed, on a simulated yah; `depart.mts`, on two machines, a role its session left for another one. `outils.mts` runs the tools, the band, the collection of threads and the history against a real yah: `test_bench.py` starts it with the server's own test fixtures, so it needs a checkout of the server (the command is at its head). A session never loads this folder.
 
 ## License
 

@@ -1,4 +1,5 @@
 import { archivedOf } from './cards'
+import { lastDepartures, tellKeptClosed } from './departs'
 import { openFresh, reopen } from './open'
 import { entries, isAlive, lastOfRoles, registryEntries, restoreLastOfRoles, seenAt, wakeMarkPath } from './registry'
 import type { Listed } from './registry'
@@ -99,7 +100,7 @@ async function checkWoken($: any, now: number, current: (role: string) => string
 type Candidate = { entry: Entry; cause: Header; mark: string; isFresh: boolean }
 
 // Les rôles à réveiller sur ce poste, le premier à passer en tête : leur dernière session, quel que soit son âge,
-// est ici et fermée, aucune n'est ouverte ailleurs, et un fil le demande. La dernière session fait foi : sans
+// est ici et fermée, aucune n'est ouverte ailleurs, aucune ne l'a quitté depuis (departs.ts), et un fil le demande. La dernière session fait foi : sans
 // transcript, une session neuve prend le rôle, jamais une session plus ancienne du rôle. Le registre retient
 // qu'un transcript existe tant que l'inscription ne change pas, et celle d'une session fermée ne change plus :
 // pour un rôle qu'un fil réveille, le fichier est cherché à l'instant.
@@ -115,6 +116,7 @@ async function candidates($: any, now: number, woken: Record<string, string>): P
   const last = lastOfRoles([...closed(local, true), ...closed(remote, false)])
   const list: Candidate[] = []
   const causes: Record<string, string> = {}
+  let departures: Awaited<ReturnType<typeof lastDepartures>> | undefined
   for (const [role, { entry, hasTranscript, isHere }] of last) {
     if (!isHere || now - seenAt(entry) < WAKE_SETTLE_MS) continue
     if (await archivedOf($, entry)) continue
@@ -123,7 +125,14 @@ async function candidates($: any, now: number, woken: Record<string, string>): P
     const isFresh = !hasTranscript || !entry.transcript || !(await $.fs.exists(entry.transcript))
     const mark = `${cause.id}:${cause.last?.id ?? 0}`
     causes[role] = mark
-    if (woken[role] !== mark) list.push({ entry, cause, mark, isFresh })
+    if (woken[role] === mark) continue
+    // Quitté par une session depuis : rien de plus ancien ne reprend le rôle, pas même une session neuve.
+    const left = (departures ??= await lastDepartures($)).get(role)
+    if (left && seenAt(entry) <= left.at) {
+      await tellKeptClosed($, entry.role!, left)
+      continue
+    }
+    list.push({ entry, cause, mark, isFresh })
   }
   return { list: list.sort((a, b) => wakeOrder(a.cause, b.cause)), causes, open }
 }

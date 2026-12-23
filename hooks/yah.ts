@@ -773,12 +773,23 @@ async function pullSessions($: any, held: Held, now: number) {
   const isFull = !cache || !Number.isSafeInteger(cache.seq) || now - (cache.fullAt ?? 0) >= FULL_MS
   const reply = await call($, 'GET', `/sessions?since=${isFull ? 0 : cache.seq}`, { held })
   if (reply.status === 304) return
-  const { seq, machines } = reply.body ?? {}
+  const { seq, machines, departures } = reply.body ?? {}
   if (reply.status !== 200 || !Number.isSafeInteger(seq) || !Array.isArray(machines)) {
     throw new Error(`GET /sessions : réponse inattendue (${reply.status}) : ${detailOf(reply)}`)
   }
   const others = machines.filter((one: any) => one?.machine !== Y.config!.machine)
-  await writeAtomic($, sessionsPath(), JSON.stringify({ source: source(), seq, fullAt: isFull ? now : cache.fullAt, machines: others }))
+  await writeAtomic($, sessionsPath(), JSON.stringify({ source: source(), seq, fullAt: isFull ? now : cache.fullAt, machines: others, departures }))
+}
+
+// Les départs que yah a constatés, toutes machines confondues (departs.ts), crus dans leur forme seulement ;
+// aucun d'un yah qui ne les rend pas.
+export async function yahDepartures($: any): Promise<{ role: string; at: number; sid: string; machine: string }[]> {
+  if (!Y.config) return []
+  const cache = await readJson($, sessionsPath())
+  if (cache?.source !== source() || !Array.isArray(cache.departures)) return []
+  const soon = (await $.clock.now()) + MACHINE_STALE_MS
+  return cache.departures.filter((one: any) => typeof one?.role === 'string' && SHORT.test(one.role) && typeof one.at === 'number' && one.at <= soon
+    && typeof one.sid === 'string' && SID.test(one.sid) && typeof one.machine === 'string' && MACHINE.test(one.machine))
 }
 
 // Les sessions des autres machines selon yah, sous la forme du registre, crues dans leur forme

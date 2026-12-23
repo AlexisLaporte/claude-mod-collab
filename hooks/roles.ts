@@ -5,6 +5,7 @@ import type { Fiche, Role } from './state'
 import { showStatus } from './status'
 import { GROUP, TRANSVERSE, actorRows, adoptedGroups, projectRow, renamer, setAdopted, textOf } from './store'
 import { stopBlocker, stopTwin, twinLabel, twinOf, twinPlace } from './twins'
+import { noteDeparture } from './departs'
 import { followHistory } from './historique'
 import { followTasks, moveTasksToRole, refreshTasks } from './tasks'
 import { key } from './util'
@@ -92,6 +93,8 @@ async function followRoleName($: any) {
 
 // Donne le rôle (déjà vérifié) à la session ; son nom ne change pas.
 async function setRole($: any, role: string) {
+  // Noté avant l'inscription sous le nouveau rôle : aucun réveil ne voit l'une sans l'autre.
+  if (S.role && key(S.role) !== key(role)) await noteDeparture($, S.role)
   const before = S.fiche?.name
   S.role = role
   S.fiche = await readFiche($, role)
