@@ -69,9 +69,11 @@ CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 def start_dir(path):
     """Le dossier passé à tmux par -c, où tmux développe les formats (« #{…} ») et lit un « ; » final comme la fin de
     la commande : chaque « # » doublé y reste un « # », un « ; » final s'écrit « \\; ». Un dossier qui contient un
-    caractère de contrôle est refusé."""
+    caractère de contrôle est refusé ; un dossier qui n'existe pas aussi (tmux ouvrirait ailleurs sans le dire)."""
     if CONTROL.search(path):
         sys.exit("dossier refusé : il contient un caractère de contrôle")
+    if not os.path.isdir(path):
+        sys.exit(f"dossier introuvable : {path}")
     path = path.replace("#", "##")
     return f"{path[:-1]}\\;" if path.endswith(";") else path
 

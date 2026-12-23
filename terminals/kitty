@@ -83,9 +83,11 @@ CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 def checked_dir(path):
-    """Un dossier sans caractère de contrôle : le fichier de session de kitty se lit ligne à ligne."""
+    """Un dossier sans caractère de contrôle (le fichier de session de kitty se lit ligne à ligne), et qui existe."""
     if CONTROL.search(path):
         sys.exit("dossier refusé : il contient un caractère de contrôle")
+    if not os.path.isdir(path):
+        sys.exit(f"dossier introuvable : {path}")
     return path
 
 

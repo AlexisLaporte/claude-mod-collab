@@ -149,6 +149,10 @@ def kitty_is_default():
 
 
 def open_windows(request):
+    # Un dossier qui n'existe pas : rien n'est ouvert, plutôt qu'une session lancée ailleurs.
+    for tab in request["tabs"]:
+        if not os.path.isdir(tab["cwd"]):
+            sys.exit(f"dossier introuvable : {tab['cwd']}")
     near = request.get("near")
     if near and "listen" in near:
         return to_kitty("open", request)

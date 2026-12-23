@@ -41,7 +41,7 @@ export async function reopen($: any, asked: Entry[]): Promise<string> {
   }
   const note = (refused.length ? ` Non rouvertes, rôle archivé : ${refused.join(', ')}.` : '') +
     (held.length ? ` Non rouvertes, encore tenues par un processus Claude Code (le mod de cette session ne bat plus : elle lira son courrier quand il reprendra) : ${held.join(', ')}.` : '')
-  if (!list.length) return `Rien à rouvrir.${note}`
+  if (!list.length) throw new Error(`rien à rouvrir.${note}`)
   return (await reopenTabs($, list)) + note
 }
 
@@ -64,7 +64,7 @@ async function reopenTabs($: any, list: Entry[]): Promise<string> {
   try {
     where = (await terminal($, 'open', { near: host?.term?.place ?? null, title: group ?? null, tabs })).trim()
   } catch (err: any) {
-    return `Échec de l'ouverture (${err?.message ?? err}). À la main : ${list.map(one => `cd ${one.cwd} && ${resumeCommand(one)}`).join(' ; ')}`
+    throw new Error(`échec de l'ouverture (${err?.message ?? err}). À la main : ${list.map(one => `cd ${one.cwd} && ${resumeCommand(one)}`).join(' ; ')}`)
   }
   if (where) return `Rouvert ${where} : ${list.map(who).join(', ')}.`
   return host ? `Rouvert dans la fenêtre de « ${who(host)} » : ${list.map(who).join(', ')}.` : `Rouvert dans une nouvelle fenêtre : ${list.map(who).join(', ')}.`
