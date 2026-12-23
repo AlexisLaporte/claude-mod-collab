@@ -259,23 +259,14 @@ export async function commentThread($: any, id: number, text: string) {
 
 // ---------- La ligne et le rappel ----------
 // Rien n'entre en silence dans le contexte : une ligne, soumise comme un tour quand la session est au
-// repos, annonce les fils nouveaux ; une seule entre deux tours. Le rappel des tâches (« maintenant »
-// et trois comptes) n'est soumis qu'à trois moments : l'ouverture, la reprise, et la fin du tour qui
-// suit un résumé de la conversation. S'il y a aussi des Nouvelles, un seul tour porte les deux.
+// repos, annonce les fils nouveaux ; une seule entre deux tours. Le rappel des tâches (« maintenant » et
+// trois comptes) ne lance jamais de tour : dû après une ouverture, une reprise ou un résumé, il se joint
+// une fois au premier tour qui part pour une autre raison, un message de la personne ou cette ligne.
 
 // La session a-t-elle eu son rappel d'ouverture ? Dans son état : un rechargement du mod le garde, un
 // redémarrage (reprise) non.
 const opened = atom({ plugin: 'yah', key: 'opened' } as const, false as boolean, { shape: 'opened-1' })
-const R: { isDue: boolean; isLineOut: boolean; star: StarState } = { isDue: false, isLineOut: false, star: { phase: 'idle' } }
-
-// Le rappel des étoilées : « elle lui est rappelée à chaque fin de tour
-// jusqu'à ce qu'elle soit finie ». Après la fin d'un tour venu d'ailleurs (la personne, un message),
-// armé ; il part STAR_DELAY_MS plus tard si la session est toujours au repos : la personne qui répond
-// à la session a le temps de taper, et son tour réarme. Le tour lancé par le rappel n'en lance pas
-// d'autre (sinon la session tournerait seule sans fin) ; un tour interrompu (Échap) non plus. Rien en
-// pause, ni tant qu'une question de la session attend la personne.
-type StarState = { phase: 'idle' } | { phase: 'armed' } | { phase: 'due'; at: number } | { phase: 'out' }
-const STAR_DELAY_MS = 2 * 60 * 1000
+const R: { isDue: boolean; isLineOut: boolean } = { isDue: false, isLineOut: false }
 
 // Au démarrage (session.start, qui revient à chaque rechargement du mod) : le rappel est dû une fois.
 export async function noteStart($: any) {
@@ -284,63 +275,43 @@ export async function noteStart($: any) {
   R.isDue = true
 }
 
-// Un résumé de la conversation vient d'être posé : le rappel part à la fin du tour suivant.
+// Un résumé de la conversation vient d'être posé : le rappel est dû.
 export function noteCompacted() {
   R.isDue = true
 }
 
-// La fin d'un tour : la ligne soumise a eu son tour ; la suivante peut partir. Le rappel des étoilées
-// s'arme, sauf après le tour qu'il a lancé lui-même ou un tour interrompu.
-export function noteTurnEnd(isAborted = false) {
+// La fin d'un tour : la ligne soumise a eu son tour ; la suivante peut partir.
+export function noteTurnEnd() {
   R.isLineOut = false
-  R.star = R.star.phase === 'out' || isAborted ? { phase: 'idle' } : { phase: 'armed' }
 }
 
-// Les étoilées de « maintenant », une ligne chacune ; undefined s'il n'y en a pas, ou si le rappel
-// n'est pas dû.
-async function starText($: any, now: number): Promise<string | undefined> {
-  if (R.star.phase === 'armed') R.star = { phase: 'due', at: now + STAR_DELAY_MS }
-  if (R.star.phase !== 'due' || now < R.star.at || !S.role) return undefined
-  const starred = viewsOf(S.role, await threadHeaders($)).now.filter(one => one.starred)
-  if (!starred.length) {
-    R.star = { phase: 'idle' }
-    return undefined
-  }
-  if ((await forPerson($)).some(one => one.kind === 'demande')) return undefined
-  return `★ ${starred.length > 1 ? 'Priorités' : 'Priorité'} de la personne, ${starred.length > 1 ? 'rappelées' : 'rappelée'} jusqu'à ce qu'${starred.length > 1 ? 'elles soient finies' : 'elle soit finie'} :\n`
-    + starred.map(one => `— n° ${one.id} « ${oneLine(one.subject, SUBJECT_MAX)} » : continue-la, ou dis à la personne ce qui te bloque (outil ask).`).join('\n')
-}
-
-async function remindText($: any): Promise<string | undefined> {
-  if (!S.role) return undefined
+// Le rappel dû, rendu une seule fois à qui lance un tour ; undefined s'il n'est pas dû ou si
+// « maintenant » est vide. Les priorités de la personne y portent leur étoile.
+export async function takeReminder($: any): Promise<string | undefined> {
+  if (!R.isDue || !S.role) return undefined
   const views = viewsOf(S.role, await threadHeaders($))
-  const now = views.now.map((one, i) => `${i + 1}. n° ${one.id}${one.priority ? ` (${one.priority})` : ''} ${oneLine(one.subject, SUBJECT_MAX)}`)
-  if (!now.length && !views.news.length && !views.later.length && !views.waiting.length) return undefined
-  return `Rappel de tes tâches (« ${S.role} ») :\n${now.length ? `Maintenant :\n${now.join('\n')}` : 'Maintenant : rien.'}\n`
+  R.isDue = false
+  if (!views.now.length) return undefined
+  const now = views.now.map((one, i) => `${i + 1}. ${one.starred ? '★ ' : ''}n° ${one.id}${one.priority ? ` (${one.priority})` : ''} ${oneLine(one.subject, SUBJECT_MAX)}`)
+  return `Rappel de tes tâches (« ${S.role} »), pour mémoire :\nMaintenant :\n${now.join('\n')}\n`
     + `Nouvelles : ${views.news.length} · Plus tard : ${views.later.length} · J'attends : ${views.waiting.length} (outil task, action list).`
 }
 
-// Au battement, la session au repos : la ligne des Nouvelles et le rappel dû, en un seul tour. Rien en
-// pause (le rappel attend la fin de la pause), ni pendant un tour, ni tant que la ligne d'avant n'a pas
-// eu le sien.
+// Au battement, la session au repos : la ligne des Nouvelles, avec le rappel s'il est dû. Rien en pause,
+// ni pendant un tour, ni tant que la ligne d'avant n'a pas eu le sien.
 export async function deliverLine($: any) {
   if (S.busy || S.isOneShot || !S.isStarted || !S.role || R.isLineOut) return
   if (await mailPause($)) return
   const news = await newsLine($)
-  const remind = R.isDue ? await remindText($) : undefined
-  R.isDue = false
-  const star = await starText($, await $.clock.now())
-  if (!news && !remind && !star) return
-  const text = [news?.text, remind, star].filter(Boolean).join('\n\n')
+  if (!news) return
+  const remind = await takeReminder($)
   R.isLineOut = true
-  // Le tour qui porte le rappel des étoilées ne le réarme pas à sa fin.
-  if (star) R.star = { phase: 'out' }
-  if (news) await noteAnnounced($, news.marks)
+  await noteAnnounced($, news.marks)
   // Sans attendre : la remise attend que la session soit libre, et le battement ne doit jamais rester
   // suspendu à un tour. La ligne n'est pas une lecture : perdue, le fil reste en Nouvelles.
-  void $.prompt.submit({ text: news ? text : `✉ ${text}` }).catch((err: any) => {
+  void $.prompt.submit({ text: remind ? `${news.text}\n\n${remind}` : news.text }).catch((err: any) => {
     R.isLineOut = false
-    if (star) R.star = { phase: 'armed' }
+    if (remind) R.isDue = true
     $.ui.toast(`session : ligne non remise (${String(err)})`)
   })
 }

@@ -10,7 +10,7 @@ import { groupOf, loadIdentity } from './identity'
 import { LINE_HEAD } from './fils'
 import { WAKE, defaultMaxOpen, threshold } from './wake'
 import { hasTools, refreshTools, startTools, toolCall } from './outils'
-import { NO_ANSWER, bandAct, commentThread, noteCompacted, noteStart, noteTurnEnd, shortNumber } from './vues'
+import { NO_ANSWER, bandAct, commentThread, noteCompacted, noteStart, noteTurnEnd, shortNumber, takeReminder } from './vues'
 import { goPrompt } from './go'
 import { H, HISTORY_COMMAND, closeHistory, historyLines, moveHistory, openHistory, searchHistory, toggleExchange } from './historique'
 import { isStopping } from './open'
@@ -1225,11 +1225,13 @@ export const register: Register = (on, options) => {
       const now = await $.clock.now()
       await update($, personTurn, () => now)
     }
+    // Le rappel des tâches, s'il est dû, accompagne son message pour la session, sans changer ce qu'elle a tapé.
+    const remind = isPerson && !S.isOneShot ? await takeReminder($).catch((err: any) => void $.ui.toast(`yah, rappel des tâches : ${err?.message ?? err}`)) : undefined
     // La demande est rattachée au tour de la personne en cours : celui qu'elle ouvre, ou celui
     // qui tourne quand elle l'a tapée (le message reçu en cours de tour) ; sa fin la ferme.
     if (isPerson && !S.isOneShot) await personSays($, String((e as any).text ?? ''), await read($, personTurn)).catch(err => $.ui.toast(`yah, tâches : ${err?.message ?? err}`))
     await refreshFiche($).catch(() => undefined)
-    return next(e)
+    return next(remind ? { ...e, context: [...((e as any).context ?? []), remind] } as any : e)
   })
 
 
@@ -1259,7 +1261,7 @@ export const register: Register = (on, options) => {
     await refreshDirectory($)
     await refreshChantier($)
     // La fiche de la session, l'annuaire de son groupe et le chantier du groupe, chacun s'il existe. Les
-    // tâches et les fils n'y entrent plus : ils s'annoncent par une ligne, et un rappel (vues.ts).
+    // tâches et les fils n'y entrent plus : ils s'annoncent par une ligne (vues.ts).
     const added: { path: string; kind: 'user'; content: string }[] = []
     if (S.fiche) added.push({ path: S.fiche.path, kind: 'user', content: ficheText() })
     if (G.directory) added.push({ path: G.directory.path, kind: 'user', content: G.directory.text })
@@ -1322,13 +1324,13 @@ export const register: Register = (on, options) => {
       T.liveTurnAt = 0
       T.turnStartAt = 0
       await update($, personTurn, () => 0)
-      noteTurnEnd(e.reason === 'aborted')
+      noteTurnEnd()
     }
     return out
   })
 
   // Un résumé posé sur la conversation de la session (pas un précalcul, ni celle d'un sous-agent) :
-  // il efface les tâches qu'elle avait sous les yeux ; le rappel part à la fin du tour qui suit.
+  // il efface les tâches qu'elle avait sous les yeux ; le rappel se joint au prochain tour.
   on('session.compact', async ($, e, next) => {
     const out = await next(e)
     if (e.agentId === undefined && e.trigger !== 'precompute' && !(out as any).skip) noteCompacted()
