@@ -1,6 +1,6 @@
 import { S } from './state'
 import { terminalPath, where } from './terminal'
-import { launchArgs } from './util'
+import { PROFILE, launchArgs, quoted } from './util'
 
 // ---------- /redemarrer ----------
 // La session repart dans son onglet, avec sa conversation : un connecteur MCP ajouté ou un réglage
@@ -59,12 +59,6 @@ export function relaunchOptions(args: string[]): { kept: string[] } | { unknown:
     } else return { unknown: arg }
   }
   return { kept }
-}
-
-const PROFILE = /^[A-Za-z0-9_-]{1,40}$/
-
-function quoted(text: string) {
-  return /^[A-Za-z0-9_./=:@%+-]+$/.test(text) ? text : `'${text.replace(/'/g, `'\\''`)}'`
 }
 
 // La commande qui reprend la conversation, sur le même compte : le même dossier de configuration de

@@ -48,6 +48,28 @@ export function idleSince(): number | undefined {
   return busyMark && !busyMark.busy ? busyMark.at : undefined
 }
 
+// Le dernier tour lancé par ce processus, pour la conversation sid.
+let turn: { sid: string; at: number } | undefined
+
+export function noteTurnStart(at: number) {
+  turn = { sid: S.sid, at }
+}
+
+// Ce que l'inscription de la conversation disait avant ce processus (ou ce rechargement du mod).
+let before: { sid: string; profile?: string; turnAt?: number } | undefined
+
+// Le profil du dernier tour, et son heure : tant que ce processus n'a lancé aucun tour dans cette conversation,
+// ce que l'inscription en disait. Rouverte sous un autre compte et arrêtée à une question de Claude Code, une
+// session ne perd pas le sien : le réveil suivant le retrouve.
+async function lastTurn($: any, sid: string): Promise<{ profile: string; turnAt?: number }> {
+  if (turn?.sid === sid) return { profile: S.profile, turnAt: turn.at }
+  if (before?.sid !== sid) {
+    const known = await readEntry($, sid)
+    before = { sid, profile: known?.profile, turnAt: known?.turnAt }
+  }
+  return { profile: before.profile || S.profile, turnAt: before.turnAt }
+}
+
 // Le registre lu pendant le battement en cours : ses étapes le partagent ; une lecture fraîche (prise de rôle)
 // le relit et renouvelle la photo.
 let snapshot: { beat: number; listed: Listed[] } | undefined
@@ -60,20 +82,26 @@ export async function writeEntry($: any, closedAt?: number) {
   if (!S.sid || S.isOneShot || !S.isStarted) return
   const now = await $.clock.now()
   if (!busyMark) {
-    const before: Entry | undefined = await readJson($, entryPath(S.sid)).catch(() => undefined)
-    busyMark = { busy: S.busy, at: before?.busy === S.busy && typeof before.busyAt === 'number' ? before.busyAt : now }
+    const known: Entry | undefined = await readJson($, entryPath(S.sid)).catch(() => undefined)
+    busyMark = { busy: S.busy, at: known?.busy === S.busy && typeof known.busyAt === 'number' ? known.busyAt : now }
   }
   if (busyMark.busy !== S.busy) busyMark = { busy: S.busy, at: now }
+  const mod = await loadedMod($)
+  const sid = S.sid
+  const { profile, turnAt } = await lastTurn($, sid)
+  // Passée à une autre conversation pendant cette lecture : le battement suivant l'écrit.
+  if (S.sid !== sid) return
   const entry: Omit<Entry, 'at'> = {
     sid: S.sid, name: S.name, role: S.role, group: S.group, cwd: S.cwd,
-    profile: S.profile, transcript: S.transcript, term: S.term, busy: S.busy, closedAt,
+    profile, transcript: S.transcript, term: S.term, busy: S.busy, closedAt,
     ...waitingOf(),
     isBackground: S.isBackground || undefined,
     pid: S.pid,
     link: S.link,
     typedAt: T.personTurnAt || undefined,
     busyAt: busyMark.at,
-    mod: await loadedMod($),
+    turnAt,
+    mod,
     plugin: PLUGIN,
   }
   const text = JSON.stringify(entry)

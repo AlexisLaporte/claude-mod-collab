@@ -24,6 +24,9 @@ export type Entry = {
   waiting?: 'question' | 'reply'; waitingSince?: number
   // Le dernier passage de busy (début ou fin du dernier tour), gardé d'un rechargement du mod à l'autre.
   busyAt?: number
+  // Le début de son dernier tour. Le profil inscrit est celui de ce tour : une session rouverte sous un autre
+  // compte, et qui n'y a rien lancé, garde le sien.
+  turnAt?: number
   // Lancée en arrière-plan (claude --bg) : pas d'onglet, « claude attach » pour la voir.
   isBackground?: boolean
   // Le processus Claude Code qui la tient : une conversation peut garder son identifiant

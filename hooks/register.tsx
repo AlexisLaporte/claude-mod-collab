@@ -14,7 +14,7 @@ import { NO_ANSWER, bandAct, commentThread, noteCompacted, noteStart, noteTurnEn
 import { goPrompt } from './go'
 import { H, HISTORY_COMMAND, closeHistory, historyLines, moveHistory, openHistory, searchHistory, toggleExchange } from './historique'
 import { isStopping } from './open'
-import { machineName, writeEntry } from './registry'
+import { machineName, noteTurnStart, writeEntry } from './registry'
 import { chooseRole, currentRoleText, ficheText, refreshFiche, rolesText } from './roles'
 import { G, S, T, type Task } from './state'
 import { statusRow, showStatus } from './status'
@@ -1280,6 +1280,7 @@ export const register: Register = (on, options) => {
     if (e.agentId === undefined) {
       S.busy = true
       T.turnStartAt = await $.clock.now()
+      noteTurnStart(T.turnStartAt)
       await update($, turnOn, () => T.turnStartAt)
       await writeEntry($).catch(() => undefined)
       // Un tour qui part d'une demande mise en file pendant le précédent est un tour de la personne,

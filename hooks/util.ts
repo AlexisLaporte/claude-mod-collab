@@ -5,6 +5,15 @@ import { S } from './state'
 export const CHUNK = 4 * 1024 * 1024
 const TITLE = /"customTitle":("(?:[^"\\]|\\.)*")/g
 
+// Un nom de profil de claude-helper (CLAUDE_PROFILE).
+export const PROFILE = /^[A-Za-z0-9_-]{1,40}$/
+
+// Un mot d'une ligne de commande passée à un shell : tel quel s'il n'a rien que le shell interprète, sinon entre
+// apostrophes.
+export function quoted(text: string) {
+  return /^[A-Za-z0-9_./=:@%+-]+$/.test(text) ? text : `'${text.replace(/'/g, `'\\''`)}'`
+}
+
 export function key(name: string) {
   return name.normalize('NFC').toLowerCase()
 }
