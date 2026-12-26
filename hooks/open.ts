@@ -10,7 +10,31 @@ import { groupFolder } from './yah'
 
 // ---------- Ouvrir, aller, fermer ----------
 
-// Le compte où la session a lancé son dernier tour (Entry.profile), en tête de sa ligne de commande : son dossier
+// Le dernier changement de compte voulu par la personne (claude-helper profile switch) : { to, at }, écrit par
+// claude-helper. undefined : aucun. Un fichier illisible ou mal formé est une erreur : il ne dit plus quel compte prendre.
+async function accountSwitch($: any): Promise<{ to: string; at: number } | undefined> {
+  const path = `${S.home}/.local/state/claude-helper/switch.json`
+  if (!(await $.fs.exists(path))) return undefined
+  let asked: any
+  try {
+    asked = JSON.parse(await $.fs.read(path))
+  } catch (err: any) {
+    throw new Error(`le dernier changement de compte est illisible (${path} : ${err?.message ?? err})`)
+  }
+  if (typeof asked?.to !== 'string' || !PROFILE.test(asked.to) || !Number.isSafeInteger(asked.at) || asked.at <= 0) {
+    throw new Error(`le dernier changement de compte est mal formé (${path})`)
+  }
+  return { to: asked.to, at: asked.at }
+}
+
+// Le compte d'une session à rouvrir, ou de la session neuve qui la remplace : celui de son dernier tour, sauf si
+// la personne a changé de compte depuis, ou si l'heure de ce tour est inconnue ; le compte choisi vaut alors.
+async function profileFor($: any, entry: Entry): Promise<string> {
+  const asked = await accountSwitch($)
+  return asked && (entry.turnAt ?? 0) < asked.at ? asked.to : entry.profile
+}
+
+// Le compte où la session repart (profileFor), en tête de sa ligne de commande : son dossier
 // de configuration de Claude Code, ~/.claude ou ~/.claude-<profil>, par CLAUDE_CONFIG_DIR, sans le CLAUDE_PROFILE
 // que l'onglet hériterait. Le « claude » de claude-helper en tire le profil, au lieu de prendre son profil
 // courant ; Claude Code seul s'en sert directement (son dossier par défaut se dit sans la variable). Rouverte
@@ -34,7 +58,7 @@ async function accountEnv($: any, profile: string | undefined): Promise<string[]
 }
 
 async function resumeCommand($: any, entry: Entry): Promise<string> {
-  const words = await accountEnv($, entry.profile).catch((err: any) => {
+  const words = await profileFor($, entry).then(profile => accountEnv($, profile)).catch((err: any) => {
     throw new Error(`« ${who(entry)} » n'est pas rouverte : ${err?.message ?? err}. Aucun autre profil n'est pris à la place`)
   })
   return [...words, 'claude', '--resume', entry.sid].map(quoted).join(' ')
@@ -110,17 +134,20 @@ async function reopenTabs($: any, list: Entry[]): Promise<string> {
 // depuis 30 jours) : une session neuve, sous un identifiant tiré ici, prend le rôle dès le départ, car son
 // inscription est écrite avant son lancement et la session lit son rôle au registre (identity.ts). Seul le
 // réveil le fait ; aucune autre session ne prend un rôle par ce chemin.
-// Même profil (accountEnv, avec les mêmes refus) et même dossier que la dernière session ; ce dossier disparu,
-// celui du groupe du rôle dans yah, s'il existe ici ; sinon rien ne s'ouvre, jamais dans le dossier personnel.
+// Même choix de compte que pour la rouvrir (profileFor, accountEnv, avec les mêmes refus) et même dossier que la
+// dernière session ; ce dossier disparu, celui du groupe du rôle dans yah, s'il existe ici ; sinon rien ne
+// s'ouvre, jamais dans le dossier personnel.
 // Rend l'identifiant lancé.
 export async function openFresh($: any, last: Entry, now: number): Promise<string> {
   const cwd = await freshFolder($, last)
-  const account = await accountEnv($, last.profile).catch((err: any) => {
+  const refuse = (err: any) => {
     throw new Error(`session neuve pour « ${last.role} » impossible : ${err?.message ?? err}. Aucun autre profil n'est pris à la place`)
-  })
+  }
+  const profile = await profileFor($, last).catch(refuse)
+  const account = await accountEnv($, profile).catch(refuse)
   const sid = crypto.randomUUID()
   const command = [...account, 'claude', '--session-id', sid].map(quoted).join(' ')
-  const entry: Entry = { sid, name: undefined, role: last.role, group: last.group, cwd, profile: last.profile, transcript: '', busy: false, at: now, mod: last.mod, plugin: last.plugin }
+  const entry: Entry = { sid, name: undefined, role: last.role, group: last.group, cwd, profile, transcript: '', busy: false, at: now, mod: last.mod, plugin: last.plugin }
   const { host, group } = await hostOf($, last)
   await writeAtomic($, entryPath(sid), JSON.stringify(entry))
   await writeAtomic($, wakeMarkPath(sid), String(now))
