@@ -2,7 +2,7 @@ import { entries, isAlive, SID } from './registry'
 import { S } from './state'
 import { yahDir } from './store'
 import { terminal } from './terminal'
-import { readJson, writeAtomic } from './util'
+import { exec, readJson, writeAtomic } from './util'
 import { call, isLeaseHolder, isUnreachable, logOnce, yahMachine } from './yah'
 
 // ---------- Copie d'écran ----------
@@ -67,7 +67,7 @@ async function isScreenCopyOn($: any): Promise<boolean> {
 // Ce que dit le fichier : true ou false, lu dans son contenu ; undefined, refusé pour le fichier lui-même.
 async function readScreenCopy($: any, path: string): Promise<boolean | undefined> {
   const uid = await sessionUid($)
-  const listed = await $.process.run(['ls', '-lLn', path])
+  const listed = await exec($, ['ls', '-lLn', path])
   const [mode = '', , owner = ''] = String(listed.stdout).split(/\s+/)
   if (listed.exitCode !== 0 || mode[5] !== '-' || mode[8] !== '-' || mode.endsWith('+')) {
     await logOnce($, `copie d'écran coupée : ${path} ne doit être modifiable que par son propriétaire (mode ${mode || 'illisible'} ; chmod 644 ${path})`)
@@ -94,7 +94,7 @@ async function readScreenCopy($: any, path: string): Promise<boolean | undefined
 // L'utilisateur de la session, une fois lu ; vide s'il ne se lit pas.
 async function sessionUid($: any): Promise<string> {
   if (!LOCAL.uid) {
-    const out = await $.process.run(['id', '-u'])
+    const out = await exec($, ['id', '-u'])
     LOCAL.uid = out.exitCode === 0 && /^\d+$/.test(String(out.stdout).trim()) ? String(out.stdout).trim() : ''
   }
   return LOCAL.uid

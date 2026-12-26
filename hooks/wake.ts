@@ -8,7 +8,7 @@ import type { Entry } from './state'
 import { renamer } from './store'
 import { wakeCause, wakeOrder } from './threads'
 import type { Header } from './threads'
-import { key, readJson, writeAtomic } from './util'
+import { exec, key, readJson, writeAtomic } from './util'
 import { logLine, logOnce, threadHeaders, yahRemoteEntries } from './yah'
 
 // ---------- Réveil (yah, docs/modele.md, « Remise et réveil ») ----------
@@ -170,10 +170,10 @@ export async function wakeForThreads($: any, now: number) {
   if (S.isOneShot || !S.base || now - (S.wakeScanAt ?? 0) < WAKE_SCAN_MS) return
   S.wakeScanAt = now
   const lock = `${S.base}/wake.lock`
-  if ((await $.process.run(['mkdir', lock])).exitCode !== 0) {
+  if ((await exec($, ['mkdir', lock])).exitCode !== 0) {
     // Rendu entre-temps (stat sans fichier) : libre, le passage suivant le prend.
     const held = await $.fs.stat(lock).catch(() => undefined)
-    if (held && now - held.mtimeMs > WAKE_LOCK_STALE_MS) await $.process.run(['rmdir', lock])
+    if (held && now - held.mtimeMs > WAKE_LOCK_STALE_MS) await exec($, ['rmdir', lock])
     return
   }
   try {
@@ -220,7 +220,7 @@ export async function wakeForThreads($: any, now: number) {
   } catch (err: any) {
     await logOnce($, `réveil pour les fils : ${err?.message ?? err}`)
   } finally {
-    await $.process.run(['rmdir', lock])
+    await exec($, ['rmdir', lock])
   }
 }
 

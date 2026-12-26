@@ -22,7 +22,7 @@ import { tick } from './tick'
 import { checkMemory, memoryDir, memoryReport, type MemoryReport } from './memory'
 import { restart } from './restart'
 import { setChime } from './chime'
-import { clip, hhmm, key, launchArgs, plain } from './util'
+import { clip, exec, hhmm, key, launchArgs, plain } from './util'
 import { URGENCY_COLOR, dayOf, marksText, shortDay } from './urgency'
 import type { ToolName, Tools } from './yah'
 
@@ -887,7 +887,7 @@ async function recordContext($: any, before: readonly Injected[], files: readonl
     .filter((one: any) => typeof one?.content === 'string' && previous.get(one.path) !== one.content)
     .map((one: any) => JSON.stringify({ t, sid: S.sid, role: S.role ?? null, file: one.path, chars: one.content.length, mod: !String(one.path).startsWith('/') || String(one.path).startsWith(`${S.base}/`) }))
   if (!lines.length) return
-  await $.process.run(['sh', '-c', 'printf "%s\\n" "$1" >> "$2"', 'sh', lines.join('\n'), `${S.base}/contexte.jsonl`])
+  await exec($, ['sh', '-c', 'printf "%s\\n" "$1" >> "$2"', 'sh', lines.join('\n'), `${S.base}/contexte.jsonl`])
 }
 
 // ---------- Panneaux ----------
@@ -969,12 +969,12 @@ function sessionButtons($: any, e: any) {
 // Seulement un fichier Markdown, lien résolu : le gestionnaire par défaut d'un autre
 // type (un fichier importé par @) pourrait exécuter quelque chose.
 async function editFile($: any, path: string) {
-  const real = (await $.process.run(['realpath', '--', path])).stdout.trim()
+  const real = (await exec($, ['realpath', '--', path])).stdout.trim()
   if (!path.endsWith('.md') || !real.endsWith('.md')) {
     $.ui.toast(`${path} n'est pas un fichier Markdown : pas d'ouverture.`)
     return
   }
-  const out = await $.process.run(['setsid', '-f', 'xdg-open', real])
+  const out = await exec($, ['setsid', '-f', 'xdg-open', real])
   $.ui.toast(out.exitCode === 0 ? `${path.replace(S.home, '~')} ouvert dans l'éditeur : la session le relit dès qu'il est enregistré.` : `Ouverture refusée : ${out.stderr.trim()}`)
 }
 
@@ -1124,7 +1124,7 @@ async function declareTools($: any, tools: Tools) {
 const BEAT_STUCK_MS = 60000
 // Le processus Claude Code de la session : le parent des commandes que le mod lance.
 async function claudePid($: any): Promise<number> {
-  const out = await $.process.run(['sh', '-c', 'echo $PPID; tr "\\0" " " < /proc/$PPID/cmdline'])
+  const out = await exec($, ['sh', '-c', 'echo $PPID; tr "\\0" " " < /proc/$PPID/cmdline'])
   const [pid, command = ''] = out.stdout.split('\n')
   if (out.exitCode !== 0 || !/claude/.test(command)) throw new Error(`processus de la session introuvable (${out.stderr.trim() || command})`)
   return Number(pid)
@@ -1153,7 +1153,7 @@ let lastTickError = ''
 async function tickFailed($: any, err: any) {
   const text = String(err?.stack ?? err).slice(0, 2000)
   const line = JSON.stringify({ t: await $.clock.now(), sid: S.sid, error: text })
-  await $.process.run(['sh', '-c', 'printf "%s\\n" "$1" >> "$2"', 'sh', line, `${S.base}/errors.log`])
+  await exec($, ['sh', '-c', 'printf "%s\\n" "$1" >> "$2"', 'sh', line, `${S.base}/errors.log`])
   if (text === lastTickError) return
   lastTickError = text
   $.ui.toast(`session : le battement a échoué (${(text.split('\n')[0] ?? '').slice(0, 160)})`)

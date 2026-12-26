@@ -1,7 +1,7 @@
 import { PLUGIN, S, T } from './state'
 import type { Entry, Place } from './state'
 import { renamer } from './store'
-import { key, readJson, since, writeAtomic } from './util'
+import { exec, key, readJson, since, writeAtomic } from './util'
 import { loadedMod } from './version'
 
 // ---------- Registre ----------
@@ -134,7 +134,7 @@ export async function closeEntry($: any, now: number, mayStop = false) {
   closing = { sid: S.sid, at: now }
   lastWritten = { text: '', at: 0 }
   const entry: Entry = { ...entryNow(now, await loadedMod($), await lastTurn($, S.sid)), closedAt: now, at: now }
-  const out = await $.process.run(['setsid', '-f', 'sh', '-c', `exec >/dev/null 2>&1 </dev/null${CLOSE_SCRIPT}`, 'sh', entryPath(entry.sid), JSON.stringify(entry), String(S.pid), mayStop ? 'extinction' : ''])
+  const out = await exec($, ['setsid', '-f', 'sh', '-c', `exec >/dev/null 2>&1 </dev/null${CLOSE_SCRIPT}`, 'sh', entryPath(entry.sid), JSON.stringify(entry), String(S.pid), mayStop ? 'extinction' : ''])
   if (out.exitCode !== 0) throw new Error(`${entryPath(entry.sid)} : fermeture non notée (${out.stderr.trim()})`)
 }
 
@@ -301,7 +301,7 @@ export async function machineName($: any): Promise<string> {
   const name = String(await $.fs.read('/etc/hostname').catch(() => '')).trim()
   if (MACHINE.test(name)) return name
   const line = JSON.stringify({ t: await $.clock.now(), sid: S.sid, error: `nom de machine illisible dans /etc/hostname (${JSON.stringify(name)}) : courrier entre machines coupé` })
-  await $.process.run(['sh', '-c', 'printf "%s\\n" "$1" >> "$2"', 'sh', line, `${S.base}/errors.log`])
+  await exec($, ['sh', '-c', 'printf "%s\\n" "$1" >> "$2"', 'sh', line, `${S.base}/errors.log`])
   return ''
 }
 
@@ -375,7 +375,7 @@ export async function waitingList($: any): Promise<Entry[]> {
 
 // Le processus est-il un Claude Code vivant ? (un pid repris par un autre programme n'en est pas un)
 export async function isClaude($: any, pid: number): Promise<boolean> {
-  const out = await $.process.run(['cat', `/proc/${pid}/cmdline`]).catch(() => undefined)
+  const out = await exec($, ['cat', `/proc/${pid}/cmdline`]).catch(() => undefined)
   return !!out && out.exitCode === 0 && /claude/.test(out.stdout)
 }
 

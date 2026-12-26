@@ -18,6 +18,13 @@ export function key(name: string) {
   return name.normalize('NFC').toLowerCase()
 }
 
+// Lance un programme, toujours depuis « / » : sans dossier donné, il partirait de celui de la session, et plus
+// aucun ne démarre quand ce dossier a été supprimé (un dossier temporaire où elle travaillait), pas même celui
+// qui écrit au journal. Les chemins passés sont donc absolus.
+export async function exec($: any, argv: string[], init?: { stdin?: string; timeoutMs?: number }) {
+  return $.process.run(argv, { ...init, cwd: '/' })
+}
+
 // Un texte venu d'une autre machine (une lettre, un texte de groupe de yah), réduit à du texte brut :
 // tout ce qui peut passer à la ligne devient \n, les autres caractères de contrôle ou de format sont
 // ôtés, sauf la tabulation.
@@ -32,22 +39,27 @@ export function plainText(text: string) {
 // (le registre et les lettres sont lus par toutes les sessions).
 // mode : celui du fichier écrit (chmod), sinon celui que donne $.fs.write (600).
 // isWanted : relu juste avant le renommage ; faux, rien ne change (rend false).
+// Une écriture qui échoue retire son fichier temporaire : le registre lit tout son dossier à chaque battement.
 export async function writeAtomic($: any, path: string, text: string, mode?: string, isWanted?: () => boolean): Promise<boolean> {
   // Propre à chaque écriture, dans le dossier de la cible (mv reste un renommage) : deux processus
   // peuvent tenir la même conversation (un réveil en double), et un même processus écrire deux fois à la fois.
   const temp = `${path}.tmp-${S.pid ?? 'x'}-${crypto.randomUUID().slice(0, 8)}`
-  await $.fs.write(temp, text)
-  if (mode) {
-    const changed = await $.process.run(['chmod', mode, temp])
-    if (changed.exitCode !== 0) throw new Error(`${path} : mode ${mode} refusé (${changed.stderr.trim()})`)
+  let isMoved = false
+  try {
+    await $.fs.write(temp, text)
+    if (mode) {
+      const changed = await exec($, ['chmod', mode, temp])
+      if (changed.exitCode !== 0) throw new Error(`${path} : mode ${mode} refusé (${changed.stderr.trim()})`)
+    }
+    if (isWanted && !isWanted()) return false
+    const moved = await exec($, ['mv', '-f', temp, path])
+    if (moved.exitCode !== 0) throw new Error(`${path} : écriture refusée (${moved.stderr.trim()})`)
+    isMoved = true
+    return true
+  } finally {
+    // Jamais écrit, ou déjà parti : rien à retirer, et l'erreur d'origine reste celle qui est dite.
+    if (!isMoved) await $.fs.remove(temp).catch(() => undefined)
   }
-  if (isWanted && !isWanted()) {
-    await $.fs.remove(temp)
-    return false
-  }
-  const moved = await $.process.run(['mv', '-f', temp, path])
-  if (moved.exitCode !== 0) throw new Error(`${path} : écriture refusée (${moved.stderr.trim()})`)
-  return true
 }
 
 export async function readJson($: any, path: string): Promise<any> {
@@ -104,7 +116,7 @@ export async function textBeforeTool($: any, path: string, since: number): Promi
 // Les arguments de lancement du processus Claude Code de la session (S.pid).
 export async function launchArgs($: any): Promise<string[]> {
   if (!S.pid) throw new Error('processus de la session inconnu : arguments de lancement illisibles')
-  const out = await $.process.run(['cat', `/proc/${S.pid}/cmdline`])
+  const out = await exec($, ['cat', `/proc/${S.pid}/cmdline`])
   if (out.exitCode !== 0) throw new Error(`/proc/${S.pid}/cmdline : ${out.stderr.trim()}`)
   return out.stdout.split('\u0000')
 }

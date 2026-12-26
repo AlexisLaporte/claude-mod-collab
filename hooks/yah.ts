@@ -3,7 +3,7 @@ import { GROUP, TRANSVERSE, actorRows, adoptedGroups, followRenames, projectRow,
 import type { ActorRow, Feed, ProjectRow, Releve, Text } from './store'
 import { S } from './state'
 import type { Entry, Join, Place } from './state'
-import { key, plainText, readJson, writeAtomic } from './util'
+import { exec, key, plainText, readJson, writeAtomic } from './util'
 import { MOD_VERSION, diskMod, isNewer, loadedMod } from './version'
 import { PERSON, isLive } from './threads'
 import type { Header, Thread } from './threads'
@@ -264,7 +264,7 @@ async function refuseConfig($: any, text: string) {
 
 async function readConfig($: any, path: string): Promise<Config> {
   // Le mode, et « + » quand une ACL l'ouvre peut-être à d'autres (« . » : un contexte SELinux).
-  const listed = await $.process.run(['ls', '-lLn', path])
+  const listed = await exec($, ['ls', '-lLn', path])
   const mode = String(listed.stdout).split(/\s+/)[0] ?? ''
   if (listed.exitCode !== 0 || !/^-[r-][w-][x-]------[.+]?$/.test(mode)) {
     throw new Error(`doit être lisible de son seul propriétaire (mode ${mode || 'illisible'} ; chmod 600 ${path})`)
@@ -329,7 +329,7 @@ function useConfig(config: Config | null) {
 
 export async function logLine($: any, text: string) {
   const line = JSON.stringify({ t: await $.clock.now(), sid: S.sid, error: text })
-  await $.process.run(['sh', '-c', 'printf "%s\\n" "$1" >> "$2"', 'sh', line, `${S.base}/errors.log`])
+  await exec($, ['sh', '-c', 'printf "%s\\n" "$1" >> "$2"', 'sh', line, `${S.base}/errors.log`])
 }
 
 export async function logOnce($: any, text: string) {
@@ -394,9 +394,9 @@ function alertsPath() {
 export async function alert($: any, text: string) {
   await logLine($, `yah : ${text}`)
   const size: number = (await $.fs.stat(alertsPath()).catch(() => undefined))?.size ?? 0
-  if (size > ALERTS_MAX) await $.process.run(['mv', '-f', alertsPath(), `${alertsPath()}.1`])
+  if (size > ALERTS_MAX) await exec($, ['mv', '-f', alertsPath(), `${alertsPath()}.1`])
   const line = JSON.stringify({ t: await $.clock.now(), text })
-  await $.process.run(['sh', '-c', 'mkdir -p "$3" && printf "%s\\n" "$1" >> "$2"', 'sh', line, alertsPath(), dir()])
+  await exec($, ['sh', '-c', 'mkdir -p "$3" && printf "%s\\n" "$1" >> "$2"', 'sh', line, alertsPath(), dir()])
 }
 
 // Les alertes arrivées depuis le dernier battement ; au démarrage, seules les suivantes ; un
@@ -936,7 +936,7 @@ async function sweepQueue($: any, now: number) {
     const one: Reflected | undefined = await readJson($, path)
     if (!one || typeof one.sid !== 'string' || !SID.test(one.sid) || typeof one.at !== 'number' || typeof one.body?.subject !== 'string') {
       await alert($, `fichier inattendu dans la file (${path}) : rien n'en part, mis de côté.`)
-      await $.process.run(['mv', '-f', path, `${path}.illisible`])
+      await exec($, ['mv', '-f', path, `${path}.illisible`])
       continue
     }
     const owner = await readEntry($, one.sid)
@@ -1416,7 +1416,7 @@ async function sessionFile($: any, group: string, root: string) {
     if (typeof own !== 'string' || key(own) !== key(group)) await alertOnce($, `${path} rattache le dossier de travail du groupe « ${group} » à ${typeof own === 'string' ? `« ${clip(own, 80)} »` : 'rien de lisible'} : il reste tel quel.`)
     return
   }
-  const made = await $.process.run(['mkdir', '-p', `${root}/.claude`])
+  const made = await exec($, ['mkdir', '-p', `${root}/.claude`])
   if (made.exitCode !== 0) throw new Error(`${root}/.claude n'a pas pu être créé (${clip(made.stderr, DETAIL_MAX)})`)
   if ((await realOf($, `${root}/.claude`)) !== `${root}/.claude`) throw new Error(`${root}/.claude mène hors du dossier de travail`)
   await writeAtomic($, path, `${JSON.stringify({ group })}\n`, WORK_MODE)

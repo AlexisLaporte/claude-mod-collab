@@ -10,7 +10,7 @@ import { S } from './state'
 import { showStatus } from './status'
 import { refreshTasks } from './tasks'
 import { terminal, where } from './terminal'
-import { CHUNK, lastTitle } from './util'
+import { CHUNK, exec, lastTitle } from './util'
 import { deliverLine, fetchBandBodies, replayBand } from './vues'
 import { wakeForThreads } from './wake'
 import { yahBeat } from './yah'
@@ -57,7 +57,7 @@ export async function tick($: any) {
   if (total > SLOW_MS) {
     const detail = steps.filter(([, ms]) => ms >= 50).map(([name, ms]) => `${name} ${ms} ms`).join(', ')
     const line = JSON.stringify({ t: stepAt, sid: S.sid, slow: `battement lent : ${total} ms (${detail})` })
-    await $.process.run(['sh', '-c', 'printf "%s\\n" "$1" >> "$2"', 'sh', line, `${S.base}/errors.log`])
+    await exec($, ['sh', '-c', 'printf "%s\\n" "$1" >> "$2"', 'sh', line, `${S.base}/errors.log`])
   }
 }
 

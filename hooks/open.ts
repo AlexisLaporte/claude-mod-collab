@@ -5,7 +5,7 @@ import { S } from './state'
 import type { Entry } from './state'
 import { actorRows } from './store'
 import { terminal } from './terminal'
-import { PROFILE, key, quoted, writeAtomic } from './util'
+import { PROFILE, exec, key, quoted, writeAtomic } from './util'
 import { groupFolder } from './yah'
 
 // ---------- Ouvrir, aller, fermer ----------
@@ -44,9 +44,9 @@ async function accountEnv($: any, profile: string | undefined): Promise<string[]
   if (!profile || !PROFILE.test(profile)) throw new Error(`son profil est inconnu (${profile || 'aucun'})`)
   const configDir = profile === 'claude' ? `${S.home}/.claude` : `${S.home}/.claude-${profile}`
   if ((await $.fs.stat(configDir).catch(() => undefined))?.kind !== 'dir') throw new Error(`le dossier de son profil, ${configDir}, n'existe pas ici`)
-  const isPlain = profile === 'claude' && (await $.process.run(['sh', '-c', 'command -v claude-helper'])).exitCode !== 0
+  const isPlain = profile === 'claude' && (await exec($, ['sh', '-c', 'command -v claude-helper'])).exitCode !== 0
   const words = ['env', '-u', 'CLAUDE_PROFILE', ...(isPlain ? ['-u', 'CLAUDE_CONFIG_DIR'] : [`CLAUDE_CONFIG_DIR=${configDir}`])]
-  const status = await $.process.run([...words, 'claude', 'auth', 'status'], { timeoutMs: 20_000 })
+  const status = await exec($, [...words, 'claude', 'auth', 'status'], { timeoutMs: 20_000 })
   let isLoggedIn: unknown
   try {
     isLoggedIn = JSON.parse(status.stdout).loggedIn
@@ -74,10 +74,10 @@ const RECENT_WRITE_MS = 120000
 export async function isHeld($: any, entry: Entry): Promise<boolean> {
   // Une inscription fermée par la session elle-même (session.end) : son processus est fini, son pid a pu resservir.
   if (entry.pid && !entry.closedAt) {
-    const proc = await $.process.run(['sh', '-c', 'tr "\\0" " " < /proc/$1/cmdline', 'sh', String(entry.pid)])
+    const proc = await exec($, ['sh', '-c', 'tr "\\0" " " < /proc/$1/cmdline', 'sh', String(entry.pid)])
     if (proc.exitCode === 0 && /claude/.test(proc.stdout)) return true
   }
-  const out = await $.process.run(['pgrep', '-f', `claude.*${entry.sid}`])
+  const out = await exec($, ['pgrep', '-f', `claude.*${entry.sid}`])
   if (out.exitCode === 0) return true
   if (!entry.transcript || !(await $.fs.exists(entry.transcript))) return false
   return (await $.clock.now()) - (await $.fs.stat(entry.transcript)).mtimeMs < RECENT_WRITE_MS

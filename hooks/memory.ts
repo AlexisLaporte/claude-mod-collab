@@ -1,4 +1,5 @@
 import { S } from './state'
+import { exec } from './util'
 
 // ---------- Mémoire ----------
 // La mémoire automatique de Claude Code (projects/<dossier>/memory/) : son index,
@@ -60,7 +61,7 @@ export async function measureMemory($: any) {
 
 // Les fichiers de la mémoire et ce que drift-lint y relève (chemins morts, index, volume…).
 export async function memoryReport($: any, dir: string): Promise<MemoryReport> {
-  const out = await $.process.run(['drift-lint', 'memory', '--json', dir])
+  const out = await exec($, ['drift-lint', 'memory', '--json', dir])
   // Code 1 : au moins une erreur relevée ; au-delà, drift-lint a échoué.
   if (out.exitCode > 1) throw new Error(`drift-lint : ${out.stderr.trim() || `code ${out.exitCode}`}`)
   const findings: Finding[] = Object.values(JSON.parse(out.stdout) as Record<string, Finding[]>).flat()

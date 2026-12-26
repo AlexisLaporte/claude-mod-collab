@@ -1,6 +1,6 @@
 import { S } from './state'
 import { terminalPath, where } from './terminal'
-import { PROFILE, launchArgs, quoted } from './util'
+import { PROFILE, exec, launchArgs, quoted } from './util'
 
 // ---------- /redemarrer ----------
 // La session repart dans son onglet, avec sa conversation : un connecteur MCP ajouté ou un réglage
@@ -71,7 +71,7 @@ async function resumeCommand($: any): Promise<{ command: string } | { refusal: s
   const profile = await $.env.get('CLAUDE_PROFILE')
   const manual = `À la main : /exit, puis la même ligne de lancement, sans invite, avec --resume ${S.sid}.`
   if (profile !== undefined && !PROFILE.test(profile)) return { refusal: `Le profil de cette session (CLAUDE_PROFILE) est illisible : rien n'est redémarré. ${manual}` }
-  if (profile === undefined && !configDir && (await $.process.run(['sh', '-c', 'command -v claude-helper']).catch(() => ({ exitCode: 1 }))).exitCode === 0) {
+  if (profile === undefined && !configDir && (await exec($, ['sh', '-c', 'command -v claude-helper']).catch(() => ({ exitCode: 1 }))).exitCode === 0) {
     return { refusal: `Cette session n'a pas été lancée par claude-helper (pas de CLAUDE_PROFILE), qui est installé ici : relancée par « claude », elle prendrait son profil courant, peut-être un autre compte. Rien n'est redémarré. ${manual}` }
   }
   const options = relaunchOptions(await launchArgs($))
@@ -106,7 +106,7 @@ export async function restart($: any, profile: string): Promise<string> {
   if (!S.pid || !(await $.fs.exists(processFile))) return `Claude Code ne publie pas l'état de cette session (${processFile}) : rien n'est redémarré. ${manual}`
   const request = { pid: S.pid, sid: S.sid, processFile, adapter, place, cwd: S.cwd, command, log: `${S.base}/errors.log` }
   const root = (await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT
-  const out = await $.process.run([`${root}/scripts/relancer`], { stdin: JSON.stringify(request), timeoutMs: 10000 })
+  const out = await exec($, [`${root}/scripts/relancer`], { stdin: JSON.stringify(request), timeoutMs: 10000 })
     .catch((err: any) => ({ exitCode: -1, stdout: '', stderr: String(err?.message ?? err) }))
   if (out.exitCode !== 0) return `Redémarrage refusé (${(out.stderr || out.stdout).trim() || `code ${out.exitCode}`}). ${manual}`
   return `Redémarrage programmé : la session repart dans son onglet, avec sa conversation, dès qu'elle est au repos. Si rien ne repart : ${command}`
@@ -115,7 +115,7 @@ export async function restart($: any, profile: string): Promise<string> {
 // claude-helper (profile restart) relance la session sur un autre profil, dans sa fenêtre.
 async function viaHelper($: any, profile: string): Promise<string> {
   if (!PROFILE.test(profile)) return `« ${profile} » n'est pas un nom de profil : rien n'est redémarré.`
-  const out = await $.process.run(['claude-helper', 'profile', 'restart', S.sid, '--to', profile], { timeoutMs: 20_000 })
+  const out = await exec($, ['claude-helper', 'profile', 'restart', S.sid, '--to', profile], { timeoutMs: 20_000 })
     .catch((err: any) => ({ exitCode: -1, stdout: '', stderr: String(err?.message ?? err) }))
   if (out.exitCode === -1 && /ENOENT|not found/i.test(out.stderr)) return 'Changer de profil demande claude-helper, qui n\'est pas installé ici : rien n\'est redémarré. /redemarrer sans argument relance la session sur le même profil.'
   const said = (out.stderr || out.stdout).trim()

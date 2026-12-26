@@ -1,7 +1,7 @@
 import { entries, isAlive, isWaiting, who } from './registry'
 import { S } from './state'
 import type { Entry } from './state'
-import { key, since } from './util'
+import { exec, key, since } from './util'
 import { yahRemoteEntries } from './yah'
 
 // ---------- Rôle tenu deux fois ----------
@@ -43,7 +43,7 @@ export async function stopBlocker($: any, twin: Entry, now: number): Promise<str
 // reste à rouvrir.
 export async function stopTwin($: any, twin: Entry) {
   const root = (await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT
-  const out = await $.process.run([`${root}/bin/sessions`, 'stop', twin.sid], { timeoutMs: 60_000 })
+  const out = await exec($, [`${root}/bin/sessions`, 'stop', twin.sid], { timeoutMs: 60_000 })
   if (out.exitCode !== 0) throw new Error(`l'autre session n'est pas arrêtée (${(out.stderr || out.stdout).trim()}) : rien n'est changé`)
 }
 

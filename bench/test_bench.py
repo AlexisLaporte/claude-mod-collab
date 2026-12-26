@@ -94,3 +94,7 @@ def run_with_yah(name, app_database, machines, tmp_path):
             MACHINE_OTHER=other.name, TOKEN_OTHER=other.token)
     finally:
         server.should_exit = True
+
+
+def test_ecriture(tmp_path):
+    run("ecriture.mts", tmp_path)

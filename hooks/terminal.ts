@@ -1,4 +1,5 @@
 import type { Place } from './state'
+import { exec } from './util'
 
 // ---------- Terminal (adaptateur) ----------
 
@@ -13,7 +14,7 @@ export async function terminalPath($: any): Promise<string> {
 export async function terminal($: any, command: 'where' | 'close' | 'open' | 'screen', input?: unknown): Promise<string> {
   const path = await terminalPath($)
   if (!path) throw new Error('pas d\'adaptateur de terminal (SESSION_TERMINAL vide)')
-  const out = await $.process.run([path, command], { stdin: input === undefined ? undefined : JSON.stringify(input), timeoutMs: 10000 })
+  const out = await exec($, [path, command], { stdin: input === undefined ? undefined : JSON.stringify(input), timeoutMs: 10000 })
   if (out.exitCode !== 0) throw new Error(out.stderr.trim() || `${path} ${command} : code ${out.exitCode}`)
   return out.stdout
 }

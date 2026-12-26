@@ -4,7 +4,7 @@ import { PRIORITIES, S, T, ASK_TOOL, TASK_TOOL } from './state'
 import type { Task, TaskList, TaskPriority, TaskStatus } from './state'
 import { QUEUES, isClosed, normalize, place, purgeClosed, settle, tasksOf } from './queues'
 import type { Queue } from './queues'
-import { clip, cut, hhmm, key, plain, stableUuid, textBeforeTool, writeAtomic } from './util'
+import { clip, cut, exec, hhmm, key, plain, stableUuid, textBeforeTool, writeAtomic } from './util'
 import { openThread } from './yah'
 import { idleSince } from './registry'
 import { idleMinutes, idleText } from './urgency'
@@ -84,7 +84,7 @@ export function emptyList(): TaskList {
 // Chaque écriture applique la règle des files (queues.ts).
 export async function writeTasks($: any, list: TaskList, owner: string = taskOwner()) {
   settle(list, await $.clock.now())
-  const made = await $.process.run(['mkdir', '-p', `${S.base}/tasks`])
+  const made = await exec($, ['mkdir', '-p', `${S.base}/tasks`])
   if (made.exitCode !== 0) throw new Error(`${S.base}/tasks : ${made.stderr.trim()}`)
   await writeAtomic($, tasksPath(owner), `${JSON.stringify(list, null, 2)}\n`)
 }
@@ -450,7 +450,7 @@ export async function signalWaiting($: any) {
   if (!T.waiting.toYou) return
   const cmd = await $.env.get('SESSION_WAITING_CMD')
   if (!cmd) return
-  const out = await $.process.run(['sh', '-c', cmd], { timeoutMs: 5000 })
+  const out = await exec($, ['sh', '-c', cmd], { timeoutMs: 5000 })
   if (out.exitCode !== 0) throw new Error(`${cmd} : ${out.stderr.trim() || `code ${out.exitCode}`}`)
 }
 
